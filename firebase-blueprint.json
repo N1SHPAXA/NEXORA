@@ -1,0 +1,278 @@
+{
+  "entities": {
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Synchronized NEXUS NX currency wallet document linked to a Firebase user UID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "nexusUserId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_ ]+$"
+        },
+        "balanceNx": {
+          "type": "number"
+        },
+        "creatorEarningsNx": {
+          "type": "number"
+        },
+        "tokenSymbol": {
+          "type": "string",
+          "maxLength": 12,
+          "enum": ["NX"]
+        },
+        "syncedPlatformsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nexusUserId",
+        "username",
+        "balanceNx",
+        "creatorEarningsNx",
+        "tokenSymbol",
+        "syncedPlatformsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WalletTokenEvent": {
+      "title": "WalletTokenEvent",
+      "description": "Audit log entry for cross-platform NX token syncs and bridge vouchers under a wallet.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "walletId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": ["wallet_sync", "voucher_mint", "voucher_claim", "platform_transfer"]
+        },
+        "amountNx": {
+          "type": "number"
+        },
+        "platformName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "referenceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "walletId",
+        "eventType",
+        "amountNx",
+        "platformName",
+        "referenceId",
+        "createdAt"
+      ]
+    },
+    "ExternalPlatformLink": {
+      "title": "ExternalPlatformLink",
+      "description": "Registered external web app or platform linked to sync NEXUS NX currency tokens.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "nexusUserId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "platformName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "platformType": {
+          "type": "string",
+          "maxLength": 24,
+          "enum": ["web", "game_engine", "mobile", "bot"]
+        },
+        "allowedOrigin": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 16,
+          "enum": ["active", "revoked"]
+        },
+        "totalTransferredNx": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nexusUserId",
+        "platformName",
+        "platformType",
+        "allowedOrigin",
+        "status",
+        "totalTransferredNx",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TokenBridgeVoucher": {
+      "title": "TokenBridgeVoucher",
+      "description": "Portable NX currency token voucher shared between NEXUS and external platforms.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "nexusUserId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "voucherCode": {
+          "type": "string",
+          "maxLength": 48,
+          "pattern": "^[A-Z0-9-]+$"
+        },
+        "amountNx": {
+          "type": "number"
+        },
+        "targetPlatform": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 16,
+          "enum": ["active", "redeemed", "cancelled"]
+        },
+        "redeemedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nexusUserId",
+        "voucherCode",
+        "amountNx",
+        "targetPlatform",
+        "status",
+        "redeemedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile linking Firebase user UID to NEXUS account metadata.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "nexusUserId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "email",
+        "nexusUserId",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Synchronized NX currency wallets keyed by Firebase UID."
+    },
+    "/wallets/{walletId}/token_events/{eventId}": {
+      "schema": { "$ref": "#/entities/WalletTokenEvent" },
+      "description": "Subcollection of cross-platform NX token sync and voucher audit events."
+    },
+    "/external_platforms/{platformId}": {
+      "schema": { "$ref": "#/entities/ExternalPlatformLink" },
+      "description": "External web apps and platforms registered to bridge NX currency tokens."
+    },
+    "/token_bridges/{bridgeId}": {
+      "schema": { "$ref": "#/entities/TokenBridgeVoucher" },
+      "description": "Portable NX currency token bridge vouchers across connected platforms."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated user PII document containing verified email and account linkage."
+    }
+  }
+}

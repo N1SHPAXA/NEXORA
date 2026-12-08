@@ -1,0 +1,333 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'prashamsa48@gmail.com';
+    }
+
+    // Pillar 2: Validation Blueprints matching firebase-blueprint.json verbatim
+    function isValidUserWallet(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'nexusUserId', 'username', 'balanceNx',
+          'creatorEarningsNx', 'tokenSymbol', 'syncedPlatformsCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'nexusUserId', 'username', 'balanceNx',
+          'creatorEarningsNx', 'tokenSymbol', 'syncedPlatformsCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.nexusUserId is string
+        && data.nexusUserId.size() <= 64
+        && data.nexusUserId.matches('^[a-zA-Z0-9_-]+$')
+        && data.username is string
+        && data.username.size() >= 1
+        && data.username.size() <= 32
+        && data.username.matches('^[a-zA-Z0-9_ ]+$')
+        && data.balanceNx is number
+        && data.balanceNx >= 0
+        && data.balanceNx <= 1000000000
+        && data.creatorEarningsNx is number
+        && data.creatorEarningsNx >= 0
+        && data.creatorEarningsNx <= 1000000000
+        && data.tokenSymbol == 'NX'
+        && data.syncedPlatformsCount is number
+        && data.syncedPlatformsCount >= 0
+        && data.syncedPlatformsCount <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTokenEvent(data, walletId) {
+      return data.keys().hasAll([
+          'ownerUid', 'walletId', 'eventType', 'amountNx',
+          'platformName', 'referenceId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'walletId', 'eventType', 'amountNx',
+          'platformName', 'referenceId', 'createdAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.walletId is string
+        && data.walletId.size() <= 128
+        && data.walletId.matches('^[a-zA-Z0-9_-]+$')
+        && data.walletId == walletId
+        && data.eventType in ['wallet_sync', 'voucher_mint', 'voucher_claim', 'platform_transfer']
+        && data.amountNx is number
+        && data.amountNx >= -10000000
+        && data.amountNx <= 10000000
+        && data.platformName is string
+        && data.platformName.size() >= 1
+        && data.platformName.size() <= 64
+        && data.referenceId is string
+        && data.referenceId.size() >= 1
+        && data.referenceId.size() <= 128
+        && data.referenceId.matches('^[a-zA-Z0-9_-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExternalPlatformLink(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'nexusUserId', 'platformName', 'platformType',
+          'allowedOrigin', 'status', 'totalTransferredNx', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'nexusUserId', 'platformName', 'platformType',
+          'allowedOrigin', 'status', 'totalTransferredNx', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.nexusUserId is string
+        && data.nexusUserId.size() <= 64
+        && data.nexusUserId.matches('^[a-zA-Z0-9_-]+$')
+        && data.platformName is string
+        && data.platformName.size() >= 2
+        && data.platformName.size() <= 64
+        && data.platformType in ['web', 'game_engine', 'mobile', 'bot']
+        && data.allowedOrigin is string
+        && data.allowedOrigin.size() >= 1
+        && data.allowedOrigin.size() <= 200
+        && data.status in ['active', 'revoked']
+        && data.totalTransferredNx is number
+        && data.totalTransferredNx >= 0
+        && data.totalTransferredNx <= 1000000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTokenBridgeVoucher(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'nexusUserId', 'voucherCode', 'amountNx',
+          'targetPlatform', 'status', 'redeemedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'nexusUserId', 'voucherCode', 'amountNx',
+          'targetPlatform', 'status', 'redeemedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.nexusUserId is string
+        && data.nexusUserId.size() <= 64
+        && data.nexusUserId.matches('^[a-zA-Z0-9_-]+$')
+        && data.voucherCode is string
+        && data.voucherCode.size() >= 4
+        && data.voucherCode.size() <= 48
+        && data.voucherCode.matches('^[A-Z0-9-]+$')
+        && data.amountNx is number
+        && data.amountNx > 0
+        && data.amountNx <= 1000000
+        && data.targetPlatform is string
+        && data.targetPlatform.size() >= 1
+        && data.targetPlatform.size() <= 64
+        && data.status in ['active', 'redeemed', 'cancelled']
+        && data.redeemedByUid is string
+        && data.redeemedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'email', 'nexusUserId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'email', 'nexusUserId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.nexusUserId is string
+        && data.nexusUserId.size() <= 64
+        && data.nexusUserId.matches('^[a-zA-Z0-9_-]+$')
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 1: Synchronized NX Currency Wallets
+    match /wallets/{walletId} {
+      allow get: if isValidId(walletId) && (isOwner(walletId) || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(walletId)
+        && isOwner(walletId)
+        && isValidUserWallet(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(walletId)
+        && isValidUserWallet(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(walletId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().nexusUserId == existing().nexusUserId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'balanceNx', 'creatorEarningsNx', 'syncedPlatformsCount', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      // Subcollection: Immutable Wallet Token Audit Events (Master Gate + Atomicity)
+      match /token_events/{eventId} {
+        allow get: if isValidId(walletId)
+          && isValidId(eventId)
+          && (
+            isAdmin() ||
+            (
+              isOwner(walletId)
+              && get(/databases/$(database)/documents/wallets/$(walletId)).data.ownerUid == request.auth.uid
+            )
+          );
+        allow list: if isVerified()
+          && resource.data.ownerUid == request.auth.uid
+          && resource.data.walletId == walletId;
+        allow create: if isValidId(walletId)
+          && isValidId(eventId)
+          && isOwner(walletId)
+          && isValidWalletTokenEvent(incoming(), walletId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            exists(/databases/$(database)/documents/wallets/$(walletId)) ||
+            existsAfter(/databases/$(database)/documents/wallets/$(walletId))
+          )
+          && getAfter(/databases/$(database)/documents/wallets/$(walletId)).data.ownerUid == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // Collection 2: Linked External Web & Platform Connections
+    match /external_platforms/{platformId} {
+      allow get: if isValidId(platformId) && isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(platformId)
+        && isVerified()
+        && isValidExternalPlatformLink(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(platformId)
+        && isVerified()
+        && isValidExternalPlatformLink(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().nexusUserId == existing().nexusUserId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'allowedOrigin', 'totalTransferredNx', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isValidId(platformId) && isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Collection 3: Cross-Platform NX Token Bridge Vouchers (Terminal State Locking)
+    match /token_bridges/{bridgeId} {
+      allow get: if isValidId(bridgeId) && isVerified() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(bridgeId)
+        && isVerified()
+        && isValidTokenBridgeVoucher(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().redeemedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(bridgeId)
+        && isVerified()
+        && isValidTokenBridgeVoucher(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().status == 'active'
+            && existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().nexusUserId == existing().nexusUserId
+            && incoming().voucherCode == existing().voucherCode
+            && incoming().amountNx == existing().amountNx
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'updatedAt'])
+            && incoming().status in ['redeemed', 'cancelled']
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Collection 4: Isolated User PII Document
+    match /users/{userId}/private/{docId} {
+      allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerified() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isValidId(docId)
+        && isOwner(userId)
+        && isValidUserPrivateProfile(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(docId)
+        && isValidUserPrivateProfile(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().nexusUserId == existing().nexusUserId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+  }
+}
