@@ -473,7 +473,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
     <div className="space-y-6">
       {/* 1. Firebase Cloud Wallet & Sync Status */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2 rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+        <div className="lg:col-span-2 rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -503,19 +503,19 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-lg border border-white/10 bg-[#090B10] p-3">
+            <div className="rounded-lg border border-white/10 bg-[#090717] p-3">
               <p className="text-[11px] text-slate-400">Local NX Balance</p>
               <p className="mt-1 font-mono text-base font-bold text-amber-400 tabular-nums">
                 {user ? `${user.credits.toLocaleString()} NX` : 'Sign in'}
               </p>
             </div>
-            <div className="rounded-lg border border-white/10 bg-[#090B10] p-3">
+            <div className="rounded-lg border border-white/10 bg-[#090717] p-3">
               <p className="text-[11px] text-slate-400">Firestore Synced Balance</p>
               <p className="mt-1 font-mono text-base font-bold text-cyan-300 tabular-nums">
                 {cloudWallet ? `${cloudWallet.balanceNx.toLocaleString()} NX` : 'Not synced yet'}
               </p>
             </div>
-            <div className="rounded-lg border border-white/10 bg-[#090B10] p-3">
+            <div className="rounded-lg border border-white/10 bg-[#090717] p-3">
               <p className="text-[11px] text-slate-400">Linked External Apps</p>
               <p className="mt-1 font-mono text-base font-bold text-white tabular-nums">
                 {platforms.filter((p) => p.status === 'active').length}
@@ -548,7 +548,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
             <button
               type="button"
               onClick={() => copyText('fb-cfg', firebaseClientJson, 'Firebase SDK Config')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/5"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/5"
             >
               {copiedId === 'fb-cfg' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
               <span>Copy Firebase Config JSON</span>
@@ -557,7 +557,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
         </div>
 
         {/* Cloud Audit Feed */}
-        <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 flex flex-col justify-between">
+        <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 flex flex-col justify-between">
           <div>
             <h3 className="font-display text-sm font-bold text-white">Firestore Token Events</h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
@@ -572,7 +572,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                 cloudEvents.map((ev) => (
                   <div
                     key={ev.id}
-                    className="flex items-center justify-between rounded-lg border border-white/5 bg-[#090B10] px-3 py-2 text-xs"
+                    className="flex items-center justify-between rounded-lg border border-white/5 bg-[#090717] px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="text-slate-200 font-medium truncate">{ev.platformName}</p>
@@ -593,7 +593,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
 
       {/* 2. External Web & Platform Connections + Integration Kit */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+        <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Link2 className="h-4 w-4 text-cyan-400" />
             <h2 className="font-display text-base font-bold text-white">
@@ -615,7 +615,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                   value={platName}
                   onChange={(e) => setPlatName(e.target.value)}
                   placeholder="My Web Store / Unity Game"
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs text-white"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs text-white"
                 />
               </div>
               <div>
@@ -625,7 +625,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                 <select
                   value={platType}
                   onChange={(e) => setPlatType(e.target.value as typeof platType)}
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs text-white"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs text-white"
                 >
                   <option value="web">External Website / Web App</option>
                   <option value="game_engine">Game Engine (Unity / Godot / Unreal)</option>
@@ -644,7 +644,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                   value={platOrigin}
                   onChange={(e) => setPlatOrigin(e.target.value)}
                   placeholder="https://my-other-site.com"
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs text-white font-mono"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs text-white font-mono"
                 />
               </div>
               <div>
@@ -656,7 +656,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                   value={platWebhook}
                   onChange={(e) => setPlatWebhook(e.target.value)}
                   placeholder="https://api.example.com/nexus-hook"
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs text-white font-mono"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs text-white font-mono"
                 />
               </div>
             </div>
@@ -674,7 +674,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
               <p className="font-bold text-emerald-300">
                 Credentials for {newKeyReveal.name} (copy now — shown once)
               </p>
-              <div className="flex items-center justify-between gap-2 rounded bg-[#090B10] px-2.5 py-1.5 font-mono text-[11px] text-white">
+              <div className="flex items-center justify-between gap-2 rounded bg-[#090717] px-2.5 py-1.5 font-mono text-[11px] text-white">
                 <span className="truncate">API Key: {newKeyReveal.apiKey}</span>
                 <button
                   type="button"
@@ -684,7 +684,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                   Copy
                 </button>
               </div>
-              <div className="flex items-center justify-between gap-2 rounded bg-[#090B10] px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
+              <div className="flex items-center justify-between gap-2 rounded bg-[#090717] px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
                 <span className="truncate">Webhook Secret: {newKeyReveal.webhookSecret}</span>
                 <button
                   type="button"
@@ -706,7 +706,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                 {platforms.map((p) => (
                   <div
                     key={p.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-white truncate">
@@ -738,7 +738,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
         </div>
 
         {/* Integration Code Kit */}
-        <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-3 flex flex-col">
+        <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-3 flex flex-col">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Code2 className="h-4 w-4 text-cyan-400" />
@@ -746,7 +746,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                 External Platform Integration SDK
               </h2>
             </div>
-            <div className="flex rounded-lg bg-[#090B10] p-0.5 border border-white/10 text-[11px]">
+            <div className="flex rounded-lg bg-[#090717] p-0.5 border border-white/10 text-[11px]">
               <button
                 type="button"
                 onClick={() => setSnippetTab('cross_auth')}
@@ -782,7 +782,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
             <span className="font-mono text-slate-200">aqueous-chess-6bpf3</span>) to connect auth and read/transfer NX tokens.
           </p>
 
-          <pre className="flex-1 rounded-lg border border-white/10 bg-[#090B10] p-3 text-[11px] font-mono text-cyan-200 overflow-x-auto max-h-72 leading-relaxed">
+          <pre className="flex-1 rounded-lg border border-white/10 bg-[#090717] p-3 text-[11px] font-mono text-cyan-200 overflow-x-auto max-h-72 leading-relaxed">
             <code>
               {snippetTab === 'cross_auth'
                 ? crossAuthSnippet
@@ -809,7 +809,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                     : 'Firebase SDK Snippet'
               )
             }
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs font-semibold text-white hover:bg-white/5"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs font-semibold text-white hover:bg-white/5"
           >
             {copiedId === 'sdk-snippet' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
             <span>Copy Integration Snippet</span>
@@ -818,7 +818,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
       </div>
 
       {/* 2B. Trusted External Firebase Auth Domains */}
-      <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+      <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-white">
@@ -840,7 +840,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
             value={fbProjectInput}
             onChange={(e) => setFbProjectInput(e.target.value)}
             placeholder="Project ID, .firebaseapp.com, or Firebase Console URL"
-            className="md:col-span-2 rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs text-white font-mono"
+            className="md:col-span-2 rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs text-white font-mono"
           />
           <div className="flex gap-2">
             <input
@@ -849,7 +849,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
               value={fbProjectLabel}
               onChange={(e) => setFbProjectLabel(e.target.value)}
               placeholder="Label (optional)"
-              className="flex-1 min-w-0 rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs text-white"
+              className="flex-1 min-w-0 rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs text-white"
             />
             <button
               type="submit"
@@ -865,7 +865,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
           {trustedFbProjects.map((proj) => (
             <div
               key={proj.id}
-              className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090B10] px-3.5 py-2.5 text-xs"
+              className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#090717] px-3.5 py-2.5 text-xs"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -900,7 +900,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
       </div>
 
       {/* 3. Portable NX Token Vouchers (Send Out / Claim Back) */}
-      <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+      <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
         <div className="flex items-center gap-2">
           <ArrowRightLeft className="h-4 w-4 text-amber-400" />
           <h2 className="font-display text-base font-bold text-white">
@@ -909,7 +909,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <form onSubmit={handleMintVoucher} className="rounded-lg border border-white/10 bg-[#090B10] p-4 space-y-3">
+          <form onSubmit={handleMintVoucher} className="rounded-lg border border-white/10 bg-[#090717] p-4 space-y-3">
             <p className="text-xs font-semibold text-white flex items-center gap-1.5">
               <Ticket className="h-3.5 w-3.5 text-amber-400" />
               <span>Export NX Tokens to External Platform</span>
@@ -923,7 +923,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                   max={100000}
                   value={mintAmount}
                   onChange={(e) => setMintAmount(Number(e.target.value) || 10)}
-                  className="w-full rounded border border-white/10 bg-[#11151E] px-2.5 py-1.5 text-xs text-white font-mono"
+                  className="w-full rounded border border-white/10 bg-[#120E24] px-2.5 py-1.5 text-xs text-white font-mono"
                 />
               </div>
               <div>
@@ -933,7 +933,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                   maxLength={64}
                   value={mintTarget}
                   onChange={(e) => setMintTarget(e.target.value)}
-                  className="w-full rounded border border-white/10 bg-[#11151E] px-2.5 py-1.5 text-xs text-white"
+                  className="w-full rounded border border-white/10 bg-[#120E24] px-2.5 py-1.5 text-xs text-white"
                 />
               </div>
             </div>
@@ -946,7 +946,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
             </button>
           </form>
 
-          <form onSubmit={handleRedeemVoucher} className="rounded-lg border border-white/10 bg-[#090B10] p-4 space-y-3">
+          <form onSubmit={handleRedeemVoucher} className="rounded-lg border border-white/10 bg-[#090717] p-4 space-y-3">
             <p className="text-xs font-semibold text-white flex items-center gap-1.5">
               <Check className="h-3.5 w-3.5 text-emerald-400" />
               <span>Claim NX Token Voucher into Wallet</span>
@@ -959,7 +959,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
                 value={redeemCode}
                 onChange={(e) => setRedeemCode(e.target.value.toUpperCase())}
                 placeholder="NX-A1B2-C3D4"
-                className="w-full rounded border border-white/10 bg-[#11151E] px-3 py-1.5 text-xs text-white font-mono uppercase"
+                className="w-full rounded border border-white/10 bg-[#120E24] px-3 py-1.5 text-xs text-white font-mono uppercase"
               />
             </div>
             <button
@@ -977,7 +977,7 @@ const spend = await fetch(\`\${NEXUS_URL}/api/bridge/v1/tokens/transfer\`, {
             {vouchers.map((v) => (
               <div
                 key={v.id}
-                className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs"
+                className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs"
               >
                 <div className="min-w-0">
                   <button

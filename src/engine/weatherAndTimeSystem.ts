@@ -20,6 +20,7 @@ export interface EnvironmentState {
   tractionMultiplier: number; // 1.0 dry, <1.0 wet asphalt
   targetExposure: number;
   lightningFlash: number;
+  rainMistIntensity: number; // 0..1 window/lens mist during storms
 }
 
 const WEATHER_ORDER: WeatherMode[] = [
@@ -90,6 +91,7 @@ export class WeatherAndTimeController {
       tractionMultiplier: 1.0,
       targetExposure: 1.12,
       lightningFlash: 0,
+      rainMistIntensity: 0,
     };
 
     // Precipitation particle system (rain streaks or snow flakes)
@@ -193,6 +195,12 @@ export class WeatherAndTimeController {
     this.autoTimeCycle = enabled;
   }
 
+  public syncServerAtmosphere(weather: WeatherMode, hour: number, timeLocked: boolean) {
+    this.setWeather(weather, true);
+    this.state.timeOfDay = ((hour % 24) + 24) % 24;
+    this.autoTimeCycle = !timeLocked;
+  }
+
   public setWeather(mode: WeatherMode, lockAuto = true) {
     this.state.weather = mode;
     if (lockAuto) this.autoWeatherCycle = false;
@@ -248,8 +256,14 @@ export class WeatherAndTimeController {
     this.state.wetness += (targetWetness - this.state.wetness) * (1 - Math.exp((isRaining ? -0.35 : -0.12) * dt));
     this.state.tractionMultiplier = 1.0 - this.state.wetness * 0.24;
 
-    const targetWind =
-      w === 'thunderstorm' ? 0.95 : w === 'heavy_rain' ? 0.75 : w === 'rain' || w === 'snow' ? 0.5 : 0.22;
+    const targetMist = isHeavy ? 0.75 : w === 'rain' ? 0.42 : w === 'fog' ? 0.32 : 0.0;
+    this.state.rainMistIntensity += (targetMist - this.state.rainMistIntensity) * (1 - Math.exp(-1.8 * dt));
+
+    const gustVariance =
+      Math.sin(elapsed * 0.43) * 0.12 + Math.cos(elapsed * 1.17) * 0.07;
+    const baseWind =
+      w === 'thunderstorm' ? 0.88 : w === 'heavy_rain' ? 0.72 : w === 'rain' || w === 'snow' ? 0.48 : 0.22;
+    const targetWind = THREE.MathUtils.clamp(baseWind + gustVariance, 0.08, 1.0);
     this.state.windStrength += (targetWind - this.state.windStrength) * (1 - Math.exp(-2 * dt));
 
     const stormDark =
@@ -277,13 +291,13 @@ export class WeatherAndTimeController {
     this._tmpSun.copy(this._sunDay).lerp(this._sunDusk, duskFactor * 0.88);
     this.ctx.skyUniforms.uSunColor.value.copy(this._tmpSun);
 
-    // Lightning flashes during thunderstorm
+    // Lightning flashes during thunderstorm with directional thunder audio
     if (w === 'thunderstorm') {
       this.lightningCooldown -= dt;
       if (this.lightningCooldown <= 0) {
         this.lightningCooldown = 5 + Math.random() * 9;
         this.state.lightningFlash = 1.0;
-        nexusSfx.playThunder();
+        nexusSfx.playThunder((Math.random() - 0.5) * 1.4);
       }
     }
     this.state.lightningFlash = Math.max(0, this.state.lightningFlash - dt * 3.4);

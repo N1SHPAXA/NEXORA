@@ -80,7 +80,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
       <div
         role="dialog"
         aria-modal="true"
-        className="animate-modal-enter w-full max-w-md rounded-xl border border-white/10 bg-[#11151E] p-6 shadow-2xl"
+        className="animate-modal-enter w-full max-w-md rounded-xl border border-white/10 bg-[#120E24] p-6 shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-4">
           <div>
@@ -103,7 +103,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
           </button>
         </div>
 
-        <div className="mt-4 flex rounded-lg bg-[#090B10] p-1 border border-white/5">
+        <div className="mt-4 flex rounded-lg bg-[#090717] p-1 border border-white/5">
           <button
             type="button"
             onClick={() => {
@@ -112,7 +112,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             }}
             className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors ${
               mode === 'login'
-                ? 'bg-[#171C28] text-white'
+                ? 'bg-[#1A1436] text-white'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -126,7 +126,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             }}
             className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors ${
               mode === 'signup'
-                ? 'bg-[#171C28] text-white'
+                ? 'bg-[#1A1436] text-white'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -151,7 +151,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={mode === 'login' ? 'player@example.com or username' : 'player@example.com'}
-              className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
           </div>
 
@@ -168,7 +168,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="AeroBuilder_01"
-                className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
               />
             </div>
           )}
@@ -184,12 +184,12 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 8 characters"
-              className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
           </div>
 
           {mode === 'signup' && (
-            <div className="rounded-lg border border-white/10 bg-[#090B10] p-3">
+            <div className="rounded-lg border border-white/10 bg-[#090717] p-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 mb-2">
                 <ShieldCheck className="h-4 w-4 text-cyan-400" />
                 <span>Account Safety Tier</span>
@@ -250,7 +250,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               type="button"
               disabled={loading}
               onClick={handleGoogleAuth}
-              className="mt-2 w-full flex items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#090B10] px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/5 disabled:opacity-60 transition-colors"
+              className="mt-2 w-full flex items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#090717] px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/5 disabled:opacity-60 transition-colors"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path

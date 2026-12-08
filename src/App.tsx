@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Home,
   Compass,
-  User,
   Hammer,
-  ShoppingBag,
+  User,
   Users,
+  MessageSquare,
+  MoreHorizontal,
+  Crown,
+  Bell,
   Search,
   Coins,
   LogOut,
@@ -12,6 +16,12 @@ import {
   Menu,
   X,
   Play,
+  ChevronDown,
+  ShoppingBag,
+  Cloud,
+  Check,
+  ArrowRight,
+  Shield,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase';
@@ -22,28 +32,74 @@ import { AvatarStudioView } from './components/AvatarStudioView';
 import { CreationStudioView } from './components/CreationStudioView';
 import { MarketplaceView } from './components/MarketplaceView';
 import { SocialProfileView } from './components/SocialProfileView';
+import { MessagesView } from './components/MessagesView';
 import { GamePlayerView } from './components/GamePlayerView';
 import { AuthModal } from './components/AuthModal';
 import { useToast } from './components/ToastContext';
 import type {
+  DirectMessageRecord,
   FriendRelation,
   GameRecord,
   MarketplaceItem,
   UserProfile,
 } from './types';
 
-type NavSection = 'discover' | 'avatar' | 'studio' | 'marketplace' | 'social';
+type NavSection =
+  | 'home'
+  | 'discover'
+  | 'studio'
+  | 'avatar'
+  | 'social'
+  | 'messages'
+  | 'marketplace';
+
+function NexusEmblem({ className = 'h-7 w-7' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="nexusWingGrad" x1="4" y1="6" x2="44" y2="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="48%" stopColor="#8B5CF6" />
+          <stop offset="100%" stopColor="#C084FC" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M8 10L24 24L40 10L34 24L40 38L24 24L8 38L14 24L8 10Z"
+        fill="url(#nexusWingGrad)"
+        fillOpacity="0.24"
+        stroke="url(#nexusWingGrad)"
+        strokeWidth="2.4"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15 9V39M33 9V39"
+        stroke="#C4B5FD"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+      <circle cx="24" cy="24" r="3" fill="#E0E7FF" />
+    </svg>
+  );
+}
 
 export default function App() {
-  const [section, setSection] = useState<NavSection>('discover');
+  const [section, setSection] = useState<NavSection>('home');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
   const [user, setUser] = useState<UserProfile | null>(null);
   const [fbVerifiedUid, setFbVerifiedUid] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchHighlight, setSearchHighlight] = useState(-1);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
+  const profileRef = useRef<HTMLDivElement>(null);
   const { pushToast } = useToast();
 
   const [games, setGames] = useState<GameRecord[]>([]);
@@ -51,6 +107,8 @@ export default function App() {
   const [marketplaceItems, setMarketplaceItems] = useState<MarketplaceItem[]>([]);
   const [friends, setFriends] = useState<FriendRelation[]>([]);
   const [following, setFollowing] = useState<FriendRelation[]>([]);
+  const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
+  const [unreadMessages, setUnreadMessages] = useState(0);
   const [viewedProfileId, setViewedProfileId] = useState<string | null>(null);
 
   const [activeSession, setActiveSession] = useState<{
@@ -73,14 +131,33 @@ export default function App() {
       .slice(0, 6);
   }, [games, searchQuery]);
 
+  // Global Ctrl+K / Cmd+K focus search shortcut and outside-click dismissal
   useEffect(() => {
-    const onPointerDown = (e: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
-        setSearchOpen(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
       }
     };
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
+        setSearchOpen(false);
+      }
+      if (notifRef.current && !notifRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+      if (profileRef.current && !profileRef.current.contains(target)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onPointerDown);
+    };
   }, []);
 
   async function refreshGames() {
@@ -116,6 +193,20 @@ export default function App() {
     }
   }
 
+  async function refreshMessages() {
+    try {
+      const res = await apiRequest<{
+        messages: DirectMessageRecord[];
+        unreadCount: number;
+      }>('/api/messages');
+      setMessages(res.messages);
+      setUnreadMessages(res.unreadCount);
+    } catch {
+      setMessages([]);
+      setUnreadMessages(0);
+    }
+  }
+
   useEffect(() => {
     apiRequest<{ user: UserProfile | null }>('/api/auth/me')
       .then((res) => {
@@ -138,13 +229,16 @@ export default function App() {
       refreshSocial();
       refreshMarketplace();
       refreshGames();
+      refreshMessages();
     } else {
       setFriends([]);
       setFollowing([]);
+      setMessages([]);
+      setUnreadMessages(0);
     }
   }, [user?.id]);
 
-  // Live 1:1 NX balance stream from server (reflects external web/platform transfers instantly)
+  // Live 1:1 NX balance stream from server
   useEffect(() => {
     if (!user?.id) return;
     const es = new EventSource('/api/bridge/v1/stream', { withCredentials: true });
@@ -201,22 +295,53 @@ export default function App() {
     void signOutFirebase().catch(() => {});
     setAuthToken(null);
     setUser(null);
+    setProfileMenuOpen(false);
     pushToast('Signed out of NEXUS.', 'info');
   }
 
-  const navItems: Array<{ id: NavSection; label: string; icon: typeof Compass }> = [
+  async function respondFriendQuick(relationId: string, accept: boolean) {
+    try {
+      await apiRequest('/api/social/respond', {
+        method: 'POST',
+        body: JSON.stringify({ relationId, accept }),
+      });
+      refreshSocial();
+      pushToast(accept ? 'Friend request accepted.' : 'Friend request declined.', 'info');
+    } catch {
+      // ignore
+    }
+  }
+
+  const incomingRequests = friends.filter((f) => f.status === 'pending_incoming');
+  const onlineFriends = friends.filter((f) => f.status === 'friend' && f.online);
+  const friendsBadge = incomingRequests.length + onlineFriends.length;
+  const totalNotifications = incomingRequests.length + unreadMessages;
+
+  const navItems: Array<{
+    id: NavSection;
+    label: string;
+    icon: typeof Home;
+    badge?: number;
+  }> = [
+    { id: 'home', label: 'Home', icon: Home },
     { id: 'discover', label: 'Discover', icon: Compass },
-    { id: 'avatar', label: 'Avatar Lab', icon: User },
-    { id: 'studio', label: 'Create Studio', icon: Hammer },
-    { id: 'marketplace', label: 'Marketplace', icon: ShoppingBag },
-    { id: 'social', label: 'Friends & Safety', icon: Users },
+    { id: 'studio', label: 'Create', icon: Hammer },
+    { id: 'avatar', label: 'Avatar', icon: User },
+    { id: 'social', label: 'Friends', icon: Users, badge: friendsBadge > 0 ? friendsBadge : undefined },
+    {
+      id: 'messages',
+      label: 'Messages',
+      icon: MessageSquare,
+      badge: unreadMessages > 0 ? unreadMessages : undefined,
+    },
   ];
 
   return (
-    <div className="min-h-screen bg-[#090B10] text-[#F3F5F9] flex flex-col">
+    <div className="min-h-screen text-[#F3F5F9] flex flex-col">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 h-16 border-b border-white/10 bg-[#090B10]/95 px-4 lg:px-6 flex items-center justify-between gap-6">
-        <div className="flex items-center gap-4 shrink-0">
+      <header className="sticky top-0 z-30 h-16 border-b border-white/[0.08] bg-[#080614]/95 px-4 lg:px-6 flex items-center justify-between gap-4">
+        {/* Left: Hamburger + Brand Emblem */}
+        <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
@@ -228,19 +353,23 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setSection('discover');
+              setSection('home');
               setViewedProfileId(null);
             }}
-            className="font-display text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
           >
-            NEXUS
+            <NexusEmblem className="h-8 w-8 transition-transform duration-200 group-hover:scale-105" />
+            <span className="font-display text-xl font-extrabold tracking-wider bg-gradient-to-r from-white via-violet-100 to-violet-300 bg-clip-text text-transparent">
+              NEXUS
+            </span>
           </button>
         </div>
 
-        {/* Search Input & Live Suggestions */}
-        <div ref={searchBoxRef} className="hidden sm:flex flex-1 max-w-md relative">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400 pointer-events-none" />
+        {/* Center: Search Bar with Ctrl+K shortcut */}
+        <div ref={searchBoxRef} className="hidden sm:flex flex-1 max-w-xl relative">
+          <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400 pointer-events-none" />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchQuery}
             onFocus={() => setSearchOpen(true)}
@@ -248,7 +377,9 @@ export default function App() {
               setSearchQuery(e.target.value);
               setSearchOpen(true);
               setSearchHighlight(-1);
-              if (section !== 'discover') setSection('discover');
+              if (e.target.value.trim() && section !== 'discover' && section !== 'home') {
+                setSection('discover');
+              }
             }}
             onKeyDown={(e) => {
               if (!searchOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -258,6 +389,7 @@ export default function App() {
               if (e.key === 'Escape') {
                 setSearchOpen(false);
                 setSearchHighlight(-1);
+                searchInputRef.current?.blur();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSearchHighlight((i) => Math.min(i + 1, searchSuggestions.length - 1));
@@ -269,15 +401,14 @@ export default function App() {
                 const picked = searchSuggestions[searchHighlight];
                 setSearchQuery(picked.title);
                 setSearchOpen(false);
-                setSection('discover');
                 setActiveSession({ game: picked });
               }
             }}
-            placeholder="Search worlds, genres, or creators..."
+            placeholder="Search games, creators, or worlds..."
             aria-label="Search NEXUS worlds"
-            className="w-full rounded-lg border border-white/10 bg-[#11151E] pl-9 pr-8 py-2 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none transition-colors"
+            className="w-full rounded-full border border-violet-300/15 bg-[#120E24] pl-10 pr-20 py-2 text-xs text-white placeholder:text-slate-400 focus:border-violet-400/60 focus:outline-none"
           />
-          {searchQuery && (
+          {searchQuery ? (
             <button
               type="button"
               onClick={() => {
@@ -285,20 +416,32 @@ export default function App() {
                 setSearchHighlight(-1);
               }}
               aria-label="Clear search"
-              className="absolute right-2 top-1.5 rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+              className="absolute right-3 top-1.5 rounded-full p-1 text-slate-400 hover:bg-white/10 hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                searchInputRef.current?.focus();
+                setSearchOpen(true);
+              }}
+              aria-label="Search shortcut Ctrl+K"
+              className="absolute right-2 top-1.5 rounded-full border border-violet-400/20 bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-mono text-violet-200 hover:bg-violet-500/25"
+            >
+              Ctrl + K
             </button>
           )}
 
           {searchOpen && (
-            <div className="animate-panel-enter absolute left-0 right-0 top-full mt-1.5 rounded-xl border border-white/10 bg-[#11151E] shadow-2xl overflow-hidden z-40">
-              <div className="px-3 py-2 border-b border-white/5 flex items-center justify-between text-[11px] text-slate-400">
+            <div className="animate-panel-enter absolute left-0 right-0 top-full mt-2 rounded-2xl border border-violet-400/20 bg-[#120E24] shadow-2xl overflow-hidden z-40">
+              <div className="px-4 py-2 border-b border-white/5 flex items-center justify-between text-[11px] text-slate-400">
                 <span>{searchQuery.trim() ? 'Matching Worlds' : 'Top Recommended'}</span>
                 <span className="font-mono">{searchSuggestions.length}</span>
               </div>
               {searchSuggestions.length === 0 ? (
-                <div className="px-3 py-4 text-center text-xs text-slate-400">
+                <div className="px-4 py-5 text-center text-xs text-slate-400">
                   No worlds match &ldquo;{searchQuery}&rdquo;.
                 </div>
               ) : (
@@ -310,12 +453,11 @@ export default function App() {
                       onClick={() => {
                         setSearchQuery(g.title);
                         setSearchOpen(false);
-                        setSection('discover');
                         setActiveSession({ game: g });
                       }}
-                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left text-xs transition-colors ${
+                      className={`w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left text-xs transition-colors ${
                         searchHighlight === idx
-                          ? 'bg-cyan-500/15 text-white'
+                          ? 'bg-violet-500/20 text-white'
                           : 'hover:bg-white/5 text-slate-200'
                       }`}
                     >
@@ -325,7 +467,7 @@ export default function App() {
                           {g.category} · By {g.creator_name}
                         </p>
                       </div>
-                      <span className="flex items-center gap-1 text-[11px] font-mono text-cyan-400 shrink-0">
+                      <span className="flex items-center gap-1 text-[11px] font-mono text-violet-300 shrink-0">
                         <Play className="h-3 w-3 fill-current" />
                         {g.active_players}
                       </span>
@@ -337,40 +479,194 @@ export default function App() {
           )}
         </div>
 
-        {/* Primary Action & Account */}
-        <div className="flex items-center gap-4 shrink-0">
+        {/* Right: Notifications, NX Credits, User Profile Dropdown */}
+        <div className="flex items-center gap-3 shrink-0">
+          {/* Notification Bell */}
+          <div ref={notifRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setNotifOpen((v) => !v)}
+              aria-label="Notifications"
+              className="relative rounded-full border border-white/10 bg-[#120E24] p-2 text-slate-200 hover:border-violet-400/40 hover:text-white"
+            >
+              <Bell className="h-4 w-4" />
+              {totalNotifications > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-[10px] font-mono font-bold text-white flex items-center justify-center">
+                  {totalNotifications > 9 ? '9+' : totalNotifications}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div className="animate-panel-enter absolute right-0 top-full mt-2 w-80 rounded-2xl border border-violet-400/20 bg-[#120E24] shadow-2xl overflow-hidden z-40">
+                <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+                  <span className="font-display text-sm font-bold text-white">Notifications</span>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {totalNotifications} unread
+                  </span>
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-white/5 text-xs">
+                  {!user ? (
+                    <div className="p-4 text-center text-slate-400 space-y-2">
+                      <p>Sign in to see friend requests, room invites, and NX wallet updates.</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          setAuthModalOpen(true);
+                        }}
+                        className="nexus-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
+                      >
+                        Sign In
+                      </button>
+                    </div>
+                  ) : totalNotifications === 0 ? (
+                    <div className="p-5 text-center text-slate-400">
+                      All caught up! No pending requests or unread messages.
+                    </div>
+                  ) : (
+                    <>
+                      {incomingRequests.map((req) => (
+                        <div key={req.id} className="p-3.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">
+                              {req.username} sent a friend request
+                            </p>
+                            <p className="text-[11px] text-slate-400">Accept to connect &amp; join servers</p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => respondFriendQuick(req.id, true)}
+                              aria-label={`Accept ${req.username}`}
+                              className="rounded-lg bg-emerald-500/20 p-1.5 text-emerald-300 hover:bg-emerald-500/30"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => respondFriendQuick(req.id, false)}
+                              aria-label={`Decline ${req.username}`}
+                              className="rounded-lg bg-rose-500/20 p-1.5 text-rose-300 hover:bg-rose-500/30"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {unreadMessages > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            setSection('messages');
+                          }}
+                          className="w-full p-3.5 text-left hover:bg-white/5 flex items-center justify-between"
+                        >
+                          <div>
+                            <p className="font-semibold text-violet-200">
+                              {unreadMessages} unread direct {unreadMessages === 1 ? 'message' : 'messages'}
+                            </p>
+                            <p className="text-[11px] text-slate-400">Open Messages inbox</p>
+                          </div>
+                          <ArrowRight className="h-3.5 w-3.5 text-violet-300" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           {user ? (
             <>
               <button
                 type="button"
                 onClick={() => setSection('marketplace')}
-                className="flex items-center gap-1.5 text-xs font-mono font-bold text-amber-400 hover:text-amber-300 tabular-nums whitespace-nowrap"
+                title="NX Wallet & Firebase Token Bridge"
+                className="hidden sm:flex items-center gap-1.5 rounded-full border border-amber-400/25 bg-[#161129] px-3 py-1.5 text-xs font-mono font-bold text-amber-300 hover:border-amber-400/50 tabular-nums whitespace-nowrap"
               >
-                <Coins className="h-4 w-4" />
+                <Coins className="h-3.5 w-3.5" />
                 <span>{user.credits.toLocaleString()} NX</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setSection('social')}
-                className="hidden md:block text-xs font-semibold text-slate-200 hover:text-white whitespace-nowrap"
-              >
-                {user.username}
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="Sign Out"
-                aria-label="Sign Out"
-                className="rounded-lg border border-white/10 bg-[#11151E] p-2 text-slate-300 hover:bg-white/5 hover:text-white transition-colors"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
+
+              <div ref={profileRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  aria-label="Account menu"
+                  className="flex items-center gap-2 rounded-full border border-violet-400/25 bg-[#120E24] pl-1.5 pr-2.5 py-1 hover:border-violet-400/55"
+                >
+                  <div
+                    className="h-7 w-7 rounded-full flex items-center justify-center font-display text-xs font-bold text-white border border-violet-300/40"
+                    style={{ background: user.avatar_config?.torsoColor || '#6D28D9' }}
+                  >
+                    {user.username.slice(0, 2).toUpperCase()}
+                  </div>
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-300" />
+                </button>
+
+                {profileMenuOpen && (
+                  <div className="animate-panel-enter absolute right-0 top-full mt-2 w-60 rounded-2xl border border-violet-400/20 bg-[#120E24] shadow-2xl overflow-hidden z-40 text-xs">
+                    <div className="px-4 py-3 border-b border-white/10">
+                      <p className="font-display font-bold text-white truncate">{user.username}</p>
+                      <p className="text-[11px] font-mono text-amber-300 mt-0.5">
+                        {user.credits.toLocaleString()} NX · {fbVerifiedUid ? 'Firebase Synced' : 'Local Wallet'}
+                      </p>
+                    </div>
+                    <div className="p-1.5 space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setSection('avatar');
+                        }}
+                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-200 hover:bg-white/5"
+                      >
+                        <User className="h-3.5 w-3.5 text-violet-300" />
+                        <span>Avatar Lab</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setSection('marketplace');
+                        }}
+                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-200 hover:bg-white/5"
+                      >
+                        <ShoppingBag className="h-3.5 w-3.5 text-amber-300" />
+                        <span>Marketplace &amp; NX Bridge</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setSection('social');
+                        }}
+                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-200 hover:bg-white/5"
+                      >
+                        <Shield className="h-3.5 w-3.5 text-emerald-300" />
+                        <span>Friends &amp; Safety</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-rose-300 hover:bg-rose-500/10"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </>
           ) : (
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 transition-colors whitespace-nowrap shrink-0"
+              className="nexus-btn-primary flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0"
             >
               <LogIn className="h-3.5 w-3.5" />
               <span>Sign In</span>
@@ -379,65 +675,140 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Platform Layout: Sidebar + Content */}
+      {/* Main Platform Layout: Left Sidebar Rail + Main Content */}
       <div className="flex flex-1 min-h-0">
         {/* Sidebar */}
         <aside
           className={`${
-            sidebarOpen ? 'fixed inset-y-16 left-0 z-30 block' : 'hidden'
-          } lg:static lg:block w-56 shrink-0 border-r border-white/10 bg-[#0C0F16] p-4`}
+            sidebarOpen ? 'fixed inset-y-16 left-0 z-30 flex' : 'hidden'
+          } lg:static lg:flex flex-col justify-between w-52 shrink-0 border-r border-white/[0.07] bg-[#090717]/95 p-3.5`}
         >
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = section === item.id;
-              return (
+          <div className="space-y-1">
+            <nav className="space-y-1.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setSection(item.id);
+                      setSidebarOpen(false);
+                      setMoreOpen(false);
+                      if (item.id !== 'social') setViewedProfileId(null);
+                    }}
+                    className={`w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-gradient-to-r from-[#7C3AED] to-[#4F46E5] text-white shadow-lg shadow-violet-600/25'
+                        : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono font-bold leading-none ${
+                          active ? 'bg-white/20 text-white' : 'bg-rose-500 text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* More Expandable Menu */}
+              <div>
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => {
-                    setSection(item.id);
-                    setSidebarOpen(false);
-                    if (item.id !== 'social') setViewedProfileId(null);
-                  }}
-                  className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-cyan-500/15 text-cyan-300'
-                      : 'text-slate-400 hover:bg-white/5 hover:text-slate-100'
+                  onClick={() => setMoreOpen((v) => !v)}
+                  className={`w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap ${
+                    section === 'marketplace' || moreOpen
+                      ? 'bg-white/[0.07] text-white'
+                      : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3">
+                    <MoreHorizontal className="h-4 w-4 shrink-0" />
+                    <span>More</span>
+                  </span>
                 </button>
-              );
-            })}
-          </nav>
 
-          <div className="mt-8 border-t border-white/10 pt-5 px-2 space-y-2 text-xs text-slate-400">
-            <p className="font-semibold text-slate-300">Universe Stats</p>
-            <div className="flex justify-between font-mono tabular-nums">
-              <span>Worlds</span>
-              <span className="text-white">{games.length}</span>
-            </div>
-            <div className="flex justify-between font-mono tabular-nums">
-              <span>Live Players</span>
-              <span className="text-cyan-400">
-                {games.reduce((acc, g) => acc + g.active_players, 0)}
-              </span>
-            </div>
+                {moreOpen && (
+                  <div className="animate-panel-enter mt-1 ml-2 space-y-1 border-l border-violet-400/20 pl-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSection('marketplace');
+                        setSidebarOpen(false);
+                        setMoreOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-300 hover:bg-white/5 hover:text-white"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5 text-violet-300" />
+                      <span>Marketplace</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSection('marketplace');
+                        setSidebarOpen(false);
+                        setMoreOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-300 hover:bg-white/5 hover:text-white"
+                    >
+                      <Cloud className="h-3.5 w-3.5 text-sky-300" />
+                      <span>Firebase NX Bridge</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </nav>
+          </div>
+
+          {/* Bottom NEXUS+ Go Premium Card */}
+          <div className="mt-6 pt-4 border-t border-white/[0.07]">
+            <button
+              type="button"
+              onClick={() => {
+                setSection('marketplace');
+                setSidebarOpen(false);
+              }}
+              className="w-full rounded-2xl border border-amber-400/25 bg-gradient-to-br from-[#1B1235] via-[#130D27] to-[#0E0A1D] p-3.5 text-left hover:border-amber-400/50 transition-all group"
+            >
+              <div className="flex items-center justify-between">
+                <Crown className="h-5 w-5 text-amber-400" />
+                <span className="text-[11px] font-mono text-amber-300">
+                  {user ? `${user.credits} NX` : 'Passes'}
+                </span>
+              </div>
+              <p className="mt-2 font-display text-sm font-extrabold tracking-wide text-white">
+                NEXUS+
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-violet-200 flex items-center gap-1 group-hover:text-amber-300">
+                <span>Go Premium</span>
+                <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
+              </p>
+            </button>
           </div>
         </aside>
 
         {/* Main Workspace */}
         <main className="flex-1 min-w-0 p-4 md:p-6 lg:p-8 max-w-[1440px] mx-auto w-full">
-          {section === 'discover' && (
+          {(section === 'home' || section === 'discover') && (
             <DiscoveryView
+              viewMode={section === 'home' ? 'home' : 'discover'}
               games={games}
               recentIds={recentIds}
               searchQuery={searchQuery}
               user={user}
               onPlayGame={(game, serverId) => setActiveSession({ game, serverId })}
               onOpenStudio={() => setSection('studio')}
+              onOpenAllWorlds={() => setSection('discover')}
               onRequireAuth={() => setAuthModalOpen(true)}
               onRefreshGames={refreshGames}
               onSelectCreator={(cid) => {
@@ -497,6 +868,19 @@ export default function App() {
               onJoinFriendGame={(game, serverId) => setActiveSession({ game, serverId })}
             />
           )}
+
+          {section === 'messages' && (
+            <MessagesView
+              user={user}
+              friends={friends}
+              messages={messages}
+              games={games}
+              onRequireAuth={() => setAuthModalOpen(true)}
+              onRefreshMessages={refreshMessages}
+              onJoinFriendGame={(game, serverId) => setActiveSession({ game, serverId })}
+              onOpenFriends={() => setSection('social')}
+            />
+          )}
         </main>
       </div>
 
@@ -531,3 +915,4 @@ export default function App() {
     </div>
   );
 }
+

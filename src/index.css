@@ -9,7 +9,10 @@
 
   html, body {
     font-family: var(--font-sans);
-    background-color: #090B10;
+    background-color: #070512;
+    background-image:
+      radial-gradient(ellipse 75% 45% at 50% -10%, rgba(124, 58, 237, 0.22), transparent 70%),
+      radial-gradient(ellipse 40% 45% at 8% 15%, rgba(99, 102, 241, 0.14), transparent 70%);
     color: #F3F5F9;
     overflow-x: hidden;
   }
@@ -24,7 +27,7 @@
   }
 
   button, a, input, select, textarea {
-    transition-property: color, background-color, border-color, opacity, transform;
+    transition-property: color, background-color, border-color, opacity, transform, box-shadow;
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -34,13 +37,33 @@
   }
 
   :focus-visible {
-    outline: 2px solid #06B6D4;
+    outline: 2px solid #8B5CF6;
     outline-offset: 2px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.nexus-cosmic-card {
+  background: linear-gradient(180deg, rgba(20, 16, 40, 0.96) 0%, rgba(13, 10, 28, 0.98) 100%);
+  border: 1px solid rgba(167, 139, 250, 0.14);
+}
+
+.nexus-cosmic-card:hover {
+  border-color: rgba(167, 139, 250, 0.42);
+}
+
+.nexus-btn-primary {
+  background: linear-gradient(135deg, #8B5CF6 0%, #6D28D9 52%, #4F46E5 100%);
+  color: #FFFFFF;
+  box-shadow: 0 6px 24px -6px rgba(124, 58, 237, 0.55);
+}
+
+.nexus-btn-primary:hover {
+  background: linear-gradient(135deg, #9F7AEA 0%, #7C3AED 52%, #6366F1 100%);
+  box-shadow: 0 8px 28px -4px rgba(139, 92, 246, 0.65);
 }
 
 @keyframes nexusPanelEnter {
@@ -81,21 +104,21 @@
   }
 }
 
-/* Custom sleek dark scrollbar */
+/* Custom sleek cosmic scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #090B10;
+  background: #070512;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232A3B;
+  background: #271E47;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #4C3A85;
 }

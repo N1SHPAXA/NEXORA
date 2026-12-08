@@ -3,7 +3,32 @@ import type { Server } from 'node:http';
 import crypto from 'node:crypto';
 import { db } from './db.ts';
 import { hashToken, moderateText, clampNum } from './security.ts';
-import type { AvatarConfig, ChatMessage, RemotePlayerState, ServerInstanceInfo } from '../src/types.ts';
+import type {
+  AvatarConfig,
+  ChatMessage,
+  RemotePlayerState,
+  ServerInstanceInfo,
+  WorldEventState,
+} from '../src/types.ts';
+
+type SyncWeatherMode =
+  | 'clear'
+  | 'overcast'
+  | 'fog'
+  | 'rain'
+  | 'heavy_rain'
+  | 'thunderstorm'
+  | 'snow';
+
+const VALID_WEATHERS = new Set<SyncWeatherMode>([
+  'clear',
+  'overcast',
+  'fog',
+  'rain',
+  'heavy_rain',
+  'thunderstorm',
+  'snow',
+]);
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -21,17 +46,28 @@ interface ConnectedClient {
   lastMoveAt: number;
   lastChatAt: number;
   lastFireAt: number;
+  lastInteractAt: number;
+  lastWeatherAt: number;
+  lastEventClaimAt: number;
   rateViolations: number;
 }
 
 interface GameServerRoom {
   serverId: string;
   gameId: string;
+  mode: string;
   region: string;
   maxPlayers: number;
   clients: Map<string, ConnectedClient>;
   chatHistory: ChatMessage[];
   createdAt: number;
+  weather: SyncWeatherMode;
+  baseTimeHour: number;
+  timeAnchorAt: number;
+  timeLocked: boolean;
+  interactStates: Record<string, boolean>;
+  activeEvent: WorldEventState | null;
+  nextEventAt: number;
 }
 
 const REGIONS = ['US-West', 'EU-Central', 'Asia-East'];
@@ -54,27 +90,114 @@ function ensureRoomForGame(gameId: string, preferredServerId?: string): GameServ
     .prepare('SELECT scene_config FROM games WHERE id = ?')
     .get(gameId) as { scene_config: string } | undefined;
   let maxPlayers = 20;
+  let mode = 'Open World';
   if (gameRow) {
     try {
       const cfg = JSON.parse(gameRow.scene_config);
       maxPlayers = clampNum(cfg?.rules?.maxPlayers, 2, 50, 20);
+      mode = String(cfg?.mode || 'Open World');
     } catch {
       maxPlayers = 20;
     }
   }
 
+  const initialHour =
+    mode === 'Roleplay' || mode === 'Open World'
+      ? 16.8
+      : mode === 'Racing'
+        ? 18.2
+        : mode === 'Survival'
+          ? 19.6
+          : 14.5;
+  const initialWeather: SyncWeatherMode = mode === 'Survival' ? 'overcast' : 'clear';
+
   const serverId = `srv_${gameId.slice(-6)}_${crypto.randomBytes(2).toString('hex')}`;
   const room: GameServerRoom = {
     serverId,
     gameId,
+    mode,
     region: REGIONS[rooms.size % REGIONS.length],
     maxPlayers,
     clients: new Map(),
     chatHistory: [],
     createdAt: Date.now(),
+    weather: initialWeather,
+    baseTimeHour: initialHour,
+    timeAnchorAt: Date.now(),
+    timeLocked: false,
+    interactStates: {
+      lounge_door: false,
+      lounge_lights: true,
+      boathouse_door: false,
+      boathouse_lamp: true,
+      pavilion_elevator: false,
+    },
+    activeEvent: null,
+    nextEventAt: Date.now() + 14_000,
   };
   rooms.set(serverId, room);
   return room;
+}
+
+function getRoomCurrentHour(room: GameServerRoom): number {
+  if (room.timeLocked) return room.baseTimeHour;
+  const elapsedSec = (Date.now() - room.timeAnchorAt) / 1000;
+  return (room.baseTimeHour + elapsedSec * 0.08) % 24;
+}
+
+function createWorldEventForRoom(room: GameServerRoom): WorldEventState {
+  const templates: Array<{
+    type: WorldEventState['type'];
+    title: string;
+    description: string;
+    rewardCredits: number;
+  }> = [
+    {
+      type: 'meteor_shower',
+      title: 'Aether Meteor Shower',
+      description: 'Collect fallen star shards across the plaza & park before they fade!',
+      rewardCredits: 15,
+    },
+    {
+      type: 'aether_surge',
+      title: 'Orbital Aether Surge',
+      description: 'Stabilize surging energy relays around Crescent Harbor.',
+      rewardCredits: 15,
+    },
+    {
+      type: 'storm_beacons',
+      title: 'Beacon Calibration',
+      description: 'Sync NEXUS weather beacons to restore atmospheric balance.',
+      rewardCredits: 15,
+    },
+  ];
+  const tpl = templates[Math.floor(Math.random() * templates.length)];
+  const count = 4;
+  const nodes: WorldEventState['nodes'] = [];
+  const baseAngle = Math.random() * Math.PI * 2;
+  for (let i = 0; i < count; i++) {
+    const ang = baseAngle + (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+    const rad = room.mode === 'Racing' ? 24 + (i % 2) * 8 : 14 + Math.random() * 18;
+    const x = Number((Math.cos(ang) * rad).toFixed(2));
+    const z = Number((Math.sin(ang) * rad).toFixed(2));
+    nodes.push({
+      id: `node_${crypto.randomBytes(3).toString('hex')}`,
+      pos: [x, 1.35, z],
+      claimedBy: null,
+      claimedByName: null,
+    });
+  }
+  const now = Date.now();
+  return {
+    id: `evt_${crypto.randomBytes(4).toString('hex')}`,
+    type: tpl.type,
+    title: tpl.title,
+    description: tpl.description,
+    rewardCredits: tpl.rewardCredits,
+    nodes,
+    startedAt: now,
+    expiresAt: now + 65_000,
+  };
 }
 
 export function getActiveServersForGame(gameId: string): ServerInstanceInfo[] {
@@ -160,7 +283,10 @@ function removeClientFromRoom(client: ConnectedClient) {
   client.serverId = null;
 }
 
-export function setupMultiplayerWebSocket(server: Server) {
+export function setupMultiplayerWebSocket(
+  server: Server,
+  onCreditsAwarded?: (userId: string) => void
+) {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws, req) => {
@@ -232,6 +358,9 @@ export function setupMultiplayerWebSocket(server: Server) {
       lastMoveAt: Date.now(),
       lastChatAt: 0,
       lastFireAt: 0,
+      lastInteractAt: 0,
+      lastWeatherAt: 0,
+      lastEventClaimAt: 0,
       rateViolations: 0,
     };
 
@@ -301,6 +430,13 @@ export function setupMultiplayerWebSocket(server: Server) {
             region: room.region,
             players,
             chatHistory: room.chatHistory.slice(-30),
+            worldState: {
+              weather: room.weather,
+              timeOfDay: getRoomCurrentHour(room),
+              timeLocked: room.timeLocked,
+              interactStates: room.interactStates,
+              activeEvent: room.activeEvent,
+            },
           })
         );
 
@@ -531,6 +667,136 @@ export function setupMultiplayerWebSocket(server: Server) {
         } else {
           ws.send(JSON.stringify({ type: 'error', message: 'Friend is currently offline.' }));
         }
+        return;
+      }
+
+      if (type === 'world:interact') {
+        if (!client.serverId) return;
+        const room = rooms.get(client.serverId);
+        if (!room) return;
+        const now = Date.now();
+        if (now - client.lastInteractAt < 320) return;
+        client.lastInteractAt = now;
+
+        const propId = String(msg.propId || '').slice(0, 64);
+        if (!propId || !/^[a-zA-Z0-9_:-]+$/.test(propId)) return;
+        const nextState = Boolean(msg.state);
+        room.interactStates[propId] = nextState;
+
+        broadcastToRoom(room, {
+          type: 'world:state_updated',
+          propId,
+          state: nextState,
+          actorId: client.userId,
+        });
+        return;
+      }
+
+      if (type === 'world:weather') {
+        if (!client.serverId) return;
+        const room = rooms.get(client.serverId);
+        if (!room) return;
+        const now = Date.now();
+        if (now - client.lastWeatherAt < 800) return;
+        client.lastWeatherAt = now;
+
+        if (typeof msg.weather === 'string' && VALID_WEATHERS.has(msg.weather as SyncWeatherMode)) {
+          room.weather = msg.weather as SyncWeatherMode;
+        }
+        if (typeof msg.timeOfDay === 'number' && Number.isFinite(msg.timeOfDay)) {
+          room.baseTimeHour = ((msg.timeOfDay % 24) + 24) % 24;
+          room.timeAnchorAt = now;
+        }
+        if (typeof msg.timeLocked === 'boolean') {
+          if (!msg.timeLocked) {
+            room.baseTimeHour = getRoomCurrentHour(room);
+            room.timeAnchorAt = now;
+          }
+          room.timeLocked = msg.timeLocked;
+        }
+
+        broadcastToRoom(room, {
+          type: 'world:weather_sync',
+          weather: room.weather,
+          timeOfDay: getRoomCurrentHour(room),
+          timeLocked: room.timeLocked,
+          actorName: client.username,
+        });
+        return;
+      }
+
+      if (type === 'world:event_claim') {
+        if (!client.serverId) return;
+        const room = rooms.get(client.serverId);
+        if (!room || !room.activeEvent) return;
+        const now = Date.now();
+        if (now > room.activeEvent.expiresAt) return;
+        if (now - client.lastEventClaimAt < 1200) return;
+
+        const eventId = String(msg.eventId || '');
+        const nodeId = String(msg.nodeId || '');
+        if (eventId !== room.activeEvent.id) return;
+
+        const node = room.activeEvent.nodes.find((n) => n.id === nodeId);
+        if (!node || node.claimedBy) return;
+
+        // Server-authoritative distance check against last verified player position
+        const dist = Math.hypot(
+          client.position[0] - node.pos[0],
+          client.position[2] - node.pos[2]
+        );
+        if (dist > 8.5) return;
+
+        client.lastEventClaimAt = now;
+        node.claimedBy = client.userId;
+        node.claimedByName = client.username;
+        client.score += 75;
+
+        const rewardNx = room.activeEvent.rewardCredits;
+        const nowIso = new Date().toISOString();
+        db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(
+          rewardNx,
+          client.userId
+        );
+        db.prepare(
+          `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
+           VALUES (?, ?, ?, 'gameplay_reward', ?, ?, ?)`
+        ).run(
+          `tx_${crypto.randomUUID().slice(0, 12)}`,
+          client.userId,
+          rewardNx,
+          `World Event: ${room.activeEvent.title}`,
+          room.gameId,
+          nowIso
+        );
+        onCreditsAwarded?.(client.userId);
+
+        const updatedUser = db
+          .prepare('SELECT credits FROM users WHERE id = ?')
+          .get(client.userId) as { credits: number } | undefined;
+
+        broadcastToRoom(room, {
+          type: 'world:event_node_claimed',
+          eventId: room.activeEvent.id,
+          nodeId: node.id,
+          claimedBy: client.userId,
+          claimedByName: client.username,
+          rewardCredits: rewardNx,
+          claimerCredits: updatedUser?.credits ?? null,
+        });
+
+        const allClaimed = room.activeEvent.nodes.every((n) => Boolean(n.claimedBy));
+        if (allClaimed) {
+          const completedTitle = room.activeEvent.title;
+          room.activeEvent = null;
+          room.nextEventAt = now + 75_000;
+          broadcastToRoom(room, {
+            type: 'world:event_completed',
+            title: completedTitle,
+            reason: 'All energy nodes stabilized!',
+          });
+        }
+        return;
       }
     });
 
@@ -542,10 +808,31 @@ export function setupMultiplayerWebSocket(server: Server) {
     });
   });
 
-  // Periodic room cleanup & heartbeat
+  // Periodic room cleanup, world event scheduler & atmospheric sync
   setInterval(() => {
+    const now = Date.now();
     for (const [id, room] of rooms.entries()) {
-      if (room.clients.size === 0) rooms.delete(id);
+      if (room.clients.size === 0) {
+        rooms.delete(id);
+        continue;
+      }
+
+      if (room.activeEvent && now > room.activeEvent.expiresAt) {
+        const expiredTitle = room.activeEvent.title;
+        room.activeEvent = null;
+        room.nextEventAt = now + 75_000;
+        broadcastToRoom(room, {
+          type: 'world:event_completed',
+          title: expiredTitle,
+          reason: 'World event window ended.',
+        });
+      } else if (!room.activeEvent && now >= room.nextEventAt) {
+        room.activeEvent = createWorldEventForRoom(room);
+        broadcastToRoom(room, {
+          type: 'world:event_started',
+          event: room.activeEvent,
+        });
+      }
     }
-  }, 30000);
+  }, 4000);
 }

@@ -127,7 +127,7 @@ export function AvatarStudioView({
     const pedestal = new THREE.Mesh(
       new THREE.CylinderGeometry(1.3, 1.5, 0.24, 32),
       new THREE.MeshStandardMaterial({
-        color: '#171C28',
+        color: '#1A1436',
         metalness: 0.65,
         roughness: 0.28,
       })
@@ -247,7 +247,7 @@ export function AvatarStudioView({
         </div>
 
         {/* Bottom Animation Preview Dock */}
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg border border-white/10 bg-[#090B10]/90 p-1">
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg border border-white/10 bg-[#090717]/90 p-1">
           {(['idle', 'walk', 'run', 'jump', 'wave'] as const).map((anim) => (
             <button
               key={anim}
@@ -266,7 +266,7 @@ export function AvatarStudioView({
       </div>
 
       {/* Customization Inspector */}
-      <div className="lg:col-span-5 flex flex-col rounded-xl border border-white/10 bg-[#11151E] p-5">
+      <div className="lg:col-span-5 flex flex-col rounded-xl border border-white/10 bg-[#120E24] p-5">
         <div className="flex items-center justify-between border-b border-white/10 pb-4">
           <div>
             <h3 className="font-display text-lg font-bold text-white">Customize Character</h3>
@@ -297,7 +297,7 @@ export function AvatarStudioView({
         </div>
 
         {/* Category Tabs */}
-        <div className="mt-4 grid grid-cols-4 gap-1 rounded-lg bg-[#090B10] p-1 border border-white/5">
+        <div className="mt-4 grid grid-cols-4 gap-1 rounded-lg bg-[#090717] p-1 border border-white/5">
           {(['body', 'hair', 'outfit', 'accessory'] as const).map((tab) => (
             <button
               key={tab}
@@ -305,7 +305,7 @@ export function AvatarStudioView({
               onClick={() => setActiveTab(tab)}
               className={`py-2 rounded-md text-xs font-semibold capitalize transition-colors ${
                 activeTab === tab
-                  ? 'bg-[#171C28] text-white'
+                  ? 'bg-[#1A1436] text-white'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -403,7 +403,7 @@ export function AvatarStudioView({
                         className={`flex items-center justify-between rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors ${
                           selected
                             ? 'border-cyan-500 bg-cyan-500/15 text-white'
-                            : 'border-white/10 bg-[#090B10] text-slate-300 hover:border-white/25'
+                            : 'border-white/10 bg-[#090717] text-slate-300 hover:border-white/25'
                         }`}
                       >
                         <span>{opt.label}</span>
@@ -463,7 +463,7 @@ export function AvatarStudioView({
                         className={`flex items-center justify-between rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors ${
                           selected
                             ? 'border-cyan-500 bg-cyan-500/15 text-white'
-                            : 'border-white/10 bg-[#090B10] text-slate-300 hover:border-white/25'
+                            : 'border-white/10 bg-[#090717] text-slate-300 hover:border-white/25'
                         }`}
                       >
                         <span>{opt.label}</span>
@@ -522,7 +522,7 @@ export function AvatarStudioView({
                       className={`flex items-center justify-between rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors ${
                         selected
                           ? 'border-cyan-500 bg-cyan-500/15 text-white'
-                          : 'border-white/10 bg-[#090B10] text-slate-300 hover:border-white/25'
+                          : 'border-white/10 bg-[#090717] text-slate-300 hover:border-white/25'
                       }`}
                     >
                       <span>{opt.label}</span>

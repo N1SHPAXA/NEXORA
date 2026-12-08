@@ -17,6 +17,8 @@ import {
   Moon,
   CloudRain,
   Sparkles,
+  Camera,
+  Zap,
 } from 'lucide-react';
 import { NexusWorldRuntime, type WorldHudState } from '../engine/worldRuntime';
 import type { WeatherMode } from '../engine/weatherAndTimeSystem';
@@ -24,11 +26,13 @@ import { nexusSfx } from '../engine/soundEffects';
 import { ConfirmDialog } from './ConfirmDialog';
 import { apiRequest, getAuthToken } from '../services/api';
 import type {
+  CameraMode,
   ChatMessage,
   FriendRelation,
   GameRecord,
   RemotePlayerState,
   UserProfile,
+  WorldMemoryData,
 } from '../types';
 
 interface Props {
@@ -39,6 +43,14 @@ interface Props {
   onExit: () => void;
   onCreditsUpdated: (credits: number) => void;
 }
+
+const CAMERA_MODE_LABELS: Array<{ mode: CameraMode; label: string }> = [
+  { mode: 'third_person', label: '3rd Person' },
+  { mode: 'over_shoulder', label: 'Shoulder' },
+  { mode: 'first_person', label: '1st Person' },
+  { mode: 'cinematic', label: 'Cinema' },
+  { mode: 'high_angle', label: 'Aerial' },
+];
 
 export function GamePlayerView({
   game,
@@ -52,6 +64,7 @@ export function GamePlayerView({
   const runtimeRef = useRef<NexusWorldRuntime | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const remoteMapRef = useRef<Map<string, RemotePlayerState>>(new Map());
+  const memoryTimerRef = useRef<number | null>(null);
 
   const [loadingScreen, setLoadingScreen] = useState(true);
   const [hudHidden, setHudHidden] = useState(false);
@@ -59,11 +72,13 @@ export function GamePlayerView({
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
   const [camSens, setCamSens] = useState(0.006);
+  const [fov, setFov] = useState(60);
   const [sfxMuted, setSfxMuted] = useState(nexusSfx.muted);
   const [sfxVol, setSfxVol] = useState(nexusSfx.volume);
   const [quality, setQuality] = useState<'auto' | 'high' | 'performance'>('auto');
   const [cinemaMode, setCinemaMode] = useState(false);
   const [autoTime, setAutoTime] = useState(true);
+  const [eventNowMs, setEventNowMs] = useState(() => Date.now());
 
   const [serverInfo, setServerInfo] = useState<{
     serverId: string;
@@ -90,6 +105,13 @@ export function GamePlayerView({
     timeOfDay: 16,
     weather: 'clear',
     interactivePrompt: null,
+    cameraMode: 'third_person',
+    fov: 60,
+    isIndoor: false,
+    isDrivingCruiser: false,
+    isSitting: false,
+    rainMistIntensity: 0,
+    activeEvent: null,
   });
 
   const [remotePlayersCount, setRemotePlayersCount] = useState(0);
@@ -110,6 +132,12 @@ export function GamePlayerView({
   }, [pauseOpen, confirmExitOpen]);
 
   useEffect(() => {
+    if (!hud.activeEvent) return;
+    const t = window.setInterval(() => setEventNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [hud.activeEvent?.id]);
+
+  useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
 
@@ -124,11 +152,27 @@ export function GamePlayerView({
       accessory: 'none',
     };
 
+    const scheduleMemorySave = (memory: WorldMemoryData) => {
+      if (!user || game.id === 'studio_preview') return;
+      if (memoryTimerRef.current) {
+        window.clearTimeout(memoryTimerRef.current);
+      }
+      memoryTimerRef.current = window.setTimeout(() => {
+        apiRequest(`/api/worlds/${game.id}/memory`, {
+          method: 'PUT',
+          body: JSON.stringify({ memory }),
+        }).catch(() => {});
+      }, 1100);
+    };
+
     const runtime = new NexusWorldRuntime({
       container: el,
       game,
       avatarConfig: avatarCfg,
-      onHudUpdate: (nextHud) => setHud(nextHud),
+      onHudUpdate: (nextHud) => {
+        setHud(nextHud);
+        setFov(nextHud.fov);
+      },
       onRespawnNotice: (reason) => {
         setRespawnBanner(reason);
         window.setTimeout(() => setRespawnBanner(''), 2200);
@@ -146,6 +190,29 @@ export function GamePlayerView({
           );
         }
       },
+      onWorldInteract: (propId, state) => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'world:interact',
+              propId,
+              state,
+            })
+          );
+        }
+      },
+      onWorldEventClaim: (eventId, nodeId) => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'world:event_claim',
+              eventId,
+              nodeId,
+            })
+          );
+        }
+      },
+      onMemorySave: scheduleMemorySave,
       onMilestoneReach: (scoreDelta, timeMs, tycoonCash, claimReward) => {
         if (user && game.id !== 'studio_preview') {
           apiRequest<{ credits: number; awardedCredits: number }>(
@@ -188,6 +255,19 @@ export function GamePlayerView({
       },
     });
     runtimeRef.current = runtime;
+
+    if (user && game.id !== 'studio_preview') {
+      apiRequest<{ memory: WorldMemoryData | null }>(`/api/worlds/${game.id}/memory`)
+        .then((res) => {
+          if (res.memory) {
+            runtime.applyWorldMemory(res.memory);
+            if (typeof res.memory.fov === 'number') setFov(res.memory.fov);
+            if (res.memory.quality) setQuality(res.memory.quality);
+            if (res.memory.cameraMode === 'cinematic') setCinemaMode(true);
+          }
+        })
+        .catch(() => {});
+    }
 
     const loadTimer = window.setTimeout(() => setLoadingScreen(false), 520);
 
@@ -233,6 +313,22 @@ export function GamePlayerView({
             if (Array.isArray(msg.chatHistory)) {
               setChatMessages(msg.chatHistory);
             }
+            if (msg.worldState) {
+              runtime.syncServerAtmosphere(
+                msg.worldState.weather,
+                msg.worldState.timeOfDay,
+                Boolean(msg.worldState.timeLocked)
+              );
+              setAutoTime(!msg.worldState.timeLocked);
+              if (msg.worldState.interactStates) {
+                for (const [propId, state] of Object.entries(msg.worldState.interactStates)) {
+                  runtime.applySyncedInteractState(propId, Boolean(state));
+                }
+              }
+              if (msg.worldState.activeEvent) {
+                runtime.setWorldEvent(msg.worldState.activeEvent);
+              }
+            }
           } else if (msg.type === 'player:joined') {
             const p = msg.player as RemotePlayerState;
             remoteMapRef.current.set(p.id, p);
@@ -263,6 +359,58 @@ export function GamePlayerView({
             }
           } else if (msg.type === 'player:reconcile') {
             runtime.applyAuthoritativePosition(msg.position);
+          } else if (msg.type === 'world:state_updated') {
+            runtime.applySyncedInteractState(msg.propId, Boolean(msg.state));
+          } else if (msg.type === 'world:weather_sync') {
+            runtime.syncServerAtmosphere(msg.weather, msg.timeOfDay, Boolean(msg.timeLocked));
+            setAutoTime(!msg.timeLocked);
+          } else if (msg.type === 'world:event_started') {
+            runtime.setWorldEvent(msg.event);
+            setChatMessages((prev) => [
+              ...prev.slice(-30),
+              {
+                id: `evt_${Date.now()}`,
+                userId: 'system',
+                username: 'Event',
+                text: `${msg.event.title} begun! Reach glowing beacons (+${msg.event.rewardCredits} NX/node).`,
+                timestamp: Date.now(),
+                system: true,
+              },
+            ]);
+          } else if (msg.type === 'world:event_node_claimed') {
+            runtime.markEventNodeClaimed(
+              msg.eventId,
+              msg.nodeId,
+              msg.claimedBy,
+              msg.claimedByName
+            );
+            if (msg.claimedBy === user.id && typeof msg.claimerCredits === 'number') {
+              onCreditsUpdated(msg.claimerCredits);
+            }
+            setChatMessages((prev) => [
+              ...prev.slice(-30),
+              {
+                id: `evtc_${Date.now()}_${msg.nodeId}`,
+                userId: 'system',
+                username: 'Event',
+                text: `${msg.claimedByName} secured a world event beacon (+${msg.rewardCredits || 15} NX).`,
+                timestamp: Date.now(),
+                system: true,
+              },
+            ]);
+          } else if (msg.type === 'world:event_completed') {
+            runtime.setWorldEvent(null);
+            setChatMessages((prev) => [
+              ...prev.slice(-30),
+              {
+                id: `evtf_${Date.now()}`,
+                userId: 'system',
+                username: 'Event',
+                text: 'World Event complete! Aether field stabilized.',
+                timestamp: Date.now(),
+                system: true,
+              },
+            ]);
           } else if (msg.type === 'chat:message') {
             setChatMessages((prev) => [...prev.slice(-30), msg.message]);
           } else if (msg.type === 'chat:notice' || msg.type === 'error') {
@@ -320,6 +468,7 @@ export function GamePlayerView({
 
     return () => {
       clearTimeout(loadTimer);
+      if (memoryTimerRef.current) clearTimeout(memoryTimerRef.current);
       window.removeEventListener('keydown', onKeyGlobal);
       if (ws) {
         if (ws.readyState === WebSocket.OPEN) {
@@ -330,6 +479,19 @@ export function GamePlayerView({
       runtime.dispose();
     };
   }, [game.id, preferredServerId]);
+
+  function broadcastAtmosphere(weather: WeatherMode, timeOfDay: number, timeLocked: boolean) {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'world:weather',
+          weather,
+          timeOfDay,
+          timeLocked,
+        })
+      );
+    }
+  }
 
   function sendChat(e: FormEvent) {
     e.preventDefault();
@@ -347,15 +509,34 @@ export function GamePlayerView({
   }
 
   const onlineFriends = friends.filter((f) => f.status === 'friend' && f.online);
+  const activeEventRemainingSec = hud.activeEvent
+    ? Math.max(0, Math.ceil((hud.activeEvent.expiresAt - eventNowMs) / 1000))
+    : 0;
+  const activeEventNodesLeft = hud.activeEvent
+    ? hud.activeEvent.nodes.filter((n) => !n.claimedBy).length
+    : 0;
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#090B10] overflow-hidden select-none">
+    <div className="fixed inset-0 z-40 bg-[#090717] overflow-hidden select-none">
       {/* 3D WebGL Canvas Container */}
       <div ref={mountRef} className="w-full h-full" />
 
+      {/* Rain Mist & Window Condensation Edge Overlay (No backdrop-blur over WebGL) */}
+      {hud.rainMistIntensity > 0.05 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[5] transition-opacity duration-700"
+          style={{
+            opacity: Math.min(0.65, hud.rainMistIntensity * 0.72),
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(148,163,184,0) 58%, rgba(125,211,252,0.14) 88%, rgba(56,189,248,0.22) 100%)',
+          }}
+        />
+      )}
+
       {/* Animated Loading Screen */}
       {loadingScreen && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#090B10]">
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#090717]">
           <div className="h-11 w-11 rounded-xl border-2 border-cyan-500 border-t-transparent animate-spin" />
           <h2 className="mt-5 font-display text-2xl font-bold text-white">{game.title}</h2>
           <p className="mt-1 text-xs text-slate-400">
@@ -367,7 +548,7 @@ export function GamePlayerView({
       {/* Top HUD Bar */}
       {!hudHidden && (
         <div className="absolute top-4 left-4 right-4 z-10 flex items-start justify-between gap-4 pointer-events-none">
-          <div className="flex items-center gap-3 pointer-events-auto rounded-xl border border-white/10 bg-[#090B10]/90 px-3.5 py-2.5">
+          <div className="flex items-center gap-3 pointer-events-auto rounded-xl border border-white/10 bg-[#090717]/90 px-3.5 py-2.5">
             <button
               type="button"
               onClick={() => setConfirmExitOpen(true)}
@@ -404,14 +585,32 @@ export function GamePlayerView({
                   <Users className="h-3 w-3" />
                   {remotePlayersCount + 1}
                 </span>
+                {hud.isIndoor && (
+                  <>
+                    <span>·</span>
+                    <span className="text-amber-300 font-medium">Indoor</span>
+                  </>
+                )}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => runtimeRef.current?.cycleCameraMode()}
+              title="Cycle Camera Mode (V)"
+              aria-label="Cycle Camera Mode"
+              className="ml-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-2 text-[11px] font-semibold text-slate-200 hover:bg-white/15 hover:text-white flex items-center gap-1.5"
+            >
+              <Camera className="h-3.5 w-3.5 text-cyan-400" />
+              <span className="hidden sm:inline">
+                {CAMERA_MODE_LABELS.find((c) => c.mode === hud.cameraMode)?.label ?? 'Camera'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setPauseOpen(true)}
               title="Pause & Settings (Esc)"
               aria-label="Pause and Settings"
-              className="ml-1 rounded-lg border border-white/10 bg-white/5 p-2 text-slate-200 hover:bg-white/15 hover:text-white"
+              className="rounded-lg border border-white/10 bg-white/5 p-2 text-slate-200 hover:bg-white/15 hover:text-white"
             >
               <Settings className="h-4 w-4" />
             </button>
@@ -419,16 +618,18 @@ export function GamePlayerView({
 
           {/* Right Gameplay Telemetry */}
           <div className="flex items-center gap-2 pointer-events-auto">
-            <div className="rounded-xl border border-white/10 bg-[#090B10]/90 px-4 py-2 text-right">
+            <div className="rounded-xl border border-white/10 bg-[#090717]/90 px-4 py-2 text-right">
               <p className="text-[11px] text-slate-400">
                 {game.scene_config.mode === 'Racing'
                   ? `Lap ${hud.lap}/${hud.maxLaps}`
-                  : game.scene_config.mode === 'Tycoon'
-                    ? 'Tycoon Cash'
-                    : 'Score'}
+                  : hud.isDrivingCruiser
+                    ? 'Cruiser'
+                    : game.scene_config.mode === 'Tycoon'
+                      ? 'Tycoon Cash'
+                      : 'Score'}
               </p>
               <p className="font-mono text-lg font-bold text-cyan-400 tabular-nums">
-                {game.scene_config.mode === 'Racing'
+                {game.scene_config.mode === 'Racing' || hud.isDrivingCruiser
                   ? `${hud.speedKmh} KM/H`
                   : game.scene_config.mode === 'Tycoon'
                     ? `$${hud.tycoonCash}`
@@ -437,7 +638,7 @@ export function GamePlayerView({
             </div>
 
             {(game.scene_config.mode === 'Battle Arena' || game.scene_config.mode === 'Survival') && (
-              <div className="rounded-xl border border-white/10 bg-[#090B10]/90 px-4 py-2 text-right">
+              <div className="rounded-xl border border-white/10 bg-[#090717]/90 px-4 py-2 text-right">
                 <p className="text-[11px] text-slate-400">Health</p>
                 <p className="font-mono text-lg font-bold text-emerald-400 tabular-nums">
                   {Math.round(hud.hp)}%
@@ -445,7 +646,7 @@ export function GamePlayerView({
               </div>
             )}
 
-            <div className="rounded-xl border border-white/10 bg-[#090B10]/90 px-4 py-2 text-right">
+            <div className="rounded-xl border border-white/10 bg-[#090717]/90 px-4 py-2 text-right">
               <p className="text-[11px] text-slate-400">Time</p>
               <p className="font-mono text-lg font-bold text-white tabular-nums">
                 {hud.timerSec.toFixed(1)}s
@@ -455,10 +656,10 @@ export function GamePlayerView({
         </div>
       )}
 
-      {/* Objective Banner, Interactive Prompt & Respawn Notice */}
+      {/* Objective Banner, World Event Banner, Interactive Prompt & Respawn Notice */}
       {!hudHidden && (
         <div className="absolute top-20 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-none">
-          <div className="rounded-lg border border-white/10 bg-[#090B10]/90 px-4 py-1.5 text-xs font-medium text-slate-200 flex items-center gap-3">
+          <div className="rounded-lg border border-white/10 bg-[#090717]/90 px-4 py-1.5 text-xs font-medium text-slate-200 flex items-center gap-3">
             <span>{hud.objectiveText}</span>
             <span className="text-slate-500">|</span>
             <span className="inline-flex items-center gap-1 font-mono text-[11px] text-amber-300">
@@ -475,6 +676,17 @@ export function GamePlayerView({
               {hud.weather.replace('_', ' ')}
             </span>
           </div>
+
+          {hud.activeEvent && (
+            <div className="animate-panel-enter rounded-lg border border-amber-400/40 bg-[#18130B]/95 px-4 py-1.5 text-xs font-medium text-amber-200 flex items-center gap-2.5">
+              <Zap className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="font-semibold text-white">{hud.activeEvent.title}</span>
+              <span className="text-amber-300 font-mono">
+                {activeEventNodesLeft}/{hud.activeEvent.nodes.length} nodes · {activeEventRemainingSec}s
+              </span>
+            </div>
+          )}
+
           {hud.interactivePrompt && (
             <div className="animate-panel-enter rounded-lg border border-cyan-500/50 bg-[#0D1A26] px-4 py-1.5 text-xs font-semibold text-cyan-200">
               {hud.interactivePrompt}
@@ -490,7 +702,7 @@ export function GamePlayerView({
 
       {/* Bottom-Left Multiplayer Chat & Social */}
       {!hudHidden && (
-        <div className="absolute bottom-4 left-4 z-10 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-[#090B10]/90 p-3">
+        <div className="absolute bottom-4 left-4 z-10 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-[#090717]/90 p-3">
           <div className="flex items-center justify-between border-b border-white/10 pb-2 mb-2">
             <span className="text-xs font-semibold text-slate-200">Server Chat</span>
             <div className="flex items-center gap-1.5">
@@ -526,7 +738,7 @@ export function GamePlayerView({
           </div>
 
           {showInviteMenu && (
-            <div className="animate-panel-enter mb-2 rounded-lg border border-white/10 bg-[#11151E] p-2 space-y-1">
+            <div className="animate-panel-enter mb-2 rounded-lg border border-white/10 bg-[#120E24] p-2 space-y-1">
               <p className="text-[11px] font-semibold text-slate-300">Invite Online Friends</p>
               {onlineFriends.length === 0 ? (
                 <p className="text-[11px] text-slate-400">No friends currently online.</p>
@@ -571,7 +783,7 @@ export function GamePlayerView({
               onChange={(e) => setChatInput(e.target.value)}
               disabled={!user || serverInfo.status !== 'connected'}
               placeholder={user ? 'Type a message...' : 'Sign in to chat'}
-              className="flex-1 rounded-lg border border-white/10 bg-[#11151E] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="flex-1 rounded-lg border border-white/10 bg-[#120E24] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
             <button
               type="submit"
@@ -588,14 +800,14 @@ export function GamePlayerView({
       {/* Bottom-Right HUD Toggle & Controls Guide */}
       <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2">
         {!hudHidden && (
-          <div className="hidden md:block rounded-lg border border-white/10 bg-[#090B10]/90 px-3 py-1.5 text-[11px] text-slate-300">
-            WASD Move · Space Jump · Shift Sprint · Drag Look · Esc Pause · H Hide HUD
+          <div className="hidden md:block rounded-lg border border-white/10 bg-[#090717]/90 px-3 py-1.5 text-[11px] text-slate-300">
+            WASD Move · Space Jump · E Interact · V Camera · Drag Look · Esc Pause · H HUD
           </div>
         )}
         <button
           type="button"
           onClick={() => setHudHidden((v) => !v)}
-          className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090B10]/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
+          className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090717]/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
         >
           {hudHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
           <span>{hudHidden ? 'Show HUD' : 'Hide HUD'}</span>
@@ -608,7 +820,7 @@ export function GamePlayerView({
           <div
             role="dialog"
             aria-modal="true"
-            className="animate-modal-enter w-full max-w-md rounded-xl border border-white/10 bg-[#11151E] p-6 shadow-2xl space-y-5"
+            className="animate-modal-enter w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-white/10 bg-[#120E24] p-6 shadow-2xl space-y-5"
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
@@ -627,28 +839,74 @@ export function GamePlayerView({
 
             <div className="space-y-4 text-xs">
               <div>
-                <div className="flex justify-between text-slate-300 font-medium mb-1.5">
-                  <span>Camera Sensitivity</span>
-                  <span className="font-mono text-cyan-400">{Math.round(camSens * 1000)}</span>
+                <label className="block text-slate-300 font-medium mb-1.5">
+                  Camera Perspective (Shortcut: V)
+                </label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {CAMERA_MODE_LABELS.map((item) => (
+                    <button
+                      key={item.mode}
+                      type="button"
+                      onClick={() => {
+                        runtimeRef.current?.setCameraMode(item.mode);
+                        setCinemaMode(item.mode === 'cinematic');
+                      }}
+                      className={`rounded-lg border py-1.5 text-[11px] font-semibold ${
+                        hud.cameraMode === item.mode
+                          ? 'border-cyan-500 bg-cyan-500/15 text-white'
+                          : 'border-white/10 bg-[#090717] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
-                <input
-                  type="range"
-                  min={0.002}
-                  max={0.014}
-                  step={0.001}
-                  value={camSens}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setCamSens(v);
-                    runtimeRef.current?.setCameraSensitivity(v);
-                  }}
-                  className="w-full accent-cyan-500"
-                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="flex justify-between text-slate-300 font-medium mb-1.5">
+                    <span>Sensitivity</span>
+                    <span className="font-mono text-cyan-400">{Math.round(camSens * 1000)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.002}
+                    max={0.014}
+                    step={0.001}
+                    value={camSens}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCamSens(v);
+                      runtimeRef.current?.setCameraSensitivity(v);
+                    }}
+                    className="w-full accent-cyan-500"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-slate-300 font-medium mb-1.5">
+                    <span>Field of View</span>
+                    <span className="font-mono text-cyan-400">{fov}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={50}
+                    max={95}
+                    step={1}
+                    value={fov}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setFov(v);
+                      runtimeRef.current?.setFov(v);
+                    }}
+                    className="w-full accent-cyan-500"
+                  />
+                </div>
               </div>
 
               <div>
                 <div className="flex items-center justify-between text-slate-300 font-medium mb-1.5">
-                  <span>Sound Effects</span>
+                  <span>Spatial &amp; Acoustic Audio</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -680,7 +938,7 @@ export function GamePlayerView({
 
               <div>
                 <label className="block text-slate-300 font-medium mb-1.5">
-                  3D Graphics Quality &amp; Cinema DOF
+                  3D Graphics Quality &amp; Cinema Framing
                 </label>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(['auto', 'high', 'performance'] as const).map((q) => (
@@ -694,7 +952,7 @@ export function GamePlayerView({
                       className={`rounded-lg border py-2 font-semibold capitalize ${
                         quality === q
                           ? 'border-cyan-500 bg-cyan-500/15 text-white'
-                          : 'border-white/10 bg-[#090B10] text-slate-400 hover:text-white'
+                          : 'border-white/10 bg-[#090717] text-slate-400 hover:text-white'
                       }`}
                     >
                       {q}
@@ -710,7 +968,7 @@ export function GamePlayerView({
                     className={`flex items-center justify-center gap-1 rounded-lg border py-2 font-semibold ${
                       cinemaMode
                         ? 'border-amber-400 bg-amber-500/15 text-amber-200'
-                        : 'border-white/10 bg-[#090B10] text-slate-400 hover:text-white'
+                        : 'border-white/10 bg-[#090717] text-slate-400 hover:text-white'
                     }`}
                   >
                     <Sparkles className="h-3 w-3" />
@@ -722,7 +980,7 @@ export function GamePlayerView({
               <div className="border-t border-white/10 pt-3 space-y-3">
                 <div>
                   <div className="flex items-center justify-between text-slate-300 font-medium mb-1.5">
-                    <span>Astronomical Time</span>
+                    <span>Astronomical Time (Room Synced)</span>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-amber-300">
                         {String(Math.floor(hud.timeOfDay)).padStart(2, '0')}:
@@ -734,6 +992,7 @@ export function GamePlayerView({
                           const next = !autoTime;
                           setAutoTime(next);
                           runtimeRef.current?.setAutoTimeCycle(next);
+                          broadcastAtmosphere(hud.weather, hud.timeOfDay, !next);
                         }}
                         className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-white/20"
                       >
@@ -752,6 +1011,7 @@ export function GamePlayerView({
                       setAutoTime(false);
                       runtimeRef.current?.setTimeOfDay(v);
                       setHud((prev) => ({ ...prev, timeOfDay: v }));
+                      broadcastAtmosphere(hud.weather, v, true);
                     }}
                     className="w-full accent-amber-400"
                   />
@@ -759,7 +1019,7 @@ export function GamePlayerView({
 
                 <div>
                   <label className="block text-slate-300 font-medium mb-1.5">
-                    Dynamic Weather Simulation
+                    Dynamic Weather Simulation (Room Synced)
                   </label>
                   <div className="grid grid-cols-4 gap-1.5">
                     {(
@@ -779,11 +1039,12 @@ export function GamePlayerView({
                         onClick={() => {
                           runtimeRef.current?.setWeatherMode(mode);
                           setHud((prev) => ({ ...prev, weather: mode }));
+                          broadcastAtmosphere(mode, hud.timeOfDay, !autoTime);
                         }}
                         className={`rounded-lg border py-1.5 text-[11px] font-semibold ${
                           hud.weather === mode
                             ? 'border-cyan-500 bg-cyan-500/15 text-white'
-                            : 'border-white/10 bg-[#090B10] text-slate-400 hover:text-white'
+                            : 'border-white/10 bg-[#090717] text-slate-400 hover:text-white'
                         }`}
                       >
                         {label}
@@ -805,7 +1066,7 @@ export function GamePlayerView({
               <button
                 type="button"
                 onClick={() => setPauseOpen(false)}
-                className="rounded-lg border border-white/15 bg-[#090B10] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/5"
+                className="rounded-lg border border-white/15 bg-[#090717] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/5"
               >
                 Close Menu
               </button>
@@ -818,7 +1079,7 @@ export function GamePlayerView({
       <ConfirmDialog
         open={confirmExitOpen}
         title="Leave this 3D world?"
-        description="Your earned Nexus Credits and milestone progress are saved, and you will disconnect from the current multiplayer room."
+        description="Your earned Nexus Credits, world memory discoveries, and milestone progress are saved, and you will disconnect from the current multiplayer room."
         confirmLabel="Leave World"
         cancelLabel="Stay in Game"
         destructive
@@ -831,3 +1092,4 @@ export function GamePlayerView({
     </div>
   );
 }
+

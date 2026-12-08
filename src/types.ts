@@ -224,3 +224,51 @@ export interface LeaderboardEntry {
   score: number;
   best_time_ms: number | null;
 }
+
+export type CameraMode =
+  | 'third_person'
+  | 'over_shoulder'
+  | 'first_person'
+  | 'cinematic'
+  | 'high_angle';
+
+export interface WorldEventNode {
+  id: string;
+  pos: [number, number, number];
+  claimedBy?: string | null;
+  claimedByName?: string | null;
+}
+
+export interface WorldEventState {
+  id: string;
+  type: 'meteor_shower' | 'aether_surge' | 'storm_beacons';
+  title: string;
+  description: string;
+  rewardCredits: number;
+  nodes: WorldEventNode[];
+  startedAt: number;
+  expiresAt: number;
+}
+
+export interface WorldMemoryData {
+  discoveredIds: string[];
+  interactStates: Record<string, boolean>;
+  eventsCompleted: number;
+  cameraMode?: CameraMode;
+  fov?: number;
+  quality?: 'auto' | 'high' | 'performance';
+  preferredWeather?: string;
+}
+
+export interface DirectMessageRecord {
+  id: string;
+  sender_id: string;
+  sender_name: string;
+  recipient_id: string;
+  recipient_name: string;
+  body: string;
+  read_at: string | null;
+  created_at: string;
+}
+
+

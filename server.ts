@@ -1081,6 +1081,81 @@ app.post('/api/games/:id/progress', requireAuth, rateLimit('progress', 25, 60_00
   });
 });
 
+app.get('/api/worlds/:id/memory', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const gameId = sanitizeString(req.params.id, 64);
+  const row = db
+    .prepare('SELECT memory_json, updated_at FROM world_memory WHERE user_id = ? AND game_id = ?')
+    .get(user.id, gameId) as { memory_json: string; updated_at: string } | undefined;
+
+  if (!row) {
+    res.json({
+      memory: {
+        discoveredIds: [],
+        interactStates: {},
+        eventsCompleted: 0,
+      },
+      updatedAt: null,
+    });
+    return;
+  }
+
+  try {
+    res.json({ memory: JSON.parse(row.memory_json), updatedAt: row.updated_at });
+  } catch {
+    res.json({
+      memory: { discoveredIds: [], interactStates: {}, eventsCompleted: 0 },
+      updatedAt: row.updated_at,
+    });
+  }
+});
+
+app.put('/api/worlds/:id/memory', requireAuth, rateLimit('world_memory', 30, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const gameId = sanitizeString(req.params.id, 64);
+  const gameExists = db.prepare('SELECT id FROM games WHERE id = ?').get(gameId);
+  if (!gameExists) {
+    res.status(404).json({ error: 'World not found' });
+    return;
+  }
+
+  const rawMem = req.body?.memory && typeof req.body.memory === 'object' ? req.body.memory : {};
+  const discoveredIds = Array.isArray(rawMem.discoveredIds)
+    ? rawMem.discoveredIds.slice(0, 64).map((x: unknown) => sanitizeString(x, 64)).filter(Boolean)
+    : [];
+  const rawStates =
+    rawMem.interactStates && typeof rawMem.interactStates === 'object' ? rawMem.interactStates : {};
+  const interactStates: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(rawStates).slice(0, 48)) {
+    const cleanKey = sanitizeString(k, 64);
+    if (cleanKey) interactStates[cleanKey] = Boolean(v);
+  }
+
+  const validCameras = new Set(['third_person', 'over_shoulder', 'first_person', 'cinematic', 'high_angle']);
+  const validQuality = new Set(['auto', 'high', 'performance']);
+
+  const sanitized = {
+    discoveredIds,
+    interactStates,
+    eventsCompleted: clampNum(rawMem.eventsCompleted, 0, 100000, 0),
+    cameraMode: validCameras.has(String(rawMem.cameraMode)) ? String(rawMem.cameraMode) : undefined,
+    fov: typeof rawMem.fov === 'number' ? clampNum(rawMem.fov, 45, 100, 60) : undefined,
+    quality: validQuality.has(String(rawMem.quality)) ? String(rawMem.quality) : undefined,
+    preferredWeather: rawMem.preferredWeather ? sanitizeString(rawMem.preferredWeather, 24) : undefined,
+  };
+
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO world_memory (user_id, game_id, memory_json, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, game_id) DO UPDATE SET
+       memory_json = ?,
+       updated_at = ?`
+  ).run(user.id, gameId, JSON.stringify(sanitized), nowIso, JSON.stringify(sanitized), nowIso);
+
+  res.json({ ok: true, memory: sanitized, updatedAt: nowIso });
+});
+
 // ---------------- MARKETPLACE & CREATOR ECONOMY ----------------
 
 app.get('/api/marketplace', (req: AuthedRequest, res) => {
@@ -2175,11 +2250,94 @@ app.post('/api/social/respond', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.get('/api/messages', requireAuth, (req: AuthedRequest, res) => {
+  const me = req.user!.id;
+  const rows = db
+    .prepare(
+      `SELECT m.*, u1.username as sender_name, u2.username as recipient_name
+       FROM direct_messages m
+       JOIN users u1 ON u1.id = m.sender_id
+       JOIN users u2 ON u2.id = m.recipient_id
+       WHERE m.sender_id = ? OR m.recipient_id = ?
+       ORDER BY m.created_at DESC
+       LIMIT 60`
+    )
+    .all(me, me) as Array<Record<string, unknown>>;
+
+  const unreadCount = rows.filter((r) => r.recipient_id === me && !r.read_at).length;
+  res.json({
+    messages: rows.map((r) => ({
+      id: String(r.id),
+      sender_id: String(r.sender_id),
+      sender_name: String(r.sender_name),
+      recipient_id: String(r.recipient_id),
+      recipient_name: String(r.recipient_name),
+      body: String(r.body),
+      read_at: r.read_at ? String(r.read_at) : null,
+      created_at: String(r.created_at),
+    })),
+    unreadCount,
+  });
+});
+
+app.post('/api/messages', requireAuth, rateLimit('dm_send', 30, 60_000), (req: AuthedRequest, res) => {
+  const me = req.user!.id;
+  const recipientId = sanitizeString(req.body?.recipientId, 64);
+  const rawBody = sanitizeString(req.body?.body, 500);
+  const mod = moderateText(rawBody, req.user!.chat_filter);
+
+  if (!recipientId || recipientId === me) {
+    res.status(400).json({ error: 'Select a valid recipient.' });
+    return;
+  }
+  if (mod.clean.length < 1) {
+    res.status(400).json({ error: 'Message cannot be empty.' });
+    return;
+  }
+
+  const target = db.prepare('SELECT id, username FROM users WHERE id = ?').get(recipientId) as
+    | { id: string; username: string }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Recipient not found.' });
+    return;
+  }
+
+  const id = `dm_${crypto.randomUUID().slice(0, 12)}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO direct_messages (id, sender_id, recipient_id, body, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(id, me, recipientId, mod.clean, now);
+
+  res.status(201).json({
+    message: {
+      id,
+      sender_id: me,
+      sender_name: req.user!.username,
+      recipient_id: target.id,
+      recipient_name: target.username,
+      body: mod.clean,
+      read_at: null,
+      created_at: now,
+    },
+  });
+});
+
+app.post('/api/messages/read', requireAuth, (req: AuthedRequest, res) => {
+  const me = req.user!.id;
+  db.prepare('UPDATE direct_messages SET read_at = ? WHERE recipient_id = ? AND read_at IS NULL').run(
+    new Date().toISOString(),
+    me
+  );
+  res.json({ ok: true });
+});
+
 // ---------------- SERVER & VITE BOOTSTRAP ----------------
 
 async function start() {
   const server = http.createServer(app);
-  setupMultiplayerWebSocket(server);
+  setupMultiplayerWebSocket(server, (userId) => notifyWalletChange(userId));
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

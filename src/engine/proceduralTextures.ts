@@ -509,3 +509,110 @@ export function createFootprintTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
+export function createWoodPlankTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#5C3A21';
+  ctx.fillRect(0, 0, size, size);
+
+  const plankH = 32;
+  for (let row = 0; row < size / plankH; row++) {
+    const y = row * plankH;
+    const tone = (row % 3) * 8 - 8;
+    ctx.fillStyle = `rgb(${96 + tone}, ${60 + tone}, ${34 + Math.round(tone * 0.5)})`;
+    ctx.fillRect(0, y + 1, size, plankH - 2);
+    // Wood grain streaks
+    ctx.fillStyle = 'rgba(30, 15, 5, 0.16)';
+    for (let g = 0; g < 12; g++) {
+      const gy = y + 4 + ((g * 7 + row * 3) % (plankH - 8));
+      ctx.fillRect(0, gy, size, 1.5);
+    }
+    // Plank vertical joint
+    const jointX = ((row * 97 + 40) % (size - 32)) + 16;
+    ctx.fillStyle = 'rgba(15, 8, 4, 0.45)';
+    ctx.fillRect(jointX, y, 2, plankH);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.anisotropy = Math.min(maxAnisotropy, 8);
+  return tex;
+}
+
+export function createStoneTileTexture(maxAnisotropy = 4): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(0, 0, size, size);
+
+  const cell = 32;
+  for (let y = 0; y < size; y += cell) {
+    const stagger = ((y / cell) % 2) * (cell / 2);
+    for (let x = -cell; x < size + cell; x += cell) {
+      const shade = 58 + Math.round(hash2D(x + stagger, y) * 24);
+      ctx.fillStyle = `rgb(${shade}, ${shade + 8}, ${shade + 18})`;
+      ctx.fillRect(x + stagger + 2, y + 2, cell - 4, cell - 4);
+    }
+  }
+  // Subtle weathered surface cracks
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(24, 48);
+  ctx.lineTo(54, 62);
+  ctx.lineTo(78, 56);
+  ctx.moveTo(140, 150);
+  ctx.lineTo(175, 184);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.anisotropy = Math.min(maxAnisotropy, 8);
+  return tex;
+}
+
+export function createInteriorMuralTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 144;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 256, 144);
+  grad.addColorStop(0, '#0F172A');
+  grad.addColorStop(0.55, '#1E1B4B');
+  grad.addColorStop(1, '#082F49');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 144);
+
+  // Stargate ring & starlight accents
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(165, 72, 38, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#A855F7';
+  ctx.beginPath();
+  ctx.arc(68, 60, 22, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = 'bold 18px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('NEXUS', 24, 122);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+

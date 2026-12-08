@@ -39,7 +39,7 @@ export function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
-        className="animate-modal-enter w-full max-w-sm rounded-xl border border-white/10 bg-[#11151E] p-5 shadow-2xl"
+        className="animate-modal-enter w-full max-w-sm rounded-xl border border-white/10 bg-[#120E24] p-5 shadow-2xl"
       >
         <div className="flex items-start gap-3">
           <div className="rounded-lg bg-amber-500/10 p-2 text-amber-400 shrink-0">
@@ -56,7 +56,7 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg border border-white/15 bg-[#090B10] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/5"
+            className="rounded-lg border border-white/15 bg-[#090717] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/5"
           >
             {cancelLabel}
           </button>

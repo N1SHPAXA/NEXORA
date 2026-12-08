@@ -19,6 +19,9 @@ export interface RiggedAvatar {
   rightEyePupil: THREE.Mesh;
   leftEyelid: THREE.Mesh;
   rightEyelid: THREE.Mesh;
+  browL: THREE.Mesh;
+  browR: THREE.Mesh;
+  mouth: THREE.Mesh;
   clothMesh: THREE.Object3D | null;
   hairDynamicMesh: THREE.Object3D | null;
   blinkSeed: number;
@@ -484,6 +487,9 @@ export function buildAvatarMesh(
     rightEyePupil: eyeR.pupil,
     leftEyelid: eyeL.eyelid,
     rightEyelid: eyeR.eyelid,
+    browL,
+    browR,
+    mouth,
     clothMesh,
     hairDynamicMesh,
     blinkSeed: Math.random() * 10,
@@ -500,17 +506,27 @@ export function buildAvatarMesh(
   };
 }
 
+export type AvatarExpression = 'neutral' | 'happy' | 'focused' | 'bracing';
+
 export interface AvatarAnimOptions {
   windStrength?: number;
   lookYaw?: number;
   lookPitch?: number;
   turnRate?: number;
   stopSettle?: number;
+  horizSpeed?: number;
+  stridePhase?: number;
+  expression?: AvatarExpression;
+}
+
+export function setAvatarFirstPersonMode(avatar: RiggedAvatar, isFirstPerson: boolean) {
+  avatar.headGroup.visible = !isFirstPerson;
+  avatar.accessoryGroup.visible = !isFirstPerson;
 }
 
 export function animateAvatar(
   avatar: RiggedAvatar,
-  state: 'idle' | 'walk' | 'run' | 'jump' | 'wave',
+  state: 'idle' | 'walk' | 'run' | 'jump' | 'wave' | 'sit',
   time: number,
   dt: number,
   options: number | AvatarAnimOptions = 0.2
@@ -522,6 +538,9 @@ export function animateAvatar(
   const lookPitch = THREE.MathUtils.clamp(opts.lookPitch ?? 0, -0.35, 0.35);
   const turnRate = opts.turnRate ?? 0;
   const stopSettle = THREE.MathUtils.clamp(opts.stopSettle ?? 0, 0, 1);
+  const horizSpeed = opts.horizSpeed;
+  const stridePhase = opts.stridePhase;
+  const expression = opts.expression ?? (state === 'run' ? 'focused' : state === 'wave' ? 'happy' : 'neutral');
 
   const damp = 1 - Math.exp(-14 * dt);
   const headDamp = 1 - Math.exp(-9.5 * dt);
@@ -532,7 +551,8 @@ export function animateAvatar(
   let targetRArmZ = 0;
   let targetLLegX = 0;
   let targetRLegX = 0;
-  let targetHeadY = lookYaw + Math.sin(time * 1.3 + avatar.blinkSeed) * 0.035;
+  let targetLegY = 0.78;
+  let targetHeadY = lookYaw + Math.sin(time * 1.1 + avatar.blinkSeed) * 0.04;
   let targetHeadX = lookPitch;
   let targetTorsoPitch = 0;
   let targetTorsoRoll = THREE.MathUtils.clamp(-turnRate * 0.045, -0.16, 0.16);
@@ -541,29 +561,47 @@ export function animateAvatar(
 
   if (state === 'idle') {
     const settleArm = stopSettle * 0.16;
-    targetLArmX = Math.sin(time * 2) * 0.05 + settleArm;
-    targetRArmX = -Math.sin(time * 2) * 0.05 - settleArm * 0.8;
-    targetTorsoPitch = stopSettle * 0.085;
+    const fidgetCycle = (time + avatar.blinkSeed) % 11.0;
+    const isCheckingWrist = fidgetCycle > 8.6 && fidgetCycle < 10.4;
+    const isRainBrace = windStrength > 0.65;
+
+    targetLArmX = Math.sin(time * 2) * 0.05 + settleArm + (isRainBrace ? -0.25 : 0);
+    targetRArmX = isCheckingWrist
+      ? -0.82
+      : -Math.sin(time * 2) * 0.05 - settleArm * 0.8 + (isRainBrace ? -0.25 : 0);
+    targetRArmZ = isCheckingWrist ? 0.28 : 0;
+    targetTorsoPitch = stopSettle * 0.085 + (isRainBrace ? 0.05 : 0);
     targetTorsoBob = 0.78 + Math.sin(time * 2.4) * 0.014 - stopSettle * 0.052;
     targetTorsoRoll *= 0.25;
-  } else if (state === 'walk') {
-    const swing = Math.sin(time * 8.5) * 0.65;
+    if (isCheckingWrist) {
+      targetHeadX = Math.max(targetHeadX, 0.18);
+      targetHeadY = -0.18;
+    }
+  } else if (state === 'sit') {
+    targetLLegX = -1.42;
+    targetRLegX = -1.42;
+    targetLegY = 0.54;
+    targetTorsoBob = 0.54 + Math.sin(time * 2.0) * 0.01;
+    targetLArmX = -0.45 + Math.sin(time * 1.3) * 0.03;
+    targetRArmX = -0.45 - Math.sin(time * 1.3) * 0.03;
+    targetTorsoPitch = -0.05;
+    targetTorsoRoll = 0;
+  } else if (state === 'walk' || state === 'run') {
+    const isRun = state === 'run';
+    const phase = stridePhase !== undefined ? stridePhase : time * (isRun ? 13.5 : 8.5);
+    const speedFactor =
+      horizSpeed !== undefined
+        ? THREE.MathUtils.clamp(horizSpeed / (isRun ? 11.5 : 6.5), 0.35, 1.15)
+        : 1.0;
+    const amp = (isRun ? 1.02 : 0.64) * speedFactor;
+    const swing = Math.sin(phase) * amp;
     targetLLegX = swing;
     targetRLegX = -swing;
-    targetLArmX = -swing * 0.82;
-    targetRArmX = swing * 0.82;
-    targetTorsoPitch = 0.05;
-    targetTorsoBob = 0.78 + Math.abs(Math.sin(time * 8.5)) * 0.032;
-    clothPitch = 0.28 + Math.sin(time * 8.5) * 0.08 + windStrength * 0.15;
-  } else if (state === 'run') {
-    const swing = Math.sin(time * 13.5) * 1.05;
-    targetLLegX = swing;
-    targetRLegX = -swing;
-    targetLArmX = -swing * 1.02;
-    targetRArmX = swing * 1.02;
-    targetTorsoPitch = 0.14;
-    targetTorsoBob = 0.78 + Math.abs(Math.sin(time * 13.5)) * 0.055;
-    clothPitch = 0.56 + Math.sin(time * 14) * 0.14 + windStrength * 0.2;
+    targetLArmX = -swing * (isRun ? 1.0 : 0.82);
+    targetRArmX = swing * (isRun ? 1.0 : 0.82);
+    targetTorsoPitch = (isRun ? 0.14 : 0.05) * speedFactor;
+    targetTorsoBob = 0.78 + Math.abs(Math.sin(phase)) * (isRun ? 0.052 : 0.03);
+    clothPitch = (isRun ? 0.56 : 0.28) + Math.sin(phase) * 0.1 + windStrength * 0.18;
   } else if (state === 'jump') {
     targetLArmX = -2.35;
     targetRArmX = -2.35;
@@ -583,11 +621,40 @@ export function animateAvatar(
   avatar.rightArm.rotation.z += (targetRArmZ - avatar.rightArm.rotation.z) * damp;
   avatar.leftLeg.rotation.x += (targetLLegX - avatar.leftLeg.rotation.x) * damp;
   avatar.rightLeg.rotation.x += (targetRLegX - avatar.rightLeg.rotation.x) * damp;
+  avatar.leftLeg.position.y += (targetLegY - avatar.leftLeg.position.y) * damp;
+  avatar.rightLeg.position.y += (targetLegY - avatar.rightLeg.position.y) * damp;
   avatar.headGroup.rotation.y += (targetHeadY - avatar.headGroup.rotation.y) * headDamp;
   avatar.headGroup.rotation.x += (targetHeadX - avatar.headGroup.rotation.x) * headDamp;
   avatar.torsoGroup.rotation.x += (targetTorsoPitch - avatar.torsoGroup.rotation.x) * damp;
   avatar.torsoGroup.rotation.z += (targetTorsoRoll - avatar.torsoGroup.rotation.z) * damp;
   avatar.torsoGroup.position.y += (targetTorsoBob - avatar.torsoGroup.position.y) * damp;
+
+  // Facial Expression Transitions (eyebrows & mouth subtle sculpting)
+  let targetBrowTilt = 0.06;
+  let targetBrowY = 0.43;
+  let targetMouthScaleX = 1.0;
+  let targetMouthScaleY = 1.0;
+  if (expression === 'happy') {
+    targetBrowTilt = -0.08;
+    targetBrowY = 0.445;
+    targetMouthScaleX = 1.32;
+    targetMouthScaleY = 1.35;
+  } else if (expression === 'focused') {
+    targetBrowTilt = 0.2;
+    targetBrowY = 0.422;
+    targetMouthScaleX = 0.88;
+  } else if (expression === 'bracing') {
+    targetBrowTilt = 0.18;
+    targetBrowY = 0.42;
+    targetMouthScaleX = 0.78;
+    targetMouthScaleY = 1.2;
+  }
+  avatar.browL.rotation.z += (targetBrowTilt - avatar.browL.rotation.z) * eyeDamp;
+  avatar.browR.rotation.z += (-targetBrowTilt - avatar.browR.rotation.z) * eyeDamp;
+  avatar.browL.position.y += (targetBrowY - avatar.browL.position.y) * eyeDamp;
+  avatar.browR.position.y += (targetBrowY - avatar.browR.position.y) * eyeDamp;
+  avatar.mouth.scale.x += (targetMouthScaleX - avatar.mouth.scale.x) * eyeDamp;
+  avatar.mouth.scale.y += (targetMouthScaleY - avatar.mouth.scale.y) * eyeDamp;
 
   // Natural Periodic Blinking & Eye Gaze Leading Head Orientation
   const blinkCycle = (time + avatar.blinkSeed) % 4.2;

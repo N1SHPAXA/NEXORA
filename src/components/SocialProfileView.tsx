@@ -154,7 +154,7 @@ export function SocialProfileView({
   return (
     <div className="animate-panel-enter space-y-6">
       {/* Sub-navigation */}
-      <div className="flex items-center gap-1 rounded-lg bg-[#11151E] p-1 border border-white/10 w-fit">
+      <div className="flex items-center gap-1 rounded-lg bg-[#120E24] p-1 border border-white/10 w-fit">
         <button
           type="button"
           onClick={() => setSubTab('friends')}
@@ -191,7 +191,7 @@ export function SocialProfileView({
       )}
 
       {publicProfile && (
-        <div className="rounded-xl border border-cyan-500/30 bg-[#11151E] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="rounded-xl border border-cyan-500/30 bg-[#120E24] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-3">
               <h2 className="font-display text-xl font-bold text-white">
@@ -224,7 +224,7 @@ export function SocialProfileView({
 
       {subTab === 'friends' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+          <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
             <h2 className="font-display text-lg font-bold text-white">
               Friends ({acceptedFriends.length})
             </h2>
@@ -247,7 +247,7 @@ export function SocialProfileView({
                     {incomingRequests.map((req) => (
                       <div
                         key={req.id}
-                        className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-xs"
+                        className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-xs"
                       >
                         <span className="font-semibold text-white">{req.username}</span>
                         <div className="flex gap-1.5">
@@ -286,7 +286,7 @@ export function SocialProfileView({
                       return (
                         <div
                           key={f.id}
-                          className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090B10] px-3.5 py-2.5 text-xs"
+                          className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090717] px-3.5 py-2.5 text-xs"
                         >
                           <div>
                             <p className="font-semibold text-white">{f.username}</p>
@@ -319,7 +319,7 @@ export function SocialProfileView({
             )}
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+          <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
             <h2 className="font-display text-lg font-bold text-white">
               Following Creators ({following.length})
             </h2>
@@ -332,7 +332,7 @@ export function SocialProfileView({
                 {following.map((f) => (
                   <div
                     key={f.id}
-                    className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090B10] px-3.5 py-2.5 text-xs"
+                    className="flex items-center justify-between rounded-lg border border-white/10 bg-[#090717] px-3.5 py-2.5 text-xs"
                   >
                     <div>
                       <p className="font-semibold text-white">{f.username}</p>
@@ -350,7 +350,7 @@ export function SocialProfileView({
       )}
 
       {subTab === 'discover' && (
-        <div className="rounded-xl border border-white/10 bg-[#11151E] p-5 space-y-4">
+        <div className="rounded-xl border border-white/10 bg-[#120E24] p-5 space-y-4">
           <div className="flex gap-2">
             <div className="relative flex-1 max-w-md">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -362,7 +362,7 @@ export function SocialProfileView({
                   searchPlayers(e.target.value);
                 }}
                 placeholder="Search NEXUS players by username..."
-                className="w-full rounded-lg border border-white/10 bg-[#090B10] pl-9 pr-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/10 bg-[#090717] pl-9 pr-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none"
               />
             </div>
           </div>
@@ -371,7 +371,7 @@ export function SocialProfileView({
             {foundPlayers.map((p) => (
               <div
                 key={p.id}
-                className="rounded-lg border border-white/10 bg-[#090B10] p-4 flex flex-col justify-between gap-3"
+                className="rounded-lg border border-white/10 bg-[#090717] p-4 flex flex-col justify-between gap-3"
               >
                 <div>
                   <div className="flex items-center justify-between">
@@ -408,7 +408,7 @@ export function SocialProfileView({
       {subTab === 'safety' && (
         <form
           onSubmit={saveSettings}
-          className="max-w-xl rounded-xl border border-white/10 bg-[#11151E] p-6 space-y-5"
+          className="max-w-xl rounded-xl border border-white/10 bg-[#120E24] p-6 space-y-5"
         >
           <div className="flex items-center gap-2 border-b border-white/10 pb-3">
             <Shield className="h-5 w-5 text-cyan-400" />
@@ -436,7 +436,7 @@ export function SocialProfileView({
                   maxLength={240}
                   value={bio}
                   onChange={(e) => setBio(e.target.value)}
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2.5 text-xs text-white"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] p-2.5 text-xs text-white"
                 />
               </div>
 
@@ -448,7 +448,7 @@ export function SocialProfileView({
                   <select
                     value={privacy}
                     onChange={(e) => setPrivacy(e.target.value as typeof privacy)}
-                    className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2.5 text-xs text-white"
+                    className="w-full rounded-lg border border-white/10 bg-[#090717] p-2.5 text-xs text-white"
                   >
                     <option value="public">Public (Discoverable)</option>
                     <option value="friends">Friends Only</option>
@@ -464,7 +464,7 @@ export function SocialProfileView({
                     value={chatFilter}
                     disabled={ageMode === 'under13'}
                     onChange={(e) => setChatFilter(e.target.value as typeof chatFilter)}
-                    className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2.5 text-xs text-white disabled:opacity-60"
+                    className="w-full rounded-lg border border-white/10 bg-[#090717] p-2.5 text-xs text-white disabled:opacity-60"
                   >
                     <option value="strict">Strict (Profanity + PII + URLs Blocked)</option>
                     <option value="standard">Standard (Profanity Filter)</option>
@@ -483,7 +483,7 @@ export function SocialProfileView({
                     setAgeMode(next);
                     if (next === 'under13') setChatFilter('strict');
                   }}
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2.5 text-xs text-white"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] p-2.5 text-xs text-white"
                 >
                   <option value="13plus">Standard (13+)</option>
                   <option value="under13">Safe Youth (&lt;13 Strict Lock)</option>

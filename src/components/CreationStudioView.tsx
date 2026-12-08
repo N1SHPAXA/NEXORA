@@ -476,7 +476,7 @@ export function CreationStudioView({
   return (
     <div className="animate-panel-enter flex flex-col gap-4 h-[calc(100vh-110px)] min-h-[640px]">
       {/* Studio Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#11151E] px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#120E24] px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           <input
             type="text"
@@ -484,7 +484,7 @@ export function CreationStudioView({
             onChange={(e) => setTitle(e.target.value)}
             maxLength={60}
             aria-label="World Title"
-            className="rounded-lg border border-white/10 bg-[#090B10] px-3 py-1.5 font-display text-sm font-bold text-white focus:border-cyan-500 focus:outline-none w-52"
+            className="rounded-lg border border-white/10 bg-[#090717] px-3 py-1.5 font-display text-sm font-bold text-white focus:border-cyan-500 focus:outline-none w-52"
           />
           <select
             value={sceneConfig.mode}
@@ -495,7 +495,7 @@ export function CreationStudioView({
               })
             }
             aria-label="World Genre"
-            className="rounded-lg border border-white/10 bg-[#090B10] px-3 py-1.5 text-xs font-medium text-slate-200 focus:border-cyan-500 focus:outline-none"
+            className="rounded-lg border border-white/10 bg-[#090717] px-3 py-1.5 text-xs font-medium text-slate-200 focus:border-cyan-500 focus:outline-none"
           >
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -504,7 +504,7 @@ export function CreationStudioView({
             ))}
           </select>
 
-          <div className="flex items-center rounded-lg border border-white/10 bg-[#090B10] p-0.5">
+          <div className="flex items-center rounded-lg border border-white/10 bg-[#090717] p-0.5">
             <button
               type="button"
               onClick={() => setGizmoMode('translate')}
@@ -554,7 +554,7 @@ export function CreationStudioView({
           <button
             type="button"
             onClick={handleTestPlay}
-            className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors"
+            className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1A1436] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors"
           >
             <Play className="h-3.5 w-3.5 text-emerald-400" />
             <span>Test Play</span>
@@ -563,7 +563,7 @@ export function CreationStudioView({
             type="button"
             onClick={() => saveProject(false)}
             disabled={saving}
-            className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#171C28] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors"
+            className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1A1436] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors"
           >
             <Save className="h-3.5 w-3.5" />
             <span>Save Draft</span>
@@ -583,15 +583,15 @@ export function CreationStudioView({
       {/* Main 3-Column Studio Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 min-h-0">
         {/* Left Palette & World Rules */}
-        <div className="lg:col-span-3 flex flex-col rounded-xl border border-white/10 bg-[#11151E] overflow-hidden">
-          <div className="grid grid-cols-3 border-b border-white/10 bg-[#090B10] p-1">
+        <div className="lg:col-span-3 flex flex-col rounded-xl border border-white/10 bg-[#120E24] overflow-hidden">
+          <div className="grid grid-cols-3 border-b border-white/10 bg-[#090717] p-1">
             {(['parts', 'world', 'projects'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setLeftTab(t)}
                 className={`py-2 rounded-md text-xs font-semibold capitalize ${
-                  leftTab === t ? 'bg-[#171C28] text-white' : 'text-slate-400 hover:text-slate-200'
+                  leftTab === t ? 'bg-[#1A1436] text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 {t}
@@ -611,7 +611,7 @@ export function CreationStudioView({
                       key={item.type}
                       type="button"
                       onClick={() => addObject(item)}
-                      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090B10] px-2.5 py-2 text-left text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:bg-[#171C28] transition-colors"
+                      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090717] px-2.5 py-2 text-left text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:bg-[#1A1436] transition-colors"
                     >
                       <Plus className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
                       <span className="truncate">{item.label}</span>
@@ -650,7 +650,7 @@ export function CreationStudioView({
                     rows={3}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white focus:border-cyan-500 focus:outline-none"
+                    className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white focus:border-cyan-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -663,7 +663,7 @@ export function CreationStudioView({
                         groundType: e.target.value as WorldSceneConfig['groundType'],
                       })
                     }
-                    className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white"
+                    className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white"
                   >
                     <option value="grid">Obsidian Studio Grid</option>
                     <option value="grass">Emerald Grassland</option>
@@ -685,7 +685,7 @@ export function CreationStudioView({
                           fogColor: e.target.value,
                         })
                       }
-                      className="h-9 w-full rounded border border-white/10 bg-[#090B10] cursor-pointer"
+                      className="h-9 w-full rounded border border-white/10 bg-[#090717] cursor-pointer"
                     />
                   </div>
                   <div>
@@ -704,7 +704,7 @@ export function CreationStudioView({
                           },
                         })
                       }
-                      className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white font-mono"
+                      className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white font-mono"
                     />
                   </div>
                 </div>
@@ -719,7 +719,7 @@ export function CreationStudioView({
                       onChange={(e) =>
                         setSceneConfig({ ...sceneConfig, gravity: Number(e.target.value) || 24 })
                       }
-                      className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white font-mono"
+                      className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white font-mono"
                     />
                   </div>
                   <div>
@@ -732,7 +732,7 @@ export function CreationStudioView({
                       onChange={(e) =>
                         setSceneConfig({ ...sceneConfig, jumpForce: Number(e.target.value) || 12 })
                       }
-                      className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white font-mono"
+                      className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white font-mono"
                     />
                   </div>
                 </div>
@@ -766,7 +766,7 @@ export function CreationStudioView({
                         setSelectedId(proj.scene_config.objects[0]?.id || null);
                         pushToast(`Loaded "${proj.title}".`, 'info');
                       }}
-                      className="w-full flex items-center justify-between rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-left hover:border-cyan-500/50"
+                      className="w-full flex items-center justify-between rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-left hover:border-cyan-500/50"
                     >
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-white truncate">{proj.title}</p>
@@ -786,13 +786,13 @@ export function CreationStudioView({
         {/* Center 3D Viewport */}
         <div className="lg:col-span-6 relative rounded-xl border border-white/10 bg-[#0D1119] overflow-hidden min-h-[380px]">
           <div ref={viewportRef} className="w-full h-full min-h-[380px]" />
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border border-white/10 bg-[#090B10]/90 px-3 py-1.5 text-[11px] text-slate-300 pointer-events-none whitespace-nowrap">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border border-white/10 bg-[#090717]/90 px-3 py-1.5 text-[11px] text-slate-300 pointer-events-none whitespace-nowrap">
             Click object to select · G Move · R Rotate · S Scale · Orbit with mouse
           </div>
         </div>
 
         {/* Right Object Inspector */}
-        <div className="lg:col-span-3 rounded-xl border border-white/10 bg-[#11151E] p-4 overflow-y-auto">
+        <div className="lg:col-span-3 rounded-xl border border-white/10 bg-[#120E24] p-4 overflow-y-auto">
           <h3 className="font-display text-sm font-bold text-white border-b border-white/10 pb-3">
             Object Inspector
           </h3>
@@ -808,7 +808,7 @@ export function CreationStudioView({
                   type="text"
                   value={selectedObj.name}
                   onChange={(e) => updateSelected({ name: e.target.value })}
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] px-2.5 py-1.5 text-white"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] px-2.5 py-1.5 text-white"
                 />
               </div>
 
@@ -826,7 +826,7 @@ export function CreationStudioView({
                         next[idx] = Number(e.target.value) || 0;
                         updateSelected({ position: next });
                       }}
-                      className="rounded border border-white/10 bg-[#090B10] px-2 py-1.5 text-white font-mono"
+                      className="rounded border border-white/10 bg-[#090717] px-2 py-1.5 text-white font-mono"
                     />
                   ))}
                 </div>
@@ -847,7 +847,7 @@ export function CreationStudioView({
                         next[idx] = Math.max(0.2, Number(e.target.value) || 1);
                         updateSelected({ scale: next });
                       }}
-                      className="rounded border border-white/10 bg-[#090B10] px-2 py-1.5 text-white font-mono"
+                      className="rounded border border-white/10 bg-[#090717] px-2 py-1.5 text-white font-mono"
                     />
                   ))}
                 </div>
@@ -860,7 +860,7 @@ export function CreationStudioView({
                     type="color"
                     value={selectedObj.color}
                     onChange={(e) => updateSelected({ color: e.target.value })}
-                    className="h-9 w-full rounded border border-white/10 bg-[#090B10] cursor-pointer"
+                    className="h-9 w-full rounded border border-white/10 bg-[#090717] cursor-pointer"
                   />
                 </div>
                 <div>
@@ -870,7 +870,7 @@ export function CreationStudioView({
                     onChange={(e) =>
                       updateSelected({ material: e.target.value as StudioMaterialType })
                     }
-                    className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white"
+                    className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white"
                   >
                     <option value="matte">Matte</option>
                     <option value="metallic">Metallic</option>
@@ -887,7 +887,7 @@ export function CreationStudioView({
                   onChange={(e) =>
                     updateSelected({ physics: e.target.value as StudioPhysicsType })
                   }
-                  className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-white"
+                  className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-white"
                 >
                   <option value="solid">Solid Collider</option>
                   <option value="moving">Moving Platform</option>
@@ -900,7 +900,7 @@ export function CreationStudioView({
                 <button
                   type="button"
                   onClick={duplicateSelected}
-                  className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#090B10] py-2 font-medium text-slate-200 hover:bg-white/5"
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#090717] py-2 font-medium text-slate-200 hover:bg-white/5"
                 >
                   <Copy className="h-3.5 w-3.5" />
                   <span>Duplicate</span>

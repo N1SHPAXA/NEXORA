@@ -113,7 +113,7 @@ export function MarketplaceView({
   return (
     <div className="animate-panel-enter space-y-6">
       {/* Header & Economy KPI Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#11151E] p-5">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#120E24] p-5">
         <div>
           <h1 className="font-display text-2xl font-bold text-white">
             Avatar Marketplace &amp; Creator Economy
@@ -144,7 +144,7 @@ export function MarketplaceView({
 
       {/* Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 rounded-lg bg-[#11151E] p-1 border border-white/10">
+        <div className="flex items-center gap-1 rounded-lg bg-[#120E24] p-1 border border-white/10">
           <button
             type="button"
             onClick={() => setTab('browse')}
@@ -196,7 +196,7 @@ export function MarketplaceView({
                 onClick={() => setFilter(f)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize whitespace-nowrap ${
                   filter === f
-                    ? 'bg-[#171C28] text-white border border-white/15'
+                    ? 'bg-[#1A1436] text-white border border-white/15'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -218,13 +218,13 @@ export function MarketplaceView({
           {filtered.map((item) => (
             <div
               key={item.id}
-              className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#11151E] p-4 transition-all hover:-translate-y-0.5 hover:border-cyan-500/35"
+              className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#120E24] p-4 transition-all hover:-translate-y-0.5 hover:border-cyan-500/35"
             >
               <div>
                 <div
                   className="h-32 rounded-lg border border-white/5 flex items-center justify-center mb-3"
                   style={{
-                    background: `radial-gradient(circle at 50% 35%, ${item.color_hex}33, #090B10 80%)`,
+                    background: `radial-gradient(circle at 50% 35%, ${item.color_hex}33, #090717 80%)`,
                   }}
                 >
                   <div
@@ -271,7 +271,7 @@ export function MarketplaceView({
       {tab === 'create' && (
         <form
           onSubmit={handleCreateItem}
-          className="max-w-xl rounded-xl border border-white/10 bg-[#11151E] p-6 space-y-4"
+          className="max-w-xl rounded-xl border border-white/10 bg-[#120E24] p-6 space-y-4"
         >
           <h2 className="font-display text-lg font-bold text-white">
             Create &amp; List Community Item
@@ -286,7 +286,7 @@ export function MarketplaceView({
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder="Solar Jet Wings"
-              className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-sm text-white"
             />
           </div>
           <div>
@@ -296,7 +296,7 @@ export function MarketplaceView({
               value={newDesc}
               onChange={(e) => setNewDesc(e.target.value)}
               placeholder="Describe your avatar gear or pass perk..."
-              className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-sm text-white"
+              className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-sm text-white"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -312,7 +312,7 @@ export function MarketplaceView({
                   else if (val === 'accessory') setNewAssetKey('wings');
                   else setNewAssetKey('pass_custom');
                 }}
-                className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-xs text-white"
+                className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-xs text-white"
               >
                 <option value="accessory">Accessory</option>
                 <option value="hair">Headgear / Hair</option>
@@ -325,7 +325,7 @@ export function MarketplaceView({
               <select
                 value={newAssetKey}
                 onChange={(e) => setNewAssetKey(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-[#090B10] p-2 text-xs text-white"
+                className="w-full rounded-lg border border-white/10 bg-[#090717] p-2 text-xs text-white"
               >
                 <option value="wings">Glider Wings</option>
                 <option value="jetpack">Ion Jetpack</option>
@@ -346,7 +346,7 @@ export function MarketplaceView({
                 max={2500}
                 value={newPrice}
                 onChange={(e) => setNewPrice(Number(e.target.value) || 100)}
-                className="w-full rounded-lg border border-white/10 bg-[#090B10] px-3 py-2 text-sm text-white font-mono"
+                className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2 text-sm text-white font-mono"
               />
             </div>
             <div>
@@ -355,7 +355,7 @@ export function MarketplaceView({
                 type="color"
                 value={newColor}
                 onChange={(e) => setNewColor(e.target.value)}
-                className="h-10 w-full rounded border border-white/10 bg-[#090B10] cursor-pointer"
+                className="h-10 w-full rounded border border-white/10 bg-[#090717] cursor-pointer"
               />
             </div>
           </div>
@@ -370,7 +370,7 @@ export function MarketplaceView({
       )}
 
       {tab === 'ledger' && (
-        <div className="rounded-xl border border-white/10 bg-[#11151E] overflow-hidden">
+        <div className="rounded-xl border border-white/10 bg-[#120E24] overflow-hidden">
           {!user ? (
             <div className="p-8 text-center">
               <p className="text-sm text-slate-300 mb-3">Sign in to inspect your Nexus Credit ledger.</p>
@@ -386,7 +386,7 @@ export function MarketplaceView({
             <div className="p-8 text-center text-xs text-slate-400">No transactions recorded yet.</div>
           ) : (
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/10 bg-[#090B10] text-slate-400">
+              <thead className="border-b border-white/10 bg-[#090717] text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-medium">Description</th>
                   <th className="px-4 py-3 font-medium">Type</th>

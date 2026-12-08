@@ -74,7 +74,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 ? 'border-emerald-500/40 bg-[#0D1915] text-emerald-200'
                 : t.type === 'error'
                   ? 'border-red-500/40 bg-[#1B1012] text-red-200'
-                  : 'border-cyan-500/40 bg-[#11151E] text-slate-100'
+                  : 'border-cyan-500/40 bg-[#120E24] text-slate-100'
             }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">

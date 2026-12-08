@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import type {
   AvatarConfig,
+  CameraMode,
   GameRecord,
   RemotePlayerState,
   StudioObject,
+  WorldEventState,
+  WorldMemoryData,
 } from '../types';
 import { createNexusRenderer } from './rendererSetup';
 import {
@@ -11,7 +14,12 @@ import {
   createWaterNormalMap,
   createFootprintTexture,
 } from './proceduralTextures';
-import { buildAvatarMesh, animateAvatar, type RiggedAvatar } from './avatarBuilder';
+import {
+  buildAvatarMesh,
+  animateAvatar,
+  setAvatarFirstPersonMode,
+  type RiggedAvatar,
+} from './avatarBuilder';
 import { buildStudioObjectMesh } from './studioObjectBuilder';
 import { nexusSfx } from './soundEffects';
 import {
@@ -35,6 +43,13 @@ export interface WorldHudState {
   timeOfDay: number;
   weather: WeatherMode;
   interactivePrompt: string | null;
+  cameraMode: CameraMode;
+  fov: number;
+  isIndoor: boolean;
+  isDrivingCruiser: boolean;
+  isSitting: boolean;
+  rainMistIntensity: number;
+  activeEvent: WorldEventState | null;
 }
 
 interface ColliderBox {
@@ -223,6 +238,8 @@ export class NexusWorldRuntime {
   private camPitch = 0.34;
   private camSensitivity = 0.006;
   private currentCamDist = 8.2;
+  private cameraMode: CameraMode = 'third_person';
+  private baseFov = 60;
   private isDraggingCam = false;
   private lastMouseX = 0;
   private lastMouseY = 0;
@@ -235,6 +252,7 @@ export class NexusWorldRuntime {
   private prevPlayerRotY = Math.PI;
   private prevHorizSpeed = 0;
   private stopSettleImpulse = 0;
+  private stridePhase = 0;
   private lastStrideSign = 0;
   private grounded = false;
   private coyoteTimer = 0;
@@ -242,6 +260,17 @@ export class NexusWorldRuntime {
   private checkpointPos = new THREE.Vector3(0, 1.5, 0);
   private localEmote: 'none' | 'wave' = 'none';
   private emoteUntil = 0;
+  private isSitting = false;
+  private sittingYaw = 0;
+  private isDrivingCruiser = false;
+  private cruiserSpeed = 0;
+
+  // Server-synchronized World Events & Persistent Memory
+  private activeEvent: WorldEventState | null = null;
+  private eventMeshes = new Map<string, THREE.Group>();
+  private discoveredIds = new Set<string>();
+  private interactStates: Record<string, boolean> = {};
+  private eventsCompleted = 0;
 
   private hud: WorldHudState;
   private onHudUpdate: (hud: WorldHudState) => void;
@@ -249,6 +278,9 @@ export class NexusWorldRuntime {
   private onMilestoneReach: (scoreDelta: number, timeMs: number | null, tycoonCash: number, claimReward: boolean) => void;
   private onFireWeapon: (origin: [number, number, number], dir: [number, number, number]) => void;
   private onRespawnNotice?: (reason: string) => void;
+  private onWorldInteract?: (propId: string, state: boolean) => void;
+  private onWorldEventClaim?: (eventId: string, nodeId: string) => void;
+  private onMemorySave?: (memory: WorldMemoryData) => void;
 
   private clock = new THREE.Clock();
   private frameId = 0;
@@ -268,6 +300,7 @@ export class NexusWorldRuntime {
   private _forward = new THREE.Vector3();
   private _right = new THREE.Vector3();
   private _moveDir = new THREE.Vector3();
+  private _fpEyePos = new THREE.Vector3();
 
   constructor(params: {
     container: HTMLElement;
@@ -278,6 +311,9 @@ export class NexusWorldRuntime {
     onMilestoneReach: (scoreDelta: number, timeMs: number | null, tycoonCash: number, claimReward: boolean) => void;
     onFireWeapon: (origin: [number, number, number], dir: [number, number, number]) => void;
     onRespawnNotice?: (reason: string) => void;
+    onWorldInteract?: (propId: string, state: boolean) => void;
+    onWorldEventClaim?: (eventId: string, nodeId: string) => void;
+    onMemorySave?: (memory: WorldMemoryData) => void;
   }) {
     this.container = params.container;
     this.game = params.game;
@@ -287,6 +323,9 @@ export class NexusWorldRuntime {
     this.onMilestoneReach = params.onMilestoneReach;
     this.onFireWeapon = params.onFireWeapon;
     this.onRespawnNotice = params.onRespawnNotice;
+    this.onWorldInteract = params.onWorldInteract;
+    this.onWorldEventClaim = params.onWorldEventClaim;
+    this.onMemorySave = params.onMemorySave;
 
     const cfg = this.game.scene_config;
     this.ctx = createNexusRenderer(this.container, {
@@ -297,7 +336,7 @@ export class NexusWorldRuntime {
 
     const w = Math.max(this.container.clientWidth, 320);
     const h = Math.max(this.container.clientHeight, 240);
-    this.camera = new THREE.PerspectiveCamera(60, w / h, 0.1, 520);
+    this.camera = new THREE.PerspectiveCamera(this.baseFov, w / h, 0.1, 520);
 
     const sp = cfg.spawnPoint || [0, 1.5, 0];
     this.playerPos.set(sp[0], sp[1], sp[2]);
@@ -329,6 +368,13 @@ export class NexusWorldRuntime {
       timeOfDay: initialHour,
       weather: initialWeather,
       interactivePrompt: null,
+      cameraMode: this.cameraMode,
+      fov: this.baseFov,
+      isIndoor: false,
+      isDrivingCruiser: false,
+      isSitting: false,
+      rainMistIntensity: 0,
+      activeEvent: null,
     };
 
     this.buildEnvironment();
@@ -383,16 +429,59 @@ export class NexusWorldRuntime {
     this.camSensitivity = THREE.MathUtils.clamp(val, 0.002, 0.015);
   }
 
-  public setQualityMode(mode: 'auto' | 'high' | 'performance') {
+  public setCameraMode(mode: CameraMode, save = true) {
+    this.cameraMode = mode;
+    this.hud.cameraMode = mode;
+    const isFp = mode === 'first_person' && !this.isDrivingCruiser && this.game.scene_config.mode !== 'Racing';
+    setAvatarFirstPersonMode(this.localRig, isFp);
+    if (mode === 'high_angle') {
+      this.camPitch = Math.max(this.camPitch, 0.88);
+    } else if (mode === 'third_person' && this.camPitch > 0.85) {
+      this.camPitch = 0.34;
+    }
+    this.onHudUpdate({ ...this.hud });
+    if (save) this.emitMemorySnapshot();
+  }
+
+  public cycleCameraMode() {
+    const order: CameraMode[] = [
+      'third_person',
+      'over_shoulder',
+      'first_person',
+      'cinematic',
+      'high_angle',
+    ];
+    const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
+    this.setCameraMode(next, true);
+    const labelMap: Record<CameraMode, string> = {
+      third_person: 'Third-Person Follow',
+      over_shoulder: 'Over-Shoulder Focus',
+      first_person: 'First-Person Perspective',
+      cinematic: 'Cinematic Framing',
+      high_angle: 'High-Angle Aerial View',
+    };
+    this.onRespawnNotice?.(`Camera: ${labelMap[next]}`);
+  }
+
+  public setFov(fov: number, save = true) {
+    this.baseFov = THREE.MathUtils.clamp(fov, 50, 95);
+    this.hud.fov = this.baseFov;
+    this.onHudUpdate({ ...this.hud });
+    if (save) this.emitMemorySnapshot();
+  }
+
+  public setQualityMode(mode: 'auto' | 'high' | 'performance', save = true) {
     this.ctx.setQuality(mode);
     if (this.ambientParticles) {
       this.ambientParticles.visible = mode !== 'performance';
     }
+    if (save) this.emitMemorySnapshot({ quality: mode });
   }
 
   public setTimeOfDay(hour: number) {
     this.weatherCtrl.setTimeOfDay(hour, true);
     this.hud.timeOfDay = hour;
+    this.onHudUpdate({ ...this.hud });
   }
 
   public setAutoTimeCycle(enabled: boolean) {
@@ -402,10 +491,97 @@ export class NexusWorldRuntime {
   public setWeatherMode(mode: WeatherMode) {
     this.weatherCtrl.setWeather(mode, true);
     this.hud.weather = mode;
+    this.onHudUpdate({ ...this.hud });
+    this.emitMemorySnapshot({ preferredWeather: mode });
+  }
+
+  public syncServerAtmosphere(weather: WeatherMode, hour: number, timeLocked: boolean) {
+    this.weatherCtrl.syncServerAtmosphere(weather, hour, timeLocked);
+    this.hud.weather = weather;
+    this.hud.timeOfDay = hour;
+    this.onHudUpdate({ ...this.hud });
+  }
+
+  public applySyncedInteractState(propId: string, state: boolean) {
+    this.interactStates[propId] = state;
+    this.livingWorld.applyInteractionState(propId, state);
+  }
+
+  public setWorldEvent(event: WorldEventState | null) {
+    this.activeEvent = event;
+    this.hud.activeEvent = event;
+    this.rebuildEventBeacons();
+    if (event) {
+      nexusSfx.playEventChime();
+      this.hud.objectiveText = `World Event: ${event.title} (+${event.rewardCredits} NX/node)`;
+    }
+    this.onHudUpdate({ ...this.hud });
+  }
+
+  public markEventNodeClaimed(
+    eventId: string,
+    nodeId: string,
+    claimedBy: string,
+    claimedByName: string
+  ) {
+    if (!this.activeEvent || this.activeEvent.id !== eventId) return;
+    const node = this.activeEvent.nodes.find((n) => n.id === nodeId);
+    if (node) {
+      node.claimedBy = claimedBy;
+      node.claimedByName = claimedByName;
+    }
+    const mesh = this.eventMeshes.get(nodeId);
+    if (mesh) {
+      mesh.visible = false;
+    }
+    this.hud.activeEvent = { ...this.activeEvent, nodes: [...this.activeEvent.nodes] };
+    this.onHudUpdate({ ...this.hud });
+  }
+
+  public applyWorldMemory(mem: WorldMemoryData) {
+    if (Array.isArray(mem.discoveredIds)) {
+      mem.discoveredIds.forEach((id) => this.discoveredIds.add(id));
+    }
+    if (mem.interactStates) {
+      for (const [k, v] of Object.entries(mem.interactStates)) {
+        this.interactStates[k] = Boolean(v);
+        this.livingWorld.applyInteractionState(k, Boolean(v));
+      }
+    }
+    if (typeof mem.eventsCompleted === 'number') {
+      this.eventsCompleted = mem.eventsCompleted;
+    }
+    if (mem.cameraMode) {
+      this.setCameraMode(mem.cameraMode, false);
+    }
+    if (typeof mem.fov === 'number') {
+      this.setFov(mem.fov, false);
+    }
+    if (mem.quality) {
+      this.setQualityMode(mem.quality, false);
+    }
+    this.onHudUpdate({ ...this.hud });
+  }
+
+  private emitMemorySnapshot(extra?: Partial<WorldMemoryData>) {
+    this.onMemorySave?.({
+      discoveredIds: Array.from(this.discoveredIds),
+      interactStates: { ...this.interactStates },
+      eventsCompleted: this.eventsCompleted,
+      cameraMode: this.cameraMode,
+      fov: this.baseFov,
+      preferredWeather: extra?.preferredWeather ?? this.hud.weather,
+      quality: extra?.quality,
+    });
   }
 
   public setCinemaMode(enabled: boolean) {
     this.cinemaMode = enabled;
+    if (enabled) {
+      this.setCameraMode('cinematic', false);
+    } else if (this.cameraMode === 'cinematic') {
+      this.setCameraMode('third_person', false);
+    }
   }
 
   private getInitialObjective(): string {
@@ -790,6 +966,41 @@ export class NexusWorldRuntime {
     this.ctx.setSize(w, h, this.camera);
   };
 
+  private rebuildEventBeacons() {
+    for (const grp of this.eventMeshes.values()) {
+      this.ctx.scene.remove(grp);
+    }
+    this.eventMeshes.clear();
+    if (!this.activeEvent) return;
+
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: '#22D3EE',
+      emissive: '#06B6D4',
+      emissiveIntensity: 1.2,
+      roughness: 0.15,
+      metalness: 0.5,
+    });
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#38BDF8',
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+
+    for (const node of this.activeEvent.nodes) {
+      if (node.claimedBy) continue;
+      const g = new THREE.Group();
+      g.position.set(node.pos[0], node.pos[1], node.pos[2]);
+      const shard = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), crystalMat);
+      shard.scale.set(0.85, 1.45, 0.85);
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.35, 18, 8), beamMat);
+      beam.position.y = 8;
+      g.add(shard, beam);
+      this.ctx.scene.add(g);
+      this.eventMeshes.set(node.id, g);
+    }
+  }
+
   private handleKeyDown = (e: KeyboardEvent) => {
     if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
     this.keys[e.code] = true;
@@ -807,20 +1018,134 @@ export class NexusWorldRuntime {
       if (e.code === 'KeyE') {
         this.tryInteractNearestProp();
       }
+      if (e.code === 'KeyV') {
+        this.cycleCameraMode();
+      }
     }
   };
 
   private tryInteractNearestProp() {
     const now = performance.now();
-    for (const prop of this.livingWorld.interactiveProps) {
-      if (this.playerPos.distanceTo(prop.position) < 4.5 && now - prop.usedAt > 10000) {
-        prop.usedAt = now;
-        this.hud.score += prop.rewardScore;
-        nexusSfx.playInteract();
-        this.hud.objectiveText = `Interacted with ${prop.label} (+${prop.rewardScore} pts)`;
-        this.onMilestoneReach(prop.rewardScore, null, 0, true);
-        break;
+
+    if (this.isDrivingCruiser) {
+      this.isDrivingCruiser = false;
+      this.cruiserSpeed = 0;
+      this.hud.isDrivingCruiser = false;
+      this.localRig.group.visible = true;
+      setAvatarFirstPersonMode(this.localRig, this.cameraMode === 'first_person');
+      this.playerPos.x += Math.cos(this.livingWorld.cruiserRotY) * 1.9;
+      this.playerPos.y = 0.25;
+      nexusSfx.playDoorCreak(false);
+      this.onRespawnNotice?.('Exited Harbor Cruiser');
+      return;
+    }
+
+    if (this.isSitting) {
+      this.isSitting = false;
+      this.hud.isSitting = false;
+      this.playerPos.y = 0.2;
+      nexusSfx.playInteract();
+      return;
+    }
+
+    // Check World Event Nodes first
+    if (this.activeEvent) {
+      for (const node of this.activeEvent.nodes) {
+        if (node.claimedBy) continue;
+        const d = Math.hypot(this.playerPos.x - node.pos[0], this.playerPos.z - node.pos[2]);
+        if (d < 4.5) {
+          this.onWorldEventClaim?.(this.activeEvent.id, node.id);
+          nexusSfx.playCollect();
+          return;
+        }
       }
+    }
+
+    let closest: (typeof this.livingWorld.interactiveProps)[number] | null = null;
+    let bestDist = 4.6;
+    for (const prop of this.livingWorld.interactiveProps) {
+      const d = this.playerPos.distanceTo(prop.position);
+      if (d < bestDist) {
+        bestDist = d;
+        closest = prop;
+      }
+    }
+
+    if (!closest) return;
+
+    if (closest.kind === 'door') {
+      const next = !closest.state;
+      this.applySyncedInteractState(closest.id, next);
+      this.onWorldInteract?.(closest.id, next);
+      nexusSfx.playDoorCreak(next);
+      this.emitMemorySnapshot();
+      return;
+    }
+
+    if (closest.kind === 'switch') {
+      const next = !closest.state;
+      this.applySyncedInteractState(closest.id, next);
+      this.onWorldInteract?.(closest.id, next);
+      nexusSfx.playSwitchClick(next);
+      this.emitMemorySnapshot();
+      return;
+    }
+
+    if (closest.kind === 'elevator') {
+      const next = !closest.state;
+      this.applySyncedInteractState(closest.id, next);
+      this.onWorldInteract?.(closest.id, next);
+      nexusSfx.playElevatorHum();
+      this.onRespawnNotice?.(next ? 'Ascending to Rooftop Observation Deck' : 'Descending to Ground Plaza');
+      this.emitMemorySnapshot();
+      return;
+    }
+
+    if (closest.kind === 'seat') {
+      this.isSitting = true;
+      this.hud.isSitting = true;
+      this.playerPos.set(closest.position.x, 0.05, closest.position.z);
+      this.playerVel.set(0, 0, 0);
+      this.sittingYaw = closest.seatYaw ?? 0;
+      this.playerRotY = this.sittingYaw;
+      nexusSfx.playInteract();
+      return;
+    }
+
+    if (closest.kind === 'vehicle') {
+      this.isDrivingCruiser = true;
+      this.hud.isDrivingCruiser = true;
+      this.isSitting = false;
+      this.hud.isSitting = false;
+      this.localRig.group.visible = false;
+      nexusSfx.playDoorCreak(true);
+      this.onRespawnNotice?.('Driving Harbor Cruiser · WASD Drive · Space Brake · E Exit');
+      return;
+    }
+
+    if (closest.kind === 'npc' && closest.dialogueLines && closest.dialogueLines.length > 0) {
+      const lineIdx = Math.floor((now / 4000) % closest.dialogueLines.length);
+      const line = closest.dialogueLines[lineIdx];
+      this.hud.objectiveText = line;
+      nexusSfx.playNpcGreet();
+      if (!this.discoveredIds.has(closest.id)) {
+        this.discoveredIds.add(closest.id);
+        this.hud.score += closest.rewardScore;
+        this.emitMemorySnapshot();
+      }
+      return;
+    }
+
+    if (now - closest.usedAt > 10000) {
+      closest.usedAt = now;
+      this.hud.score += closest.rewardScore;
+      nexusSfx.playInteract();
+      if (!this.discoveredIds.has(closest.id)) {
+        this.discoveredIds.add(closest.id);
+        this.emitMemorySnapshot();
+      }
+      this.hud.objectiveText = `Interacted with ${closest.label} (+${closest.rewardScore} pts)`;
+      this.onMilestoneReach(closest.rewardScore, null, 0, true);
     }
   }
 
@@ -845,10 +1170,12 @@ export class NexusWorldRuntime {
     this.lastMouseX = e.clientX;
     this.lastMouseY = e.clientY;
     this.camYaw -= dx * this.camSensitivity;
+    const minPitch = this.cameraMode === 'first_person' ? -1.05 : -0.25;
+    const maxPitch = this.cameraMode === 'first_person' ? 1.05 : 1.28;
     this.camPitch = THREE.MathUtils.clamp(
       this.camPitch + dy * (this.camSensitivity * 0.85),
-      0.08,
-      1.22
+      minPitch,
+      maxPitch
     );
   };
 
@@ -959,21 +1286,69 @@ export class NexusWorldRuntime {
 
       if (this.game.scene_config.mode === 'Racing') {
         this.updateRacingPhysics(dt);
+      } else if (this.isDrivingCruiser) {
+        this.updateCruiserDrivingPhysics(dt);
       } else {
         this.updateCharacterPhysics(elapsed, dt);
       }
       this.updateProjectiles(dt);
       this.updateRemotePlayers(elapsed, dt);
 
-      // Update interactive prop proximity prompt
+      // Update Indoor/Outdoor Acoustics & Non-Repetitive Environmental Soundscape
+      const isIndoor = this.livingWorld.isPointIndoor(this.playerPos);
+      this.hud.isIndoor = isIndoor;
+      this.hud.rainMistIntensity = isIndoor ? 0 : this.weatherCtrl.state.rainMistIntensity;
+      nexusSfx.setIndoorAcoustic(isIndoor);
+      nexusSfx.tickAmbience(dt, {
+        isNight: this.weatherCtrl.state.nightFactor > 0.5,
+        isRaining:
+          this.weatherCtrl.state.weather === 'rain' ||
+          this.weatherCtrl.state.weather === 'heavy_rain' ||
+          this.weatherCtrl.state.weather === 'thunderstorm',
+        windStrength: this.weatherCtrl.state.windStrength,
+        playerPos: this.playerPos,
+        playerYaw: this.playerRotY,
+        fountainPos:
+          this.game.scene_config.mode === 'Roleplay' ||
+          this.game.scene_config.mode === 'Open World'
+            ? this.livingWorld.fountainPos
+            : undefined,
+      });
+
+      // Update interactive prop proximity prompt & auto-collect event beacons
       const now = performance.now();
       let prompt: string | null = null;
-      for (const prop of this.livingWorld.interactiveProps) {
-        if (this.playerPos.distanceTo(prop.position) < 4.5 && now - prop.usedAt > 10000) {
-          prompt = prop.actionText;
-          break;
+
+      if (this.isDrivingCruiser) {
+        prompt = 'Press E to exit Harbor Cruiser';
+      } else if (this.isSitting) {
+        prompt = 'Press E or move to stand up';
+      } else {
+        if (this.activeEvent) {
+          for (const node of this.activeEvent.nodes) {
+            if (node.claimedBy) continue;
+            const d = Math.hypot(this.playerPos.x - node.pos[0], this.playerPos.z - node.pos[2]);
+            if (d < 2.8) {
+              this.onWorldEventClaim?.(this.activeEvent.id, node.id);
+              nexusSfx.playCollect();
+            } else if (d < 5.5) {
+              prompt = `Press E to stabilize ${this.activeEvent.title} Shard (+${this.activeEvent.rewardCredits} NX)`;
+            }
+          }
+        }
+
+        if (!prompt) {
+          let bestDist = 4.6;
+          for (const prop of this.livingWorld.interactiveProps) {
+            const d = this.playerPos.distanceTo(prop.position);
+            if (d < bestDist && (prop.rewardScore === 0 || prop.kind === 'npc' || now - prop.usedAt > 10000)) {
+              bestDist = d;
+              prompt = prop.actionText;
+            }
+          }
         }
       }
+
       this.hud.interactivePrompt = prompt;
       this.hud.timeOfDay = this.weatherCtrl.state.timeOfDay;
       this.hud.weather = this.weatherCtrl.state.weather;
@@ -1003,14 +1378,26 @@ export class NexusWorldRuntime {
     const speedRatio =
       this.game.scene_config.mode === 'Racing'
         ? Math.min(1, Math.abs(this.carSpeed) / 36)
-        : Math.min(1, Math.hypot(this.playerVel.x, this.playerVel.z) / 16);
+        : this.isDrivingCruiser
+          ? Math.min(1, Math.abs(this.cruiserSpeed) / 28)
+          : Math.min(1, Math.hypot(this.playerVel.x, this.playerVel.z) / 16);
+
+    const targetFov = THREE.MathUtils.clamp(
+      this.baseFov + speedRatio * 11,
+      48,
+      102
+    );
+    if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-7 * dt));
+      this.camera.updateProjectionMatrix();
+    }
 
     this.ctx.renderFrame(
       this.camera,
       {
         motionBlur: speedRatio > 0.55 ? (speedRatio - 0.55) * 1.4 : 0,
-        vignette: this.cinemaMode ? 0.52 : 0.24,
-        dofAmount: this.cinemaMode ? 1.0 : 0.0,
+        vignette: this.cinemaMode || this.cameraMode === 'cinematic' ? 0.5 : 0.24,
+        dofAmount: this.cinemaMode || this.cameraMode === 'cinematic' ? 1.0 : 0.0,
         targetExposure: this.weatherCtrl.state.targetExposure,
         bloomStrength: 0.28 + this.weatherCtrl.state.nightFactor * 0.22,
       },
@@ -1026,10 +1413,10 @@ export class NexusWorldRuntime {
 
   private getCurrentAnimState(): 'idle' | 'walk' | 'run' | 'jump' | 'wave' {
     if (performance.now() < this.emoteUntil && this.localEmote === 'wave') return 'wave';
-    if (!this.grounded && this.game.scene_config.mode !== 'Racing') return 'jump';
+    if (!this.grounded && this.game.scene_config.mode !== 'Racing' && !this.isSitting) return 'jump';
     const horiz = Math.hypot(this.playerVel.x, this.playerVel.z);
     if (horiz > 7.5) return 'run';
-    if (horiz > 0.4) return 'walk';
+    if (horiz > 0.45) return 'walk';
     return 'idle';
   }
 
@@ -1041,6 +1428,13 @@ export class NexusWorldRuntime {
       this.waterNormalMap.offset.x = (elapsed * 0.02) % 1;
       this.waterNormalMap.offset.y = (elapsed * 0.015) % 1;
       this.waterPlane.position.y += Math.sin(elapsed * 1.4) * 0.0005;
+    }
+
+    for (const [nodeId, grp] of this.eventMeshes.entries()) {
+      if (grp.visible) {
+        grp.rotation.y = elapsed * 2.2;
+        grp.children[0].position.y = Math.sin(elapsed * 3.0 + nodeId.length) * 0.28;
+      }
     }
 
     for (const col of this.colliders) {
@@ -1280,6 +1674,59 @@ export class NexusWorldRuntime {
     }
   }
 
+  private updateCruiserDrivingPhysics(dt: number) {
+    const throttle =
+      (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) -
+      (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0);
+    const steer =
+      (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0) -
+      (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0);
+    const grip = this.weatherCtrl.state.tractionMultiplier;
+
+    if (throttle !== 0) {
+      this.cruiserSpeed += throttle * (18 * grip) * dt;
+    } else {
+      this.cruiserSpeed *= Math.exp(-3.0 * dt);
+    }
+    if (this.keys['Space']) {
+      this.cruiserSpeed *= Math.exp(-6.0 * dt);
+    }
+    this.cruiserSpeed = THREE.MathUtils.clamp(this.cruiserSpeed, -9, 24);
+
+    if (Math.abs(this.cruiserSpeed) > 0.35) {
+      this.livingWorld.cruiserRotY += steer * 2.3 * dt * Math.sign(this.cruiserSpeed);
+    }
+
+    const vx = Math.sin(this.livingWorld.cruiserRotY) * this.cruiserSpeed;
+    const vz = Math.cos(this.livingWorld.cruiserRotY) * this.cruiserSpeed;
+    this.livingWorld.cruiserPos.x = THREE.MathUtils.clamp(this.livingWorld.cruiserPos.x + vx * dt, -92, 92);
+    this.livingWorld.cruiserPos.z = THREE.MathUtils.clamp(this.livingWorld.cruiserPos.z + vz * dt, -92, 92);
+    this.livingWorld.cruiserPos.y = 0.22;
+
+    if (this.livingWorld.cruiserGroup) {
+      this.livingWorld.cruiserGroup.position.copy(this.livingWorld.cruiserPos);
+      this.livingWorld.cruiserGroup.rotation.y = this.livingWorld.cruiserRotY;
+      for (const w of this.livingWorld.cruiserWheels) {
+        w.rotation.x += this.cruiserSpeed * dt * 1.4;
+      }
+    }
+    if (this.livingWorld.cruiserHeadlights) {
+      this.livingWorld.cruiserHeadlights.emissiveIntensity = THREE.MathUtils.lerp(
+        0.4,
+        2.5,
+        this.weatherCtrl.state.nightFactor
+      );
+    }
+
+    const cruiserProp = this.livingWorld.interactiveProps.find((p) => p.id === 'prop_parked_cruiser');
+    if (cruiserProp) cruiserProp.position.copy(this.livingWorld.cruiserPos);
+
+    this.playerPos.copy(this.livingWorld.cruiserPos);
+    this.playerRotY = this.livingWorld.cruiserRotY;
+    this.playerVel.set(vx, 0, vz);
+    this.hud.speedKmh = Math.round(Math.abs(this.cruiserSpeed) * 4.5);
+  }
+
   private updateCharacterPhysics(elapsed: number, dt: number) {
     const cfg = this.game.scene_config;
     const isSprinting = this.keys['ShiftLeft'] || this.keys['ShiftRight'];
@@ -1292,6 +1739,23 @@ export class NexusWorldRuntime {
     if (this.keys['KeyD'] || this.keys['ArrowRight']) inRight += 1;
     if (this.keys['KeyA'] || this.keys['ArrowLeft']) inRight -= 1;
 
+    if (this.isSitting) {
+      if (inForward !== 0 || inRight !== 0 || this.keys['Space']) {
+        this.isSitting = false;
+        this.hud.isSitting = false;
+      } else {
+        this.localRig.group.position.copy(this.playerPos);
+        this.localRig.group.rotation.y = this.sittingYaw;
+        animateAvatar(this.localRig, 'sit', elapsed, dt, {
+          windStrength: this.weatherCtrl.state.windStrength,
+          lookYaw: 0,
+          lookPitch: 0,
+          expression: 'happy',
+        });
+        return;
+      }
+    }
+
     this._forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw)).normalize();
     this._right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw)).normalize();
     this._moveDir.set(0, 0, 0);
@@ -1301,18 +1765,36 @@ export class NexusWorldRuntime {
     const wasGrounded = this.grounded;
     const preLandVelY = this.playerVel.y;
 
+    // Smooth Acceleration & Natural Deceleration
+    const accelRate = this.grounded ? 36 : 15;
+    const decelRate = this.grounded ? 12 : 4;
     if (this._moveDir.lengthSq() > 0.001) {
       this._moveDir.normalize();
-      this.playerVel.x = this._moveDir.x * speed;
-      this.playerVel.z = this._moveDir.z * speed;
-      const targetRot = Math.atan2(this._moveDir.x, this._moveDir.z);
+      const targetVx = this._moveDir.x * speed;
+      const targetVz = this._moveDir.z * speed;
+      const blend = 1 - Math.exp(-accelRate * dt);
+      this.playerVel.x += (targetVx - this.playerVel.x) * blend;
+      this.playerVel.z += (targetVz - this.playerVel.z) * blend;
+
+      const targetRot =
+        this.cameraMode === 'first_person'
+          ? this.camYaw + Math.PI
+          : Math.atan2(this._moveDir.x, this._moveDir.z);
       let diff = targetRot - this.playerRotY;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      this.playerRotY += diff * (1 - Math.exp(-15 * dt));
+      this.playerRotY += diff * (1 - Math.exp(-13 * dt));
     } else {
-      this.playerVel.x *= Math.exp(-14 * dt);
-      this.playerVel.z *= Math.exp(-14 * dt);
+      const friction = Math.exp(-decelRate * dt);
+      this.playerVel.x *= friction;
+      this.playerVel.z *= friction;
+      if (this.cameraMode === 'first_person') {
+        const targetRot = this.camYaw + Math.PI;
+        let diff = targetRot - this.playerRotY;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.playerRotY += diff * (1 - Math.exp(-16 * dt));
+      }
     }
 
     if (this.grounded) {
@@ -1332,8 +1814,8 @@ export class NexusWorldRuntime {
 
     this.playerVel.y -= cfg.gravity * dt;
 
-    const nextX = THREE.MathUtils.clamp(this.playerPos.x + this.playerVel.x * dt, -110, 110);
-    const nextZ = THREE.MathUtils.clamp(this.playerPos.z + this.playerVel.z * dt, -110, 110);
+    let nextX = THREE.MathUtils.clamp(this.playerPos.x + this.playerVel.x * dt, -110, 110);
+    let nextZ = THREE.MathUtils.clamp(this.playerPos.z + this.playerVel.z * dt, -110, 110);
     let nextY = this.playerPos.y + this.playerVel.y * dt;
 
     this.grounded = false;
@@ -1345,6 +1827,39 @@ export class NexusWorldRuntime {
 
     const playerRadius = 0.42;
     const playerHeight = 1.85;
+
+    // Resolve Dynamic Walkable Platforms (Rooftop Lift) & Static Structural Colliders
+    for (const dyn of this.livingWorld.dynamicPlatforms) {
+      const dx = nextX - dyn.center.x;
+      const dz = nextZ - dyn.center.z;
+      if (Math.abs(dx) < dyn.half.x + playerRadius && Math.abs(dz) < dyn.half.z + playerRadius) {
+        const topY = dyn.center.y + dyn.half.y;
+        if (this.playerPos.y >= topY - 0.65 && nextY <= topY + 0.15 && this.playerVel.y <= 0.5) {
+          nextY = topY;
+          this.playerVel.y = 0;
+          this.grounded = true;
+        }
+      }
+    }
+
+    for (const st of this.livingWorld.staticColliders) {
+      const dx = nextX - st.center.x;
+      const dz = nextZ - st.center.z;
+      const ox = st.half.x + playerRadius - Math.abs(dx);
+      const oz = st.half.z + playerRadius - Math.abs(dz);
+      if (ox > 0 && oz > 0) {
+        const topY = st.center.y + st.half.y;
+        const botY = st.center.y - st.half.y;
+        if (this.playerPos.y >= topY - 0.55 && nextY <= topY && this.playerVel.y <= 0.5) {
+          nextY = topY;
+          this.playerVel.y = 0;
+          this.grounded = true;
+        } else if (nextY < topY - 0.1 && nextY + playerHeight > botY) {
+          if (ox < oz) nextX += dx >= 0 ? ox : -ox;
+          else nextZ += dz >= 0 ? oz : -oz;
+        }
+      }
+    }
 
     for (const col of this.colliders) {
       const dx = nextX - col.center.x;
@@ -1384,7 +1899,7 @@ export class NexusWorldRuntime {
 
           if (col.physics === 'moving' || col.type === 'moving_platform') {
             const deltaCarry = Math.cos(elapsed * 1.4 + col.basePos.z) * 4.5 * 1.4 * dt;
-            this.playerPos.x += deltaCarry;
+            nextX += deltaCarry;
           }
 
           if (col.type === 'checkpoint') {
@@ -1476,26 +1991,35 @@ export class NexusWorldRuntime {
     }
 
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+    const surfaceMat = this.livingWorld.getSurfaceMaterialAt(this.playerPos, cfg.groundType);
 
-    // Landing impact dust / water splash & footsteps synced to walk/run stride cycle
+    // Landing impact dust / water splash & footsteps synced directly to velocity-driven stride phase
     if (!wasGrounded && this.grounded && preLandVelY < -3.5) {
       const nearWater =
         this.waterPlane !== null && Math.abs(this.playerPos.y - this.waterPlane.position.y) < 0.7;
       this.spawnDustBurst(5, this.playerPos, nearWater);
-      nexusSfx.playFootstep(nearWater || this.weatherCtrl.state.wetness > 0.4, cfg.groundType);
+      if (nearWater) {
+        nexusSfx.playWaterSplash();
+      } else {
+        nexusSfx.playFootstep(this.weatherCtrl.state.wetness > 0.4 && !this.hud.isIndoor, surfaceMat);
+      }
     }
 
-    if (this.grounded && horizSpeed > 1.2) {
-      const strideFreq = horizSpeed > 7.5 ? 13.5 : 8.5;
-      const strideSign = Math.sin(elapsed * strideFreq) >= 0 ? 1 : -1;
+    if (this.grounded && horizSpeed > 0.65) {
+      this.stridePhase += horizSpeed * 1.38 * dt;
+      const strideSign = Math.sin(this.stridePhase) >= 0 ? 1 : -1;
       if (strideSign !== this.lastStrideSign) {
         this.lastStrideSign = strideSign;
         const nearWater =
           this.waterPlane !== null && Math.abs(this.playerPos.y - this.waterPlane.position.y) < 0.65;
-        nexusSfx.playFootstep(nearWater || this.weatherCtrl.state.wetness > 0.4, cfg.groundType);
+        if (nearWater) {
+          nexusSfx.playWaterSplash();
+        } else {
+          nexusSfx.playFootstep(this.weatherCtrl.state.wetness > 0.4 && !this.hud.isIndoor, surfaceMat);
+        }
         if (this.playerPos.y < 0.08) {
           this.spawnFootprint(strideSign);
-          if (isSprinting && (cfg.groundType === 'grass' || cfg.groundType === 'sand')) {
+          if (isSprinting && (surfaceMat === 'grass' || surfaceMat === 'sand')) {
             this.spawnDustBurst(2, this.playerPos, false);
           }
         }
@@ -1524,7 +2048,6 @@ export class NexusWorldRuntime {
     const turnRate = dt > 0.0001 ? rotDelta / dt : 0;
     this.prevPlayerRotY = this.playerRotY;
 
-    // Look toward nearest interactive prop or remote player within 10m
     let lookYaw = THREE.MathUtils.clamp(turnRate * 0.12, -0.45, 0.45);
     let lookPitch = 0;
     let bestFocusDist = 10.5;
@@ -1561,11 +2084,21 @@ export class NexusWorldRuntime {
       }
     }
 
+    const animState = this.getCurrentAnimState();
+    const expression =
+      animState === 'wave' || this.hud.victory
+        ? 'happy'
+        : this.weatherCtrl.state.rainMistIntensity > 0.45 && !this.hud.isIndoor
+          ? 'bracing'
+          : isSprinting
+            ? 'focused'
+            : 'neutral';
+
     this.localRig.group.position.copy(this.playerPos);
     this.localRig.group.rotation.y = this.playerRotY;
     animateAvatar(
       this.localRig,
-      this.getCurrentAnimState(),
+      animState,
       elapsed,
       dt,
       {
@@ -1574,6 +2107,9 @@ export class NexusWorldRuntime {
         lookPitch,
         turnRate,
         stopSettle: this.stopSettleImpulse,
+        horizSpeed,
+        stridePhase: this.stridePhase,
+        expression,
       }
     );
   }
@@ -1638,15 +2174,38 @@ export class NexusWorldRuntime {
   }
 
   private updateCamera(dt: number) {
-    const maxDist =
-      this.cinemaMode
-        ? 5.8
-        : this.game.scene_config.mode === 'Racing'
-          ? 10.5
-          : 8.2;
-    const targetY = this.playerPos.y + (this.cinemaMode ? 1.65 : 1.5);
+    const inVehicle = this.game.scene_config.mode === 'Racing' || this.isDrivingCruiser;
 
-    if (this.game.scene_config.mode === 'Racing' && !this.isDraggingCam) {
+    if (this.cameraMode === 'first_person' && !inVehicle) {
+      this._fpEyePos.set(
+        this.playerPos.x,
+        this.playerPos.y + (this.isSitting ? 1.15 : 1.58),
+        this.playerPos.z
+      );
+      this.camera.position.lerp(this._fpEyePos, 1 - Math.exp(-24 * dt));
+      const lookX = this._fpEyePos.x - Math.sin(this.camYaw) * Math.cos(this.camPitch) * 6;
+      const lookY = this._fpEyePos.y - Math.sin(this.camPitch) * 6;
+      const lookZ = this._fpEyePos.z - Math.cos(this.camYaw) * Math.cos(this.camPitch) * 6;
+      this._camTarget.set(lookX, lookY, lookZ);
+      this.camera.lookAt(this._camTarget);
+      return;
+    }
+
+    const maxDist = inVehicle
+      ? 10.2
+      : this.cameraMode === 'high_angle'
+        ? 17.5
+        : this.cameraMode === 'over_shoulder'
+          ? 3.85
+          : this.cameraMode === 'cinematic' || this.cinemaMode
+            ? 5.6
+            : 8.2;
+
+    const targetY =
+      this.playerPos.y +
+      (inVehicle ? 1.45 : this.cameraMode === 'over_shoulder' ? 1.56 : 1.48);
+
+    if (inVehicle && !this.isDraggingCam) {
       const targetYaw = this.playerRotY + Math.PI;
       let diff = targetYaw - this.camYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1657,7 +2216,20 @@ export class NexusWorldRuntime {
     const horizUnit = Math.cos(this.camPitch);
     const vertUnit = Math.sin(this.camPitch);
 
-    this._camTarget.set(this.playerPos.x, targetY, this.playerPos.z);
+    const shoulderOffsetX =
+      this.cameraMode === 'over_shoulder' && !inVehicle
+        ? Math.cos(this.camYaw) * 0.72
+        : 0;
+    const shoulderOffsetZ =
+      this.cameraMode === 'over_shoulder' && !inVehicle
+        ? -Math.sin(this.camYaw) * 0.72
+        : 0;
+
+    this._camTarget.set(
+      this.playerPos.x + shoulderOffsetX,
+      targetY,
+      this.playerPos.z + shoulderOffsetZ
+    );
     this._camRayDir
       .set(
         Math.sin(this.camYaw) * horizUnit,
@@ -1683,7 +2255,7 @@ export class NexusWorldRuntime {
       this._desiredCamPos.y = 0.65;
     }
 
-    const camDamp = 1 - Math.exp(-14 * dt);
+    const camDamp = 1 - Math.exp(-13 * dt);
     this.camera.position.lerp(this._desiredCamPos, camDamp);
     this.camera.lookAt(this._camTarget);
   }
