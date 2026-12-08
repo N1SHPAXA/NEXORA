@@ -7,8 +7,18 @@ import 'dotenv/config';
 import { createServer as createViteServer } from 'vite';
 import { initializeApp as initFirebaseAdmin, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
-import { db, DEFAULT_AVATAR_CONFIG } from './server/db.ts';
+import { db } from './server/db.ts';
 import { seedDatabase } from './server/seed.ts';
+import { setupPingPongRelay } from './server/pingPongRelay.ts';
+import {
+  setupMultiplayerHub,
+  isBlockedEitherWay,
+  areFriends,
+  getUserPresence,
+  sendToUser,
+  unlockAchievement,
+  getPublicRoomsForGame,
+} from './server/multiplayerHub.ts';
 import {
   hashPassword,
   verifyPassword,
@@ -20,15 +30,11 @@ import {
   clampNum,
   isValidHexColor,
 } from './server/security.ts';
-import {
-  setupMultiplayerWebSocket,
-  getActiveServersForGame,
-  getPlayerCountsByGame,
-  getOnlineUserPresence,
-} from './server/multiplayer.ts';
-import type { AvatarConfig, WorldSceneConfig } from './src/types.ts';
+import type { CustomGameBlueprint, GameCategory } from './src/types.ts';
 
 seedDatabase();
+
+const PUBLISH_COST_NEX = 500;
 
 let firebasePublicConfig: Record<string, string> | null = null;
 let fbAdminAuth: AdminAuth | null = null;
@@ -50,19 +56,6 @@ try {
   console.warn('Firebase Admin verifyIdToken setup skipped:', err);
 }
 
-function extractFirebaseProjectId(rawInput: string): string | null {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return null;
-  const consoleMatch = trimmed.match(/console\.firebase\.google\.com\/project\/([a-z0-9-]{4,64})/i);
-  if (consoleMatch) return consoleMatch[1].toLowerCase();
-  const domainMatch = trimmed.match(/^https?:\/\/([a-z0-9-]{4,64})\.(?:firebaseapp\.com|web\.app)/i);
-  if (domainMatch) return domainMatch[1].toLowerCase();
-  const bareDomainMatch = trimmed.match(/^([a-z0-9-]{4,64})\.(?:firebaseapp\.com|web\.app)$/i);
-  if (bareDomainMatch) return bareDomainMatch[1].toLowerCase();
-  const bareId = trimmed.toLowerCase();
-  return /^[a-z0-9-]{4,64}$/.test(bareId) ? bareId : null;
-}
-
 function getExtAdminAuth(projectId: string): AdminAuth {
   const existing = extAdminAuthCache.get(projectId);
   if (existing) return existing;
@@ -79,7 +72,7 @@ async function verifyTrustedFirebaseToken(idToken: string) {
       const decoded = await fbAdminAuth.verifyIdToken(idToken);
       return { decoded, projectId: firebasePublicConfig!.projectId };
     } catch {
-      // Fall through to check registered trusted external Firebase projects
+      // fall through
     }
   }
 
@@ -151,9 +144,8 @@ function resolveUserByFirebaseIdentity(
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '512kb' }));
 
-// Parse cookies without external dependency
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
@@ -162,7 +154,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (idx > 0) {
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      out[k] = decodeURIComponent(v);
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
     }
   }
   return out;
@@ -179,25 +175,26 @@ function setSessionCookie(res: express.Response, token: string) {
   });
 }
 
+interface AuthedUser {
+  id: string;
+  username: string;
+  email: string;
+  bio: string;
+  credits: number;
+  creator_earnings: number;
+  skill_rating: number;
+  activity_visibility: 'everyone' | 'friends' | 'nobody';
+  allow_invites: boolean;
+  firebase_uid?: string | null;
+  created_at: string;
+}
+
 interface AuthedRequest extends express.Request {
-  user?: {
-    id: string;
-    username: string;
-    email: string;
-    bio: string;
-    credits: number;
-    creator_earnings: number;
-    avatar_config: AvatarConfig;
-    privacy_level: 'public' | 'friends' | 'private';
-    chat_filter: 'strict' | 'standard';
-    age_mode: 'under13' | '13plus';
-    firebase_uid?: string | null;
-    created_at: string;
-  };
+  user?: AuthedUser;
   sessionToken?: string;
 }
 
-function extractUser(req: AuthedRequest) {
+function extractUser(req: AuthedRequest): { token: string; user: AuthedUser } | null {
   let token = '';
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -212,7 +209,7 @@ function extractUser(req: AuthedRequest) {
   const tokenHash = hashToken(token);
   const row = db
     .prepare(
-      `SELECT u.* , s.expires_at
+      `SELECT u.*, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
@@ -221,13 +218,6 @@ function extractUser(req: AuthedRequest) {
 
   if (!row || Number(row.expires_at) < Date.now()) {
     return null;
-  }
-
-  let avatarCfg = DEFAULT_AVATAR_CONFIG;
-  try {
-    avatarCfg = JSON.parse(String(row.avatar_config));
-  } catch {
-    avatarCfg = DEFAULT_AVATAR_CONFIG;
   }
 
   return {
@@ -239,10 +229,11 @@ function extractUser(req: AuthedRequest) {
       bio: String(row.bio || ''),
       credits: Number(row.credits),
       creator_earnings: Number(row.creator_earnings),
-      avatar_config: avatarCfg,
-      privacy_level: (row.privacy_level as 'public' | 'friends' | 'private') || 'public',
-      chat_filter: (row.chat_filter as 'strict' | 'standard') || 'strict',
-      age_mode: (row.age_mode as 'under13' | '13plus') || '13plus',
+      skill_rating: Number(row.skill_rating ?? 1000),
+      activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
+        ? String(row.activity_visibility)
+        : 'friends') as 'everyone' | 'friends' | 'nobody',
+      allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
       firebase_uid: row.firebase_uid ? String(row.firebase_uid) : null,
       created_at: String(row.created_at),
     },
@@ -259,7 +250,6 @@ function attachUser(req: AuthedRequest, _res: express.Response, next: express.Ne
 }
 
 function requireAuth(req: AuthedRequest, res: express.Response, next: express.NextFunction) {
-  // CSRF check for cookie-authenticated mutations
   if (
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
     !req.headers.authorization &&
@@ -270,7 +260,7 @@ function requireAuth(req: AuthedRequest, res: express.Response, next: express.Ne
   }
   const found = extractUser(req);
   if (!found) {
-    res.status(401).json({ error: 'Authentication required' });
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
   req.user = found.user;
@@ -286,7 +276,6 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   const email = sanitizeString(req.body?.email, 120).toLowerCase();
   const username = sanitizeString(req.body?.username, 24);
   const password = String(req.body?.password || '');
-  const ageMode = req.body?.ageMode === 'under13' ? 'under13' : '13plus';
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -300,7 +289,7 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   }
   const modName = moderateText(username, 'strict');
   if (modName.flagged) {
-    res.status(400).json({ error: 'Username violates NEXUS community safety guidelines.' });
+    res.status(400).json({ error: 'Username violates NEXUS community guidelines.' });
     return;
   }
   if (password.length < 8 || password.length > 128) {
@@ -319,29 +308,17 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   const userId = `usr_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
   const pwHash = hashPassword(password);
-  const chatFilter = ageMode === 'under13' ? 'strict' : 'strict';
   const startingCredits = 500;
 
   db.prepare(
     `INSERT INTO users (id, username, email, password_hash, bio, credits, creator_earnings, avatar_config, privacy_level, chat_filter, age_mode, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'public', ?, ?, ?)`
-  ).run(
-    userId,
-    username,
-    email,
-    pwHash,
-    'NEXUS Explorer & Builder',
-    startingCredits,
-    JSON.stringify(DEFAULT_AVATAR_CONFIG),
-    chatFilter,
-    ageMode,
-    now
-  );
+     VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?)`
+  ).run(userId, username, email, pwHash, 'NEXUS Arcade Player & Creator', startingCredits, now);
 
   db.prepare(
-    `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-     VALUES (?, ?, ?, 'signup_bonus', 'Welcome to NEXUS — Starter Credit Grant', NULL, ?)`
-  ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, userId, startingCredits, now);
+    `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+     VALUES (?, ?, ?, 'signup_bonus', 'Welcome to NEXUS — Starter NEX Grant', NULL, ?, ?)`
+  ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, userId, startingCredits, startingCredits, now);
 
   const rawToken = generateSessionToken(userId);
   db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
@@ -357,13 +334,12 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
       id: userId,
       username,
       email,
-      bio: 'NEXUS Explorer & Builder',
+      bio: 'NEXUS Arcade Player & Creator',
       credits: startingCredits,
       creator_earnings: 0,
-      avatar_config: DEFAULT_AVATAR_CONFIG,
-      privacy_level: 'public',
-      chat_filter: chatFilter,
-      age_mode: ageMode,
+      skill_rating: 1000,
+      activity_visibility: 'friends',
+      allow_invites: true,
       created_at: now,
     },
   });
@@ -405,31 +381,15 @@ app.post('/api/auth/login', rateLimit('auth_login', 20, 60_000), (req, res) => {
       bio: String(row.bio || ''),
       credits: Number(row.credits),
       creator_earnings: Number(row.creator_earnings),
-      avatar_config: JSON.parse(String(row.avatar_config)),
-      privacy_level: row.privacy_level,
-      chat_filter: row.chat_filter,
-      age_mode: row.age_mode,
+      skill_rating: Number(row.skill_rating ?? 1000),
+      activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
+        ? String(row.activity_visibility)
+        : 'friends') as 'everyone' | 'friends' | 'nobody',
+      allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
       firebase_uid: row.firebase_uid ? String(row.firebase_uid) : null,
       created_at: String(row.created_at),
     },
   });
-});
-
-app.use('/api/auth/firebase', (req, res, next) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
-  if (req.method === 'OPTIONS') {
-    res.status(204).end();
-    return;
-  }
-  next();
 });
 
 app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (req: AuthedRequest, res) => {
@@ -459,14 +419,13 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
   const email = sanitizeString(decoded.email, 120).toLowerCase();
   const now = new Date().toISOString();
 
-  // If already logged into NEXUS, link Firebase identity to existing NEXUS account
   let row: Record<string, unknown> | undefined;
   if (req.user) {
     const conflict = db
       .prepare('SELECT user_id FROM linked_firebase_identities WHERE project_id = ? AND firebase_uid = ? AND user_id != ?')
       .get(verifiedProjectId, fbUid, req.user.id);
     if (conflict) {
-      res.status(409).json({ error: 'This Firebase account is already linked to another NEXUS user.' });
+      res.status(409).json({ error: 'This Google account is already linked to another NEXUS user.' });
       return;
     }
     if (!req.user.firebase_uid && verifiedProjectId === firebasePublicConfig?.projectId) {
@@ -496,15 +455,14 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
 
     db.prepare(
       `INSERT INTO users (id, username, email, password_hash, bio, credits, creator_earnings, avatar_config, privacy_level, chat_filter, age_mode, firebase_uid, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'public', 'strict', '13plus', ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?, ?)`
     ).run(
       userId,
       candidateName,
       email,
       randomSecret,
-      `Firebase-Linked NEXUS Explorer (${verifiedProjectId})`,
+      'NEXUS Arcade Player & Creator',
       startingCredits,
-      JSON.stringify(DEFAULT_AVATAR_CONFIG),
       verifiedProjectId === firebasePublicConfig?.projectId ? fbUid : null,
       now
     );
@@ -515,9 +473,9 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
     ).run(verifiedProjectId, fbUid, userId, email, now);
 
     db.prepare(
-      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-       VALUES (?, ?, ?, 'signup_bonus', 'Welcome to NEXUS — Firebase Starter Grant', NULL, ?)`
-    ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, userId, startingCredits, now);
+      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+       VALUES (?, ?, ?, 'signup_bonus', 'Welcome to NEXUS — Starter NEX Grant', NULL, ?, ?)`
+    ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, userId, startingCredits, startingCredits, now);
 
     row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
   }
@@ -533,7 +491,6 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
   setSessionCookie(res, rawToken);
   res.json({
     token: rawToken,
-    linkedProjectId: verifiedProjectId,
     user: {
       id: userId,
       username: String(row.username),
@@ -541,10 +498,11 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
       bio: String(row.bio || ''),
       credits: Number(row.credits),
       creator_earnings: Number(row.creator_earnings),
-      avatar_config: JSON.parse(String(row.avatar_config)),
-      privacy_level: row.privacy_level,
-      chat_filter: row.chat_filter,
-      age_mode: row.age_mode,
+      skill_rating: Number(row.skill_rating ?? 1000),
+      activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
+        ? String(row.activity_visibility)
+        : 'friends') as 'everyone' | 'friends' | 'nobody',
+      allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
       firebase_uid: row.firebase_uid ? String(row.firebase_uid) : fbUid,
       created_at: String(row.created_at),
     },
@@ -560,27 +518,33 @@ app.post('/api/auth/logout', (req: AuthedRequest, res) => {
 });
 
 app.get('/api/auth/me', (req: AuthedRequest, res) => {
-  if (!req.user) {
-    res.json({ user: null });
-    return;
-  }
-  res.json({ user: req.user });
+  res.json({ user: req.user ?? null });
 });
 
 app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), (req: AuthedRequest, res) => {
   const user = req.user!;
   const bioRaw = sanitizeString(req.body?.bio, 240);
   const { clean: bio } = moderateText(bioRaw, 'strict');
-  const privacy = ['public', 'friends', 'private'].includes(req.body?.privacy_level)
-    ? req.body.privacy_level
-    : user.privacy_level;
-  const ageMode = req.body?.age_mode === 'under13' ? 'under13' : user.age_mode;
-  const chatFilter =
-    ageMode === 'under13'
-      ? 'strict'
-      : req.body?.chat_filter === 'standard'
-        ? 'standard'
-        : 'strict';
+
+  let updatedUsername = user.username;
+  if (typeof req.body?.username === 'string' && req.body.username.trim() !== user.username) {
+    const candidate = sanitizeString(req.body.username, 20);
+    if (!/^[a-zA-Z0-9_]{3,20}$/.test(candidate)) {
+      res.status(400).json({ error: 'Username must be 3–20 characters (letters, numbers, underscores).' });
+      return;
+    }
+    const modName = moderateText(candidate, 'strict');
+    if (modName.flagged) {
+      res.status(400).json({ error: 'Username violates NEXUS guidelines.' });
+      return;
+    }
+    const taken = db.prepare('SELECT id FROM users WHERE username = ? AND id != ?').get(candidate, user.id);
+    if (taken) {
+      res.status(409).json({ error: 'That username is already taken.' });
+      return;
+    }
+    updatedUsername = candidate;
+  }
 
   if (req.body?.newPassword) {
     const currentPw = String(req.body?.currentPassword || '');
@@ -592,133 +556,120 @@ app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), 
       res.status(400).json({ error: 'Current password is incorrect.' });
       return;
     }
-    if (newPw.length < 8) {
-      res.status(400).json({ error: 'New password must be at least 8 characters.' });
+    if (newPw.length < 8 || newPw.length > 128) {
+      res.status(400).json({ error: 'New password must be 8–128 characters.' });
       return;
     }
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-      hashPassword(newPw),
-      user.id
-    );
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPw), user.id);
   }
 
+  const activityVisRaw = String(req.body?.activity_visibility || user.activity_visibility || 'friends');
+  const activity_visibility = (['everyone', 'friends', 'nobody'].includes(activityVisRaw)
+    ? activityVisRaw
+    : 'friends') as 'everyone' | 'friends' | 'nobody';
+  const allow_invites =
+    typeof req.body?.allow_invites === 'boolean' ? req.body.allow_invites : user.allow_invites;
+
   db.prepare(
-    'UPDATE users SET bio = ?, privacy_level = ?, chat_filter = ?, age_mode = ? WHERE id = ?'
-  ).run(bio, privacy, chatFilter, ageMode, user.id);
+    'UPDATE users SET username = ?, bio = ?, activity_visibility = ?, allow_invites = ? WHERE id = ?'
+  ).run(updatedUsername, bio, activity_visibility, allow_invites ? 1 : 0, user.id);
 
   res.json({
     user: {
       ...user,
+      username: updatedUsername,
       bio,
-      privacy_level: privacy,
-      chat_filter: chatFilter,
-      age_mode: ageMode,
+      activity_visibility,
+      allow_invites,
     },
   });
 });
 
-// ---------------- 3D AVATAR SYSTEM ----------------
+// ---------------- GAMES DISCOVERY, PLAY & FAVORITES ----------------
 
-const FREE_HAIRS = ['spiky', 'bob', 'mohawk', 'ponytail'];
-const FREE_SHIRTS = ['tactical', 'hoodie', 'racing', 'explorer'];
-const FREE_ACCESSORIES = ['none', 'backpack'];
+const VALID_CATEGORIES: GameCategory[] = [
+  'Arcade',
+  'Puzzle',
+  'Racing & Driving',
+  'Sports',
+  'Action',
+  'Strategy',
+];
 
-app.put('/api/avatar', requireAuth, rateLimit('avatar_save', 30, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const cfg = req.body?.avatar_config || {};
-
-  // Check owned marketplace asset keys for premium unlocks
-  const ownedRows = db
-    .prepare(
-      `SELECT m.asset_key FROM inventory i
-       JOIN marketplace_items m ON m.id = i.item_id
-       WHERE i.user_id = ?`
-    )
-    .all(user.id) as Array<{ asset_key: string }>;
-  const ownedKeys = new Set(ownedRows.map((r) => r.asset_key));
-
-  const hairStyle = String(cfg.hairStyle || 'spiky');
-  if (!FREE_HAIRS.includes(hairStyle) && !ownedKeys.has(hairStyle)) {
-    res.status(403).json({ error: `Unlock '${hairStyle}' in the Marketplace before equipping.` });
-    return;
+function formatGameRow(row: Record<string, unknown>, favSet: Set<string>) {
+  let blueprint: CustomGameBlueprint | null = null;
+  if (row.blueprint_json) {
+    try {
+      blueprint = JSON.parse(String(row.blueprint_json)) as CustomGameBlueprint;
+    } catch {
+      blueprint = null;
+    }
   }
-
-  const shirtStyle = String(cfg.shirtStyle || 'tactical');
-  if (!FREE_SHIRTS.includes(shirtStyle) && !ownedKeys.has(shirtStyle)) {
-    res.status(403).json({ error: `Unlock '${shirtStyle}' outfit in the Marketplace before equipping.` });
-    return;
-  }
-
-  const accessory = String(cfg.accessory || 'none');
-  if (!FREE_ACCESSORIES.includes(accessory) && !ownedKeys.has(accessory)) {
-    res.status(403).json({ error: `Unlock '${accessory}' in the Marketplace before equipping.` });
-    return;
-  }
-
-  const validated: AvatarConfig = {
-    skinTone: isValidHexColor(cfg.skinTone) ? cfg.skinTone : user.avatar_config.skinTone,
-    hairStyle: hairStyle as AvatarConfig['hairStyle'],
-    hairColor: isValidHexColor(cfg.hairColor) ? cfg.hairColor : user.avatar_config.hairColor,
-    torsoColor: isValidHexColor(cfg.torsoColor) ? cfg.torsoColor : user.avatar_config.torsoColor,
-    shirtStyle: shirtStyle as AvatarConfig['shirtStyle'],
-    legsColor: isValidHexColor(cfg.legsColor) ? cfg.legsColor : user.avatar_config.legsColor,
-    shoeColor: isValidHexColor(cfg.shoeColor) ? cfg.shoeColor : user.avatar_config.shoeColor,
-    accessory: accessory as AvatarConfig['accessory'],
-  };
-
-  db.prepare('UPDATE users SET avatar_config = ? WHERE id = ?').run(
-    JSON.stringify(validated),
-    user.id
-  );
-
-  res.json({ avatar_config: validated });
-});
-
-// ---------------- GAMES DISCOVERY & STUDIO ----------------
-
-function formatGameRow(row: Record<string, unknown>, liveCounts: Record<string, { active: number; servers: number }>) {
   const id = String(row.id);
-  const live = liveCounts[id] || { active: 0, servers: 0 };
   return {
     id,
+    slug: String(row.slug),
     creator_id: String(row.creator_id),
     creator_name: String(row.creator_name),
     title: String(row.title),
     description: String(row.description),
-    category: String(row.category),
+    instructions: String(row.instructions || ''),
+    controls_hint: String(row.controls_hint || ''),
+    category: (VALID_CATEGORIES.includes(String(row.category) as GameCategory)
+      ? String(row.category)
+      : 'Arcade') as GameCategory,
     thumbnail_url: String(row.thumbnail_url),
-    scene_config: JSON.parse(String(row.scene_config)),
+    blueprint,
+    is_official: Boolean(row.is_official),
+    is_featured: Boolean(row.is_featured),
+    featured_rank: Number(row.featured_rank),
+    is_published: Boolean(row.is_published),
     plays_count: Number(row.plays_count),
     likes_count: Number(row.likes_count),
-    active_players: live.active,
-    server_count: live.servers,
-    is_published: Boolean(row.is_published),
-    featured_rank: Number(row.featured_rank),
+    favorited: favSet.has(id),
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
+}
+
+function getUserFavSet(userId?: string): Set<string> {
+  const favSet = new Set<string>();
+  if (!userId) return favSet;
+  const rows = db
+    .prepare('SELECT game_id FROM game_favorites WHERE user_id = ?')
+    .all(userId) as Array<{ game_id: string }>;
+  for (const r of rows) favSet.add(r.game_id);
+  return favSet;
 }
 
 app.get('/api/games', (req: AuthedRequest, res) => {
   const search = sanitizeString(req.query.q, 64).toLowerCase();
   const category = sanitizeString(req.query.category, 32);
   const mine = req.query.mine === 'true';
+  const favoritesOnly = req.query.favorites === 'true';
 
-  const liveCounts = getPlayerCountsByGame();
+  const favSet = getUserFavSet(req.user?.id);
 
   let rows: Array<Record<string, unknown>>;
-  if (mine && req.user) {
+  if (mine) {
+    if (!req.user) {
+      res.json({ games: [], recentIds: [] });
+      return;
+    }
     rows = db
       .prepare('SELECT * FROM games WHERE creator_id = ? ORDER BY updated_at DESC')
       .all(req.user.id) as Array<Record<string, unknown>>;
   } else {
     rows = db
-      .prepare('SELECT * FROM games WHERE is_published = 1 ORDER BY featured_rank ASC, plays_count DESC')
+      .prepare('SELECT * FROM games WHERE is_published = 1 ORDER BY featured_rank ASC, plays_count DESC, created_at DESC')
       .all() as Array<Record<string, unknown>>;
   }
 
-  let games = rows.map((r) => formatGameRow(r, liveCounts));
+  let games = rows.map((r) => formatGameRow(r, favSet));
 
+  if (favoritesOnly) {
+    games = games.filter((g) => g.favorited);
+  }
   if (category && category !== 'All') {
     games = games.filter((g) => g.category === category);
   }
@@ -735,7 +686,7 @@ app.get('/api/games', (req: AuthedRequest, res) => {
   let recentIds: string[] = [];
   if (req.user) {
     const recRows = db
-      .prepare('SELECT game_id FROM recent_plays WHERE user_id = ? ORDER BY last_played_at DESC LIMIT 8')
+      .prepare('SELECT game_id FROM recent_plays WHERE user_id = ? ORDER BY last_played_at DESC LIMIT 12')
       .all(req.user.id) as Array<{ game_id: string }>;
     recentIds = recRows.map((r) => r.game_id);
   }
@@ -745,180 +696,305 @@ app.get('/api/games', (req: AuthedRequest, res) => {
 
 app.get('/api/games/:id', (req: AuthedRequest, res) => {
   const gameId = sanitizeString(req.params.id, 64);
-  const row = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as
+  const row = db.prepare('SELECT * FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
     | Record<string, unknown>
     | undefined;
 
   if (!row || (!row.is_published && row.creator_id !== req.user?.id)) {
-    res.status(404).json({ error: 'World not found.' });
+    res.status(404).json({ error: 'Game not found.' });
     return;
   }
 
-  const liveCounts = getPlayerCountsByGame();
-  const game = formatGameRow(row, liveCounts);
-  const servers = getActiveServersForGame(gameId);
-  const passes = db
-    .prepare('SELECT * FROM marketplace_items WHERE game_id = ?')
-    .all(gameId) as Array<Record<string, unknown>>;
+  const favSet = getUserFavSet(req.user?.id);
+  const game = formatGameRow(row, favSet);
 
   const leaderboard = db
     .prepare(
-      `SELECT gp.user_id, u.username, gp.score, gp.best_time_ms
-       FROM game_progress gp
-       JOIN users u ON u.id = gp.user_id
-       WHERE gp.game_id = ?
-       ORDER BY gp.score DESC, COALESCE(gp.best_time_ms, 99999999) ASC
+      `SELECT gs.user_id, u.username, gs.score, gs.best_time_ms, gs.updated_at
+       FROM game_scores gs
+       JOIN users u ON u.id = gs.user_id
+       WHERE gs.game_id = ?
+       ORDER BY gs.score DESC, COALESCE(gs.best_time_ms, 99999999) ASC
        LIMIT 10`
     )
-    .all(gameId);
+    .all(game.id);
 
-  let liked = false;
-  if (req.user) {
-    liked = Boolean(
-      db
-        .prepare('SELECT 1 FROM game_likes WHERE user_id = ? AND game_id = ?')
-        .get(req.user.id, gameId)
-    );
-  }
-
-  res.json({ game, servers, passes, leaderboard, liked });
+  res.json({ game, leaderboard });
 });
 
-function validateSceneConfig(raw: unknown): WorldSceneConfig {
-  const cfg = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const validCategories = [
-    'Open World',
-    'Obby',
-    'Racing',
-    'Survival',
-    'Simulator',
-    'Battle Arena',
-    'Roleplay',
-    'Tycoon',
-  ];
-  const mode = validCategories.includes(String(cfg.mode))
-    ? (String(cfg.mode) as WorldSceneConfig['mode'])
-    : 'Open World';
-  const validGrounds = ['grass', 'asphalt', 'grid', 'sand', 'sky_void'];
-  const groundType = validGrounds.includes(String(cfg.groundType))
-    ? (String(cfg.groundType) as WorldSceneConfig['groundType'])
-    : 'grid';
+app.post('/api/games/:id/play', rateLimit('record_play', 40, 60_000), (req: AuthedRequest, res) => {
+  const gameId = sanitizeString(req.params.id, 64);
+  const row = db
+    .prepare('SELECT id, plays_count, is_published, creator_id FROM games WHERE id = ? OR slug = ?')
+    .get(gameId, gameId) as { id: string; plays_count: number; is_published: number; creator_id: string } | undefined;
 
-  const spawnRaw = Array.isArray(cfg.spawnPoint) ? cfg.spawnPoint : [0, 1.5, 0];
-  const spawnPoint: [number, number, number] = [
-    clampNum(spawnRaw[0], -100, 100, 0),
-    clampNum(spawnRaw[1], 0, 100, 1.5),
-    clampNum(spawnRaw[2], -100, 100, 0),
-  ];
+  if (!row || (!row.is_published && row.creator_id !== req.user?.id)) {
+    res.status(404).json({ error: 'Game not found.' });
+    return;
+  }
 
-  const validTypes = [
-    'platform',
-    'ramp',
-    'cube',
-    'pillar',
-    'tree',
-    'crystal',
-    'checkpoint',
-    'goal',
-    'hazard',
-    'moving_platform',
-    'lamp',
-    'crate',
-    'building',
-  ];
-  const validMats = ['matte', 'metallic', 'neon', 'glass'];
-  const validPhys = ['solid', 'passthrough', 'hazard', 'moving'];
+  if (row.is_published) {
+    db.prepare('UPDATE games SET plays_count = plays_count + 1 WHERE id = ?').run(row.id);
+  }
+  if (req.user) {
+    db.prepare(
+      `INSERT INTO recent_plays (user_id, game_id, last_played_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id, game_id) DO UPDATE SET last_played_at = excluded.last_played_at`
+    ).run(req.user.id, row.id, new Date().toISOString());
+  }
 
-  const rawObjects = Array.isArray(cfg.objects) ? cfg.objects.slice(0, 180) : [];
-  const objects = rawObjects.map((o: Record<string, unknown>, idx: number) => {
-    const pos = Array.isArray(o.position) ? o.position : [0, 0, 0];
-    const rot = Array.isArray(o.rotation) ? o.rotation : [0, 0, 0];
-    const scl = Array.isArray(o.scale) ? o.scale : [2, 1, 2];
-    return {
-      id: sanitizeString(o.id, 32) || `obj_${idx}_${Date.now()}`,
-      type: (validTypes.includes(String(o.type)) ? String(o.type) : 'platform') as WorldSceneConfig['objects'][number]['type'],
-      name: sanitizeString(o.name, 40) || 'Part',
-      position: [
-        clampNum(pos[0], -150, 150, 0),
-        clampNum(pos[1], -30, 150, 0),
-        clampNum(pos[2], -150, 150, 0),
-      ] as [number, number, number],
-      rotation: [
-        clampNum(rot[0], -Math.PI * 2, Math.PI * 2, 0),
-        clampNum(rot[1], -Math.PI * 2, Math.PI * 2, 0),
-        clampNum(rot[2], -Math.PI * 2, Math.PI * 2, 0),
-      ] as [number, number, number],
-      scale: [
-        clampNum(scl[0], 0.2, 60, 2),
-        clampNum(scl[1], 0.2, 60, 1),
-        clampNum(scl[2], 0.2, 60, 2),
-      ] as [number, number, number],
-      color: isValidHexColor(o.color) ? o.color : '#334155',
-      material: (validMats.includes(String(o.material)) ? String(o.material) : 'matte') as WorldSceneConfig['objects'][number]['material'],
-      physics: (validPhys.includes(String(o.physics)) ? String(o.physics) : 'solid') as WorldSceneConfig['objects'][number]['physics'],
-    };
-  });
+  const updated = db.prepare('SELECT plays_count FROM games WHERE id = ?').get(row.id) as { plays_count: number };
+  res.json({ ok: true, plays_count: updated.plays_count });
+});
 
-  const rulesRaw = (cfg.rules && typeof cfg.rules === 'object' ? cfg.rules : {}) as Record<string, unknown>;
-  const validWins = ['explore', 'reach_goal', 'laps', 'survive', 'score', 'combat'];
+app.post('/api/games/:id/favorite', requireAuth, rateLimit('favorite_game', 40, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const gameId = sanitizeString(req.params.id, 64);
+  const game = db.prepare('SELECT id FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
+    | { id: string }
+    | undefined;
+  if (!game) {
+    res.status(404).json({ error: 'Game not found.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT 1 FROM game_favorites WHERE user_id = ? AND game_id = ?')
+    .get(user.id, game.id);
+
+  if (existing) {
+    db.prepare('DELETE FROM game_favorites WHERE user_id = ? AND game_id = ?').run(user.id, game.id);
+    db.prepare('UPDATE games SET likes_count = MAX(0, likes_count - 1) WHERE id = ?').run(game.id);
+    const updated = db.prepare('SELECT likes_count FROM games WHERE id = ?').get(game.id) as { likes_count: number };
+    res.json({ favorited: false, likes_count: updated.likes_count });
+  } else {
+    db.prepare('INSERT INTO game_favorites (user_id, game_id, created_at) VALUES (?, ?, ?)').run(
+      user.id,
+      game.id,
+      new Date().toISOString()
+    );
+    db.prepare('UPDATE games SET likes_count = likes_count + 1 WHERE id = ?').run(game.id);
+    const updated = db.prepare('SELECT likes_count FROM games WHERE id = ?').get(game.id) as { likes_count: number };
+    res.json({ favorited: true, likes_count: updated.likes_count });
+  }
+});
+
+const scoreRewardCooldown = new Map<string, number>();
+
+app.post('/api/games/:id/score', requireAuth, rateLimit('save_score', 30, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const gameId = sanitizeString(req.params.id, 64);
+  const game = db.prepare('SELECT id, title FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
+    | { id: string; title: string }
+    | undefined;
+  if (!game) {
+    res.status(404).json({ error: 'Game not found.' });
+    return;
+  }
+
+  const score = Math.round(clampNum(req.body?.score, 0, 10_000_000, 0));
+  const timeMs = req.body?.timeMs ? Math.round(clampNum(req.body.timeMs, 500, 3_600_000, 999_999)) : null;
+  const claimReward = Boolean(req.body?.claimReward);
+  const nowIso = new Date().toISOString();
+
+  const existing = db
+    .prepare('SELECT score, best_time_ms FROM game_scores WHERE user_id = ? AND game_id = ?')
+    .get(user.id, game.id) as { score: number; best_time_ms: number | null } | undefined;
+
+  const bestScore = existing ? Math.max(existing.score, score) : score;
+  const bestTime =
+    timeMs !== null
+      ? existing?.best_time_ms !== null && existing?.best_time_ms !== undefined
+        ? Math.min(existing.best_time_ms, timeMs)
+        : timeMs
+      : existing?.best_time_ms ?? null;
+
+  db.prepare(
+    `INSERT INTO game_scores (user_id, game_id, score, best_time_ms, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, game_id) DO UPDATE SET
+       score = ?,
+       best_time_ms = ?,
+       updated_at = ?`
+  ).run(user.id, game.id, bestScore, bestTime, nowIso, bestScore, bestTime, nowIso);
+
+  let awardedNex = 0;
+  if (claimReward && score > 0) {
+    const key = `${user.id}:${game.id}`;
+    const last = scoreRewardCooldown.get(key) || 0;
+    if (Date.now() - last >= 25_000) {
+      scoreRewardCooldown.set(key, Date.now());
+      awardedNex = 20;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(awardedNex, user.id);
+        const fresh = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
+        db.prepare(
+          `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+           VALUES (?, ?, ?, 'gameplay_reward', ?, ?, ?, ?)`
+        ).run(
+          `tx_${crypto.randomUUID().slice(0, 12)}`,
+          user.id,
+          awardedNex,
+          `Score milestone reward in ${game.title}`,
+          game.id,
+          fresh.credits,
+          nowIso
+        );
+        db.exec('COMMIT');
+      } catch {
+        db.exec('ROLLBACK');
+        awardedNex = 0;
+      }
+    }
+  }
+
+  const updatedUser = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
+  res.json({ ok: true, bestScore, bestTime, awardedNex, credits: updatedUser.credits });
+});
+
+// ---------------- SECURE GAME CREATOR & 500 NEX PUBLISHING ----------------
+
+const VALID_TEMPLATES = ['dodge_arena', 'brick_breaker', 'sky_runner', 'space_wave'] as const;
+const VALID_BG_STYLES = ['midnight', 'slate', 'forest', 'sunset', 'ocean'] as const;
+const VALID_SPECIAL_RULES = ['standard', 'turbo', 'shield_start', 'double_points'] as const;
+
+function validateGameBlueprint(raw: unknown): CustomGameBlueprint {
+  // Pure declarative JSON validation — rejects or strips anything non-schema, never evaluates code
+  const cfg = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const template = VALID_TEMPLATES.includes(String(cfg.template) as (typeof VALID_TEMPLATES)[number])
+    ? (String(cfg.template) as CustomGameBlueprint['template'])
+    : 'dodge_arena';
+  const bgStyle = VALID_BG_STYLES.includes(String(cfg.bgStyle) as (typeof VALID_BG_STYLES)[number])
+    ? (String(cfg.bgStyle) as CustomGameBlueprint['bgStyle'])
+    : 'midnight';
+  const difficulty = ['easy', 'medium', 'hard'].includes(String(cfg.difficulty))
+    ? (String(cfg.difficulty) as CustomGameBlueprint['difficulty'])
+    : 'medium';
+  const specialRule = VALID_SPECIAL_RULES.includes(String(cfg.specialRule) as (typeof VALID_SPECIAL_RULES)[number])
+    ? (String(cfg.specialRule) as CustomGameBlueprint['specialRule'])
+    : 'standard';
+
+  const rawObs = Array.isArray(cfg.obstacles) ? cfg.obstacles.slice(0, 24) : [];
+  const obstacles = rawObs
+    .filter((o) => o && typeof o === 'object')
+    .map((o) => {
+      const ob = o as Record<string, unknown>;
+      return {
+        x: Math.round(clampNum(ob.x, 4, 88, 20)),
+        y: Math.round(clampNum(ob.y, 4, 88, 20)),
+        w: Math.round(clampNum(ob.w, 4, 28, 10)),
+        h: Math.round(clampNum(ob.h, 4, 28, 10)),
+      };
+    });
 
   return {
-    mode,
-    skyColor: isValidHexColor(cfg.skyColor) ? cfg.skyColor : '#0F172A',
-    fogColor: isValidHexColor(cfg.fogColor) ? cfg.fogColor : '#0F172A',
-    fogDensity: clampNum(cfg.fogDensity, 0, 0.05, 0.01),
-    groundType,
-    gravity: clampNum(cfg.gravity, 5, 50, 24),
-    moveSpeed: clampNum(cfg.moveSpeed, 4, 35, 9.5),
-    jumpForce: clampNum(cfg.jumpForce, 4, 30, 11.5),
-    spawnPoint,
-    rules: {
-      maxPlayers: clampNum(rulesRaw.maxPlayers, 2, 40, 20),
-      winCondition: (validWins.includes(String(rulesRaw.winCondition)) ? String(rulesRaw.winCondition) : 'explore') as WorldSceneConfig['rules']['winCondition'],
-      hazardDamage: clampNum(rulesRaw.hazardDamage, 0, 100, 25),
-    },
-    objects,
+    template,
+    themeColor: isValidHexColor(cfg.themeColor) ? cfg.themeColor : '#6366F1',
+    accentColor: isValidHexColor(cfg.accentColor) ? cfg.accentColor : '#F59E0B',
+    bgStyle,
+    playerSpeed: Math.round(clampNum(cfg.playerSpeed, 1, 10, 6)),
+    difficulty,
+    enemyCount: Math.round(clampNum(cfg.enemyCount, 1, 12, 4)),
+    enemySpeed: Math.round(clampNum(cfg.enemySpeed, 1, 10, 5)),
+    targetScore: Math.round(clampNum(cfg.targetScore, 50, 2000, 300)),
+    lives: Math.round(clampNum(cfg.lives, 1, 5, 3)),
+    obstacles,
+    specialRule,
   };
 }
 
-app.post('/api/games', requireAuth, rateLimit('create_game', 15, 60_000), (req: AuthedRequest, res) => {
+function validateThumbnailUrl(raw: unknown, blueprint: CustomGameBlueprint): string {
+  const str = sanitizeString(raw, 120);
+  if (
+    /^\/src\/assets\/images\/[a-zA-Z0-9_-]+\.(jpg|png|webp)$/.test(str) ||
+    /^custom:[a-z0-9_#-]+:[a-z0-9_-]+$/i.test(str)
+  ) {
+    return str;
+  }
+  return `custom:${blueprint.bgStyle}:${blueprint.template}`;
+}
+
+function sanitizeCategory(raw: unknown): GameCategory {
+  const cat = sanitizeString(raw, 32) as GameCategory;
+  return VALID_CATEGORIES.includes(cat) ? cat : 'Arcade';
+}
+
+function buildDefaultInstructions(bp: CustomGameBlueprint): { instructions: string; controls_hint: string } {
+  if (bp.template === 'brick_breaker') {
+    return {
+      instructions: `Bounce the energy ball to shatter all blocks and reach ${bp.targetScore} points before losing ${bp.lives} lives.`,
+      controls_hint: 'Mouse / Touch drag or Left / Right Arrow keys',
+    };
+  }
+  if (bp.template === 'sky_runner') {
+    return {
+      instructions: `Thread through aerial gates and collect sky stars to score ${bp.targetScore} points.`,
+      controls_hint: 'Click / Tap or Spacebar to boost upward',
+    };
+  }
+  if (bp.template === 'space_wave') {
+    return {
+      instructions: `Blast waves of enemy interceptors and reach ${bp.targetScore} points with ${bp.lives} shield lives.`,
+      controls_hint: 'Mouse / Touch drag or WASD / Arrows to pilot & auto-fire',
+    };
+  }
+  return {
+    instructions: `Collect glowing energy cores while dodging patrolling hazards and barriers to reach ${bp.targetScore} points.`,
+    controls_hint: 'WASD / Arrow Keys or Touch / Mouse follow',
+  };
+}
+
+// Save draft (0 NEX)
+app.post('/api/creator/drafts', requireAuth, rateLimit('creator_draft', 20, 60_000), (req: AuthedRequest, res) => {
   const user = req.user!;
   const titleMod = moderateText(sanitizeString(req.body?.title, 60), 'strict');
   const descMod = moderateText(sanitizeString(req.body?.description, 400), 'strict');
 
   if (titleMod.clean.length < 3) {
-    res.status(400).json({ error: 'World title must be at least 3 characters.' });
+    res.status(400).json({ error: 'Game title must be at least 3 characters.' });
     return;
   }
 
-  const sceneConfig = validateSceneConfig(req.body?.scene_config);
-  const category = sceneConfig.mode;
-  const isPublished = req.body?.is_published !== false ? 1 : 0;
+  const blueprint = validateGameBlueprint(req.body?.blueprint);
+  const category = sanitizeCategory(req.body?.category);
+  const thumbnailUrl = validateThumbnailUrl(req.body?.thumbnail_url, blueprint);
+  const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
+  const customInstructions = moderateText(sanitizeString(req.body?.instructions, 320), 'strict').clean || instructions;
+
   const id = `game_${crypto.randomUUID().slice(0, 10)}`;
+  const slug = `user-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
 
   db.prepare(
-    `INSERT INTO games (id, creator_id, creator_name, title, description, category, thumbnail_url, scene_config, plays_count, likes_count, is_published, featured_rank, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 50, ?, ?)`
+    `INSERT INTO games (
+       id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
+       category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
+       is_published, plays_count, likes_count, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 100, 0, 0, 0, ?, ?)`
   ).run(
     id,
+    slug,
     user.id,
     user.username,
     titleMod.clean,
-    descMod.clean || `A custom ${category} experience built in NEXUS Studio by ${user.username}.`,
+    descMod.clean || `Custom ${category} arcade game built by ${user.username}.`,
+    customInstructions,
+    controls_hint,
     category,
-    `procedural:${category.toLowerCase().replace(/\s+/g, '_')}`,
-    JSON.stringify(sceneConfig),
-    isPublished,
+    thumbnailUrl,
+    JSON.stringify(blueprint),
     now,
     now
   );
 
   const row = db.prepare('SELECT * FROM games WHERE id = ?').get(id) as Record<string, unknown>;
-  res.status(201).json({ game: formatGameRow(row, getPlayerCountsByGame()) });
+  res.status(201).json({ game: formatGameRow(row, getUserFavSet(user.id)) });
 });
 
-app.put('/api/games/:id', requireAuth, rateLimit('update_game', 30, 60_000), (req: AuthedRequest, res) => {
+// Update existing draft or already-published user game metadata/settings (0 NEX)
+app.put('/api/creator/drafts/:id', requireAuth, rateLimit('creator_update', 30, 60_000), (req: AuthedRequest, res) => {
   const user = req.user!;
   const gameId = sanitizeString(req.params.id, 64);
   const existing = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as
@@ -926,1418 +1002,642 @@ app.put('/api/games/:id', requireAuth, rateLimit('update_game', 30, 60_000), (re
     | undefined;
 
   if (!existing) {
-    res.status(404).json({ error: 'Project not found.' });
+    res.status(404).json({ error: 'Game not found.' });
     return;
   }
-  if (existing.creator_id !== user.id) {
-    res.status(403).json({ error: 'You can only edit your own worlds.' });
+  if (existing.creator_id !== user.id || existing.is_official) {
+    res.status(403).json({ error: 'You can only edit your own created games.' });
     return;
   }
 
-  const titleMod = moderateText(
-    sanitizeString(req.body?.title || existing.title, 60),
-    'strict'
-  );
-  const descMod = moderateText(
-    sanitizeString(req.body?.description || existing.description, 400),
-    'strict'
-  );
-  const sceneConfig = validateSceneConfig(req.body?.scene_config);
-  const isPublished = req.body?.is_published !== undefined ? (req.body.is_published ? 1 : 0) : Number(existing.is_published);
+  const titleMod = moderateText(sanitizeString(req.body?.title || existing.title, 60), 'strict');
+  if (titleMod.clean.length < 3) {
+    res.status(400).json({ error: 'Game title must be at least 3 characters.' });
+    return;
+  }
+  const descMod = moderateText(sanitizeString(req.body?.description ?? existing.description, 400), 'strict');
+  const blueprint = validateGameBlueprint(req.body?.blueprint);
+  const category = sanitizeCategory(req.body?.category ?? existing.category);
+  const thumbnailUrl = validateThumbnailUrl(req.body?.thumbnail_url ?? existing.thumbnail_url, blueprint);
+  const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
+  const customInstructions = moderateText(sanitizeString(req.body?.instructions ?? existing.instructions, 320), 'strict').clean || instructions;
   const now = new Date().toISOString();
 
   db.prepare(
-    `UPDATE games SET title = ?, description = ?, category = ?, scene_config = ?, is_published = ?, updated_at = ?
+    `UPDATE games SET
+       title = ?, description = ?, instructions = ?, controls_hint = ?,
+       category = ?, thumbnail_url = ?, blueprint_json = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     titleMod.clean,
     descMod.clean,
-    sceneConfig.mode,
-    JSON.stringify(sceneConfig),
-    isPublished,
+    customInstructions,
+    controls_hint,
+    category,
+    thumbnailUrl,
+    JSON.stringify(blueprint),
     now,
     gameId
   );
 
   const row = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown>;
-  res.json({ game: formatGameRow(row, getPlayerCountsByGame()) });
+  res.json({ game: formatGameRow(row, getUserFavSet(user.id)) });
 });
 
-app.post('/api/games/:id/like', requireAuth, (req: AuthedRequest, res) => {
+// Delete unpublished draft
+app.delete('/api/creator/drafts/:id', requireAuth, (req: AuthedRequest, res) => {
   const user = req.user!;
   const gameId = sanitizeString(req.params.id, 64);
-  const existing = db
-    .prepare('SELECT 1 FROM game_likes WHERE user_id = ? AND game_id = ?')
-    .get(user.id, gameId);
+  const existing = db.prepare('SELECT id, creator_id, is_published, is_official FROM games WHERE id = ?').get(gameId) as
+    | { id: string; creator_id: string; is_published: number; is_official: number }
+    | undefined;
 
-  if (existing) {
-    db.prepare('DELETE FROM game_likes WHERE user_id = ? AND game_id = ?').run(user.id, gameId);
-    db.prepare('UPDATE games SET likes_count = MAX(0, likes_count - 1) WHERE id = ?').run(gameId);
-    res.json({ liked: false });
-  } else {
-    db.prepare('INSERT INTO game_likes (user_id, game_id, created_at) VALUES (?, ?, ?)').run(
-      user.id,
-      gameId,
-      new Date().toISOString()
-    );
-    db.prepare('UPDATE games SET likes_count = likes_count + 1 WHERE id = ?').run(gameId);
-    res.json({ liked: true });
+  if (!existing) {
+    res.status(404).json({ error: 'Game not found.' });
+    return;
   }
-});
+  if (existing.creator_id !== user.id || existing.is_official) {
+    res.status(403).json({ error: 'Permission denied.' });
+    return;
+  }
 
-app.post('/api/games/:id/play', (req: AuthedRequest, res) => {
-  const gameId = sanitizeString(req.params.id, 64);
-  db.prepare('UPDATE games SET plays_count = plays_count + 1 WHERE id = ?').run(gameId);
-  if (req.user) {
-    db.prepare(
-      `INSERT INTO recent_plays (user_id, game_id, last_played_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(user_id, game_id) DO UPDATE SET last_played_at = excluded.last_played_at`
-    ).run(req.user.id, gameId, new Date().toISOString());
-  }
+  db.prepare('DELETE FROM games WHERE id = ?').run(gameId);
   res.json({ ok: true });
 });
 
-// Server-authoritative gameplay milestone & progress saving with anti-cheat cooldown
-const lastRewardClaim = new Map<string, number>();
-
-app.post('/api/games/:id/progress', requireAuth, rateLimit('progress', 25, 60_000), (req: AuthedRequest, res) => {
+// Atomic 500 NEX Game Creation & Publication Transaction
+app.post('/api/creator/publish', requireAuth, rateLimit('creator_publish', 15, 60_000), (req: AuthedRequest, res) => {
   const user = req.user!;
-  const gameId = sanitizeString(req.params.id, 64);
-  const scoreDelta = clampNum(req.body?.scoreDelta, 0, 500, 0);
-  const timeMs = req.body?.timeMs ? clampNum(req.body.timeMs, 1000, 3_600_000, 999_999) : null;
-  const tycoonCash = clampNum(req.body?.tycoonCash, 0, 10_000_000, 0);
-  const claimReward = Boolean(req.body?.claimMilestoneReward);
-
-  const nowIso = new Date().toISOString();
-  const existing = db
-    .prepare('SELECT * FROM game_progress WHERE user_id = ? AND game_id = ?')
-    .get(user.id, gameId) as Record<string, unknown> | undefined;
-
-  const newScore = (existing ? Number(existing.score) : 0) + scoreDelta;
-  const prevBest =
-    existing?.best_time_ms !== null && existing?.best_time_ms !== undefined
-      ? Number(existing.best_time_ms)
-      : null;
-  const bestTime: number | null =
-    timeMs !== null
-      ? prevBest !== null
-        ? Math.min(prevBest, timeMs)
-        : timeMs
-      : prevBest;
-
-  db.prepare(
-    `INSERT INTO game_progress (user_id, game_id, score, best_time_ms, level_reached, tycoon_cash, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?)
-     ON CONFLICT(user_id, game_id) DO UPDATE SET
-       score = ?,
-       best_time_ms = ?,
-       tycoon_cash = MAX(tycoon_cash, ?),
-       updated_at = ?`
-  ).run(
-    user.id,
-    gameId,
-    newScore,
-    bestTime,
-    tycoonCash,
-    nowIso,
-    newScore,
-    bestTime,
-    tycoonCash,
-    nowIso
-  );
-
-  let awardedCredits = 0;
-  if (claimReward) {
-    const cooldownKey = `${user.id}:${gameId}`;
-    const last = lastRewardClaim.get(cooldownKey) || 0;
-    if (Date.now() - last >= 12_000) {
-      lastRewardClaim.set(cooldownKey, Date.now());
-      awardedCredits = 25; // Server-determined fixed reward, never client-controlled
-      db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(
-        awardedCredits,
-        user.id
-      );
-      db.prepare(
-        `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-         VALUES (?, ?, ?, 'gameplay_reward', 'World Milestone Completion Bonus', ?, ?)`
-      ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, user.id, awardedCredits, gameId, nowIso);
-    }
-  }
-
-  if (awardedCredits > 0) {
-    notifyWalletChange(user.id);
-  }
-
-  const updatedUser = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as {
-    credits: number;
-  };
-
-  res.json({
-    score: newScore,
-    best_time_ms: bestTime,
-    awardedCredits,
-    credits: updatedUser.credits,
-  });
-});
-
-app.get('/api/worlds/:id/memory', requireAuth, (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const gameId = sanitizeString(req.params.id, 64);
-  const row = db
-    .prepare('SELECT memory_json, updated_at FROM world_memory WHERE user_id = ? AND game_id = ?')
-    .get(user.id, gameId) as { memory_json: string; updated_at: string } | undefined;
-
-  if (!row) {
-    res.json({
-      memory: {
-        discoveredIds: [],
-        interactStates: {},
-        eventsCompleted: 0,
-      },
-      updatedAt: null,
-    });
+  const rawIdemKey = sanitizeString(req.body?.idempotencyKey, 80);
+  if (!rawIdemKey || !/^[a-zA-Z0-9_-]{8,80}$/.test(rawIdemKey)) {
+    res.status(400).json({ error: 'Missing or invalid transaction idempotency key.' });
     return;
   }
+  const scopedIdemKey = `${user.id}:${rawIdemKey}`;
 
-  try {
-    res.json({ memory: JSON.parse(row.memory_json), updatedAt: row.updated_at });
-  } catch {
-    res.json({
-      memory: { discoveredIds: [], interactStates: {}, eventsCompleted: 0 },
-      updatedAt: row.updated_at,
-    });
-  }
-});
-
-app.put('/api/worlds/:id/memory', requireAuth, rateLimit('world_memory', 30, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const gameId = sanitizeString(req.params.id, 64);
-  const gameExists = db.prepare('SELECT id FROM games WHERE id = ?').get(gameId);
-  if (!gameExists) {
-    res.status(404).json({ error: 'World not found' });
-    return;
-  }
-
-  const rawMem = req.body?.memory && typeof req.body.memory === 'object' ? req.body.memory : {};
-  const discoveredIds = Array.isArray(rawMem.discoveredIds)
-    ? rawMem.discoveredIds.slice(0, 64).map((x: unknown) => sanitizeString(x, 64)).filter(Boolean)
-    : [];
-  const rawStates =
-    rawMem.interactStates && typeof rawMem.interactStates === 'object' ? rawMem.interactStates : {};
-  const interactStates: Record<string, boolean> = {};
-  for (const [k, v] of Object.entries(rawStates).slice(0, 48)) {
-    const cleanKey = sanitizeString(k, 64);
-    if (cleanKey) interactStates[cleanKey] = Boolean(v);
-  }
-
-  const validCameras = new Set(['third_person', 'over_shoulder', 'first_person', 'cinematic', 'high_angle']);
-  const validQuality = new Set(['auto', 'high', 'performance']);
-
-  const sanitized = {
-    discoveredIds,
-    interactStates,
-    eventsCompleted: clampNum(rawMem.eventsCompleted, 0, 100000, 0),
-    cameraMode: validCameras.has(String(rawMem.cameraMode)) ? String(rawMem.cameraMode) : undefined,
-    fov: typeof rawMem.fov === 'number' ? clampNum(rawMem.fov, 45, 100, 60) : undefined,
-    quality: validQuality.has(String(rawMem.quality)) ? String(rawMem.quality) : undefined,
-    preferredWeather: rawMem.preferredWeather ? sanitizeString(rawMem.preferredWeather, 24) : undefined,
-  };
-
-  const nowIso = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO world_memory (user_id, game_id, memory_json, updated_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(user_id, game_id) DO UPDATE SET
-       memory_json = ?,
-       updated_at = ?`
-  ).run(user.id, gameId, JSON.stringify(sanitized), nowIso, JSON.stringify(sanitized), nowIso);
-
-  res.json({ ok: true, memory: sanitized, updatedAt: nowIso });
-});
-
-// ---------------- MARKETPLACE & CREATOR ECONOMY ----------------
-
-app.get('/api/marketplace', (req: AuthedRequest, res) => {
-  const items = db
-    .prepare('SELECT * FROM marketplace_items ORDER BY sales_count DESC, created_at DESC')
-    .all() as Array<Record<string, unknown>>;
-
-  const ownedSet = new Set<string>();
-  if (req.user) {
-    const owned = db
-      .prepare('SELECT item_id FROM inventory WHERE user_id = ?')
-      .all(req.user.id) as Array<{ item_id: string }>;
-    for (const o of owned) ownedSet.add(o.item_id);
-  }
-
-  res.json({
-    items: items.map((it) => ({
-      ...it,
-      owned: ownedSet.has(String(it.id)),
-    })),
-  });
-});
-
-app.post('/api/marketplace/buy', requireAuth, rateLimit('buy_item', 20, 60_000), (req: AuthedRequest, res) => {
-  const buyer = req.user!;
-  const itemId = sanitizeString(req.body?.itemId, 64);
-
-  const item = db.prepare('SELECT * FROM marketplace_items WHERE id = ?').get(itemId) as
-    | Record<string, unknown>
-    | undefined;
-  if (!item) {
-    res.status(404).json({ error: 'Marketplace item not found.' });
-    return;
-  }
-
-  const alreadyOwned = db
-    .prepare('SELECT 1 FROM inventory WHERE user_id = ? AND item_id = ?')
-    .get(buyer.id, itemId);
-  if (alreadyOwned) {
-    res.status(409).json({ error: 'You already own this item.' });
-    return;
-  }
-
-  const price = Number(item.price);
-  const now = new Date().toISOString();
-
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const freshBuyer = db.prepare('SELECT credits FROM users WHERE id = ?').get(buyer.id) as {
-      credits: number;
-    };
-    if (freshBuyer.credits < price) {
-      db.exec('ROLLBACK');
-      res.status(400).json({ error: 'Insufficient Nexus Credits.' });
-      return;
-    }
-
-    db.prepare('UPDATE users SET credits = credits - ? WHERE id = ?').run(price, buyer.id);
-
-    const creatorId = String(item.creator_id);
-    const creatorShare = Math.floor(price * 0.8);
-    if (creatorId !== buyer.id && creatorShare > 0) {
-      db.prepare(
-        'UPDATE users SET credits = credits + ?, creator_earnings = creator_earnings + ? WHERE id = ?'
-      ).run(creatorShare, creatorShare, creatorId);
-
-      db.prepare(
-        `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-         VALUES (?, ?, ?, 'creator_payout', ?, ?, ?)`
-      ).run(
-        `tx_${crypto.randomUUID().slice(0, 12)}`,
-        creatorId,
-        creatorShare,
-        `Creator royalty for "${item.title}"`,
-        itemId,
-        now
-      );
-    }
-
-    db.prepare('UPDATE marketplace_items SET sales_count = sales_count + 1 WHERE id = ?').run(
-      itemId
-    );
-    db.prepare(
-      'INSERT INTO inventory (id, user_id, item_id, purchased_at) VALUES (?, ?, ?, ?)'
-    ).run(`inv_${crypto.randomUUID().slice(0, 12)}`, buyer.id, itemId, now);
-
-    db.prepare(
-      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `tx_${crypto.randomUUID().slice(0, 12)}`,
-      buyer.id,
-      -price,
-      item.item_type === 'game_pass' ? 'pass_purchase' : 'purchase',
-      `Purchased "${item.title}"`,
-      itemId,
-      now
-    );
-
-    db.exec('COMMIT');
-    notifyWalletChange(buyer.id);
-    if (creatorId !== buyer.id && creatorShare > 0) {
-      notifyWalletChange(creatorId);
-    }
-    const updatedBuyer = db.prepare('SELECT credits FROM users WHERE id = ?').get(buyer.id) as {
-      credits: number;
-    };
-    res.json({ ok: true, credits: updatedBuyer.credits, itemId });
-  } catch (err) {
-    db.exec('ROLLBACK');
-    res.status(500).json({ error: 'Transaction failed.' });
-  }
-});
-
-app.post('/api/marketplace/create', requireAuth, rateLimit('create_item', 10, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const titleMod = moderateText(sanitizeString(req.body?.title, 48), 'strict');
-  const descMod = moderateText(sanitizeString(req.body?.description, 200), 'strict');
-  const validTypes = ['hair', 'outfit', 'accessory', 'game_pass'];
-  const itemType = validTypes.includes(req.body?.item_type) ? req.body.item_type : 'accessory';
-  const price = Math.round(clampNum(req.body?.price, 25, 2500, 100));
-  const colorHex = isValidHexColor(req.body?.color_hex) ? req.body.color_hex : '#06B6D4';
-  const assetKey = sanitizeString(req.body?.asset_key, 32) || 'backpack';
-  const gameId = req.body?.game_id ? sanitizeString(req.body.game_id, 64) : null;
-
+  const titleMod = moderateText(sanitizeString(req.body?.title, 60), 'strict');
+  const descMod = moderateText(sanitizeString(req.body?.description, 400), 'strict');
   if (titleMod.clean.length < 3) {
-    res.status(400).json({ error: 'Item title must be at least 3 characters.' });
+    res.status(400).json({ error: 'Game title must be at least 3 characters.' });
     return;
   }
 
-  const id = `item_${crypto.randomUUID().slice(0, 10)}`;
-  const now = new Date().toISOString();
-
-  db.prepare(
-    `INSERT INTO marketplace_items (id, creator_id, creator_name, title, description, item_type, game_id, price, asset_key, color_hex, sales_count, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-  ).run(
-    id,
-    user.id,
-    user.username,
-    titleMod.clean,
-    descMod.clean || `Created by ${user.username}`,
-    itemType,
-    gameId,
-    price,
-    assetKey,
-    colorHex,
-    now
-  );
-
-  // Grant creator copy in inventory automatically
-  db.prepare(
-    'INSERT INTO inventory (id, user_id, item_id, purchased_at) VALUES (?, ?, ?, ?)'
-  ).run(`inv_${crypto.randomUUID().slice(0, 12)}`, user.id, id, now);
-
-  const created = db.prepare('SELECT * FROM marketplace_items WHERE id = ?').get(id);
-  res.status(201).json({ item: { ...(created as object), owned: true } });
-});
-
-app.get('/api/economy/transactions', requireAuth, (req: AuthedRequest, res) => {
-  const rows = db
-    .prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 50')
-    .all(req.user!.id);
-  res.json({ transactions: rows });
-});
-
-// ---------------- CROSS-PLATFORM FIREBASE & NX TOKEN BRIDGE ----------------
-
-function isSafeWebhookUrl(rawUrl: string): boolean {
-  if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function authenticatePlatformKey(req: express.Request) {
-  const key = String(req.headers['x-nexus-platform-key'] || '').trim();
-  if (!key || key.length > 128) return null;
-  const keyHash = hashToken(key);
-  const platform = db
-    .prepare("SELECT * FROM external_platforms WHERE api_key_hash = ? AND status = 'active'")
-    .get(keyHash) as Record<string, unknown> | undefined;
-  return platform || null;
-}
-
-async function dispatchPlatformWebhook(
-  platform: Record<string, unknown>,
-  event: string,
-  payload: Record<string, unknown>
-) {
-  const url = String(platform.webhook_url || '');
-  if (!isSafeWebhookUrl(url)) return;
-  const body = JSON.stringify({ event, timestamp: new Date().toISOString(), data: payload });
-  const sig = crypto
-    .createHmac('sha256', String(platform.webhook_secret || ''))
-    .update(body)
-    .digest('hex');
-  try {
-    await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Nexus-Signature': sig,
-      },
-      body,
-      signal: AbortSignal.timeout(4000),
-    });
-  } catch {
-    // Non-blocking external webhook delivery
-  }
-}
-
-const walletSubscribers = new Map<string, Set<express.Response>>();
-
-function notifyWalletChange(userId: string) {
-  const subs = walletSubscribers.get(userId);
-  if (!subs || subs.size === 0) return;
-  const row = db
-    .prepare('SELECT id, username, credits, creator_earnings FROM users WHERE id = ?')
-    .get(userId) as
-    | { id: string; username: string; credits: number; creator_earnings: number }
-    | undefined;
-  if (!row) return;
-  const payload = JSON.stringify({
-    userId: row.id,
-    username: row.username,
-    credits: Number(row.credits),
-    creatorEarnings: Number(row.creator_earnings),
-    tokenSymbol: 'NX',
-    updatedAt: new Date().toISOString(),
-  });
-  for (const clientRes of subs) {
-    try {
-      clientRes.write(`event: balance\ndata: ${payload}\n\n`);
-    } catch {
-      subs.delete(clientRes);
-    }
-  }
-}
-
-app.use('/api/bridge/v1', (req, res, next) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Vary', 'Origin');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Nexus-Platform-Key, X-Requested-With'
-  );
-  if (req.method === 'OPTIONS') {
-    res.status(204).end();
-    return;
-  }
-  next();
-});
-
-app.get('/api/bridge/v1/firebase-config', (_req, res) => {
-  if (!firebasePublicConfig) {
-    res.status(404).json({ error: 'Firebase has not been provisioned yet.' });
-    return;
-  }
-  const trustedProjects = db
-    .prepare("SELECT id, project_id, auth_domain, label, status, created_at FROM trusted_firebase_projects WHERE status = 'active' ORDER BY created_at DESC")
-    .all();
-
-  res.json({
-    firebaseConfig: {
-      projectId: firebasePublicConfig.projectId,
-      appId: firebasePublicConfig.appId,
-      apiKey: firebasePublicConfig.apiKey,
-      authDomain: firebasePublicConfig.authDomain,
-      firestoreDatabaseId: firebasePublicConfig.firestoreDatabaseId,
-      storageBucket: firebasePublicConfig.storageBucket,
-      messagingSenderId: firebasePublicConfig.messagingSenderId,
-    },
-    trustedExternalProjects: trustedProjects,
-    firestoreCollections: {
-      wallets: 'wallets/{uid}',
-      walletEvents: 'wallets/{uid}/token_events/{eventId}',
-      externalPlatforms: 'external_platforms/{platformId}',
-      tokenBridges: 'token_bridges/{bridgeId}',
-    },
-    tokenSymbol: 'NX',
-    restEndpoints: {
-      authExchange: '/api/auth/firebase',
-      balance: '/api/bridge/v1/balance',
-      stream: '/api/bridge/v1/stream',
-      transfer: '/api/bridge/v1/tokens/transfer',
-      redeemVoucher: '/api/bridge/v1/vouchers/redeem',
-    },
-  });
-});
-
-app.get('/api/bridge/v1/stream', async (req: AuthedRequest, res) => {
-  const platform = authenticatePlatformKey(req);
-  let targetUserId: string | null = req.user ? req.user.id : null;
-
-  const authHeader = req.headers.authorization;
-  if (!targetUserId && authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const { decoded, projectId } = await verifyTrustedFirebaseToken(authHeader.slice(7).trim());
-      const resolved = resolveUserByFirebaseIdentity(
-        projectId,
-        decoded.uid,
-        decoded.email,
-        Boolean(decoded.email_verified)
-      );
-      if (resolved) targetUserId = String(resolved.id);
-    } catch {
-      // ignore invalid bearer token
-    }
-  }
-
-  if (!targetUserId && platform) {
-    const qUserId = sanitizeString(req.query.userId, 64);
-    const qFbUid = sanitizeString(req.query.firebaseUid, 128);
-    if (qFbUid) {
-      const row =
-        (db.prepare('SELECT id FROM users WHERE firebase_uid = ?').get(qFbUid) as { id: string } | undefined) ||
-        (db
-          .prepare('SELECT user_id AS id FROM linked_firebase_identities WHERE firebase_uid = ? LIMIT 1')
-          .get(qFbUid) as { id: string } | undefined);
-      if (row) targetUserId = row.id;
-    } else if (qUserId) {
-      targetUserId = qUserId;
-    } else {
-      targetUserId = String(platform.owner_id);
-    }
-  }
-
-  if (!targetUserId) {
-    res.status(401).json({ error: 'Authentication required for live NX stream.' });
-    return;
-  }
-
-  const row = db
-    .prepare('SELECT id, username, credits, creator_earnings FROM users WHERE id = ?')
-    .get(targetUserId) as
-    | { id: string; username: string; credits: number; creator_earnings: number }
-    | undefined;
-  if (!row) {
-    res.status(404).json({ error: 'Wallet not found.' });
-    return;
-  }
-
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.flushHeaders?.();
-
-  let subs = walletSubscribers.get(targetUserId);
-  if (!subs) {
-    subs = new Set();
-    walletSubscribers.set(targetUserId, subs);
-  }
-  subs.add(res);
-
-  res.write(
-    `event: balance\ndata: ${JSON.stringify({
-      userId: row.id,
-      username: row.username,
-      credits: Number(row.credits),
-      creatorEarnings: Number(row.creator_earnings),
-      tokenSymbol: 'NX',
-      updatedAt: new Date().toISOString(),
-    })}\n\n`
-  );
-
-  const heartbeat = setInterval(() => {
-    try {
-      res.write(': keepalive\n\n');
-    } catch {
-      clearInterval(heartbeat);
-    }
-  }, 25_000);
-
-  req.on('close', () => {
-    clearInterval(heartbeat);
-    subs?.delete(res);
-    if (subs && subs.size === 0) {
-      walletSubscribers.delete(targetUserId!);
-    }
-  });
-});
-
-app.get('/api/bridge/v1/trusted-firebase', (_req, res) => {
-  const rows = db
-    .prepare('SELECT id, owner_id, project_id, auth_domain, label, status, created_at FROM trusted_firebase_projects ORDER BY created_at DESC')
-    .all();
-  res.json({ trustedProjects: rows });
-});
-
-app.post('/api/bridge/v1/trusted-firebase', requireAuth, rateLimit('bridge_trusted_fb', 20, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const rawInput = sanitizeString(req.body?.project_input || req.body?.project_id || req.body?.auth_domain, 240);
-  const projectId = extractFirebaseProjectId(rawInput);
-
-  if (!projectId) {
-    res.status(400).json({
-      error: 'Enter a valid Firebase Project ID, .firebaseapp.com domain, or Firebase Console URL.',
-    });
-    return;
-  }
-
-  const authDomain = sanitizeString(req.body?.auth_domain, 120) || `${projectId}.firebaseapp.com`;
-  const labelMod = moderateText(sanitizeString(req.body?.label, 60) || projectId, 'strict');
-  const now = new Date().toISOString();
-
-  const existing = db.prepare('SELECT * FROM trusted_firebase_projects WHERE project_id = ?').get(projectId) as
-    | Record<string, unknown>
-    | undefined;
-
-  if (existing) {
-    db.prepare("UPDATE trusted_firebase_projects SET status = 'active', auth_domain = ?, label = ? WHERE project_id = ?").run(
-      authDomain,
-      labelMod.clean || projectId,
-      projectId
-    );
-    const updated = db.prepare('SELECT * FROM trusted_firebase_projects WHERE project_id = ?').get(projectId);
-    res.json({ trustedProject: updated });
-    return;
-  }
-
-  const id = `fbp_${crypto.randomUUID().slice(0, 12)}`;
-  db.prepare(
-    `INSERT INTO trusted_firebase_projects (id, owner_id, project_id, auth_domain, label, status, created_at)
-     VALUES (?, ?, ?, ?, ?, 'active', ?)`
-  ).run(id, user.id, projectId, authDomain, labelMod.clean || projectId, now);
-
-  const created = db.prepare('SELECT * FROM trusted_firebase_projects WHERE id = ?').get(id);
-  res.status(201).json({ trustedProject: created });
-});
-
-app.post('/api/bridge/v1/trusted-firebase/:id/revoke', requireAuth, (req: AuthedRequest, res) => {
-  const id = sanitizeString(req.params.id, 64);
-  const existing = db.prepare('SELECT id, owner_id FROM trusted_firebase_projects WHERE id = ?').get(id) as
-    | { id: string; owner_id: string }
-    | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Trusted Firebase project not found.' });
-    return;
-  }
-  const canManage =
-    existing.owner_id === req.user!.id ||
-    (existing.owner_id === 'system' && req.user!.email.toLowerCase() === 'prashamsa48@gmail.com');
-  if (!canManage) {
-    res.status(403).json({ error: 'You do not have permission to revoke this Firebase link.' });
-    return;
-  }
-  db.prepare("UPDATE trusted_firebase_projects SET status = 'revoked' WHERE id = ?").run(id);
-  res.json({ ok: true, id, status: 'revoked' });
-});
-
-app.get('/api/bridge/v1/platforms', requireAuth, (req: AuthedRequest, res) => {
-  const userId = req.user!.id;
-  const platforms = db
-    .prepare(
-      `SELECT id, owner_id, name, platform_type, allowed_origin, webhook_url, api_key_prefix, status, total_transferred, created_at
-       FROM external_platforms WHERE owner_id = ? ORDER BY created_at DESC`
-    )
-    .all(userId);
-  const vouchers = db
-    .prepare(
-      `SELECT id, code, creator_id, amount, target_platform, status, redeemed_platform, created_at, redeemed_at
-       FROM token_vouchers WHERE creator_id = ? OR redeemed_by_id = ? ORDER BY created_at DESC LIMIT 30`
-    )
-    .all(userId, userId);
-
-  res.json({ platforms, vouchers });
-});
-
-app.post('/api/bridge/v1/platforms', requireAuth, rateLimit('bridge_create_platform', 15, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const nameMod = moderateText(sanitizeString(req.body?.name, 60), 'strict');
-  const validTypes = ['web', 'game_engine', 'mobile', 'bot'];
-  const platformType = validTypes.includes(req.body?.platform_type)
-    ? req.body.platform_type
-    : 'web';
-  const allowedOrigin = sanitizeString(req.body?.allowed_origin, 200) || '*';
-  const webhookUrl = sanitizeString(req.body?.webhook_url, 240);
-
-  if (nameMod.clean.length < 2) {
-    res.status(400).json({ error: 'Platform name must be at least 2 characters.' });
-    return;
-  }
-  if (webhookUrl && !isSafeWebhookUrl(webhookUrl)) {
-    res.status(400).json({ error: 'Webhook URL must be a valid public HTTPS endpoint.' });
-    return;
-  }
-
-  const id = `plat_${crypto.randomUUID().slice(0, 12)}`;
-  const rawApiKey = `nxp_live_${crypto.randomBytes(20).toString('hex')}`;
-  const keyPrefix = `${rawApiKey.slice(0, 15)}...`;
-  const webhookSecret = `nxw_${crypto.randomBytes(18).toString('hex')}`;
-  const now = new Date().toISOString();
-
-  db.prepare(
-    `INSERT INTO external_platforms (id, owner_id, name, platform_type, allowed_origin, webhook_url, api_key_prefix, api_key_hash, webhook_secret, status, total_transferred, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?)`
-  ).run(
-    id,
-    user.id,
-    nameMod.clean,
-    platformType,
-    allowedOrigin,
-    webhookUrl,
-    keyPrefix,
-    hashToken(rawApiKey),
-    webhookSecret,
-    now
-  );
-
-  const created = db
-    .prepare(
-      `SELECT id, owner_id, name, platform_type, allowed_origin, webhook_url, api_key_prefix, status, total_transferred, created_at
-       FROM external_platforms WHERE id = ?`
-    )
-    .get(id);
-
-  res.status(201).json({
-    platform: created,
-    apiKey: rawApiKey,
-    webhookSecret,
-  });
-});
-
-app.post('/api/bridge/v1/platforms/:id/revoke', requireAuth, (req: AuthedRequest, res) => {
-  const id = sanitizeString(req.params.id, 64);
-  const existing = db.prepare('SELECT id, owner_id FROM external_platforms WHERE id = ?').get(id) as
-    | { id: string; owner_id: string }
-    | undefined;
-  if (!existing || existing.owner_id !== req.user!.id) {
-    res.status(404).json({ error: 'External platform link not found.' });
-    return;
-  }
-  db.prepare("UPDATE external_platforms SET status = 'revoked' WHERE id = ?").run(id);
-  res.json({ ok: true, id, status: 'revoked' });
-});
-
-app.post('/api/bridge/v1/vouchers/mint', requireAuth, rateLimit('voucher_mint', 20, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const amount = Math.round(clampNum(req.body?.amount, 10, 100_000, 0));
-  const targetPlatform = sanitizeString(req.body?.target_platform, 64) || 'External Web App';
-
-  if (amount < 10) {
-    res.status(400).json({ error: 'Minimum bridge voucher amount is 10 NX.' });
-    return;
-  }
-
-  const id = `brg_${crypto.randomUUID().slice(0, 12)}`;
-  const code = `NX-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const blueprint = validateGameBlueprint(req.body?.blueprint);
+  const category = sanitizeCategory(req.body?.category);
+  const thumbnailUrl = validateThumbnailUrl(req.body?.thumbnail_url, blueprint);
+  const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
+  const customInstructions = moderateText(sanitizeString(req.body?.instructions, 320), 'strict').clean || instructions;
+  const draftGameId = req.body?.gameId ? sanitizeString(req.body.gameId, 64) : null;
   const now = new Date().toISOString();
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    const fresh = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as {
-      credits: number;
-    };
-    if (fresh.credits < amount) {
-      db.exec('ROLLBACK');
-      res.status(400).json({ error: 'Insufficient NX Credits to mint bridge voucher.' });
+    // 1. Idempotency check — never deduct NEX twice for the same publish confirmation
+    const alreadyProcessed = db
+      .prepare('SELECT game_id, credits_after FROM publish_idempotency WHERE idempotency_key = ?')
+      .get(scopedIdemKey) as { game_id: string; credits_after: number } | undefined;
+
+    if (alreadyProcessed) {
+      db.exec('COMMIT');
+      const existingGame = db.prepare('SELECT * FROM games WHERE id = ?').get(alreadyProcessed.game_id) as
+        | Record<string, unknown>
+        | undefined;
+      const freshUser = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
+      res.json({
+        ok: true,
+        duplicate: true,
+        game: existingGame ? formatGameRow(existingGame, getUserFavSet(user.id)) : null,
+        credits: freshUser.credits,
+        deducted: 0,
+      });
       return;
     }
 
-    db.prepare('UPDATE users SET credits = credits - ? WHERE id = ?').run(amount, user.id);
-    db.prepare(
-      `INSERT INTO token_vouchers (id, code, creator_id, amount, target_platform, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'active', ?)`
-    ).run(id, code, user.id, amount, targetPlatform, now);
+    // 2. Verify user has at least 500 NEX BEFORE creating/publishing
+    const wallet = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as
+      | { credits: number }
+      | undefined;
 
+    if (!wallet || wallet.credits < PUBLISH_COST_NEX) {
+      db.exec('ROLLBACK');
+      res.status(400).json({
+        error: `Insufficient NEX balance. Publishing costs ${PUBLISH_COST_NEX} NEX and you have ${wallet?.credits ?? 0} NEX.`,
+      });
+      return;
+    }
+
+    // 3. Create or publish the game row FIRST (never deduct NEX before creation succeeds)
+    let targetGameId = '';
+    if (draftGameId) {
+      const existingDraft = db
+        .prepare('SELECT id, creator_id, is_published, is_official FROM games WHERE id = ?')
+        .get(draftGameId) as
+        | { id: string; creator_id: string; is_published: number; is_official: number }
+        | undefined;
+
+      if (!existingDraft || existingDraft.creator_id !== user.id || existingDraft.is_official) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Draft game not found.' });
+        return;
+      }
+      if (existingDraft.is_published === 1) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'This game is already published. Use Save Changes instead.' });
+        return;
+      }
+
+      targetGameId = existingDraft.id;
+      const updateGameRes = db
+        .prepare(
+          `UPDATE games SET
+             title = ?, description = ?, instructions = ?, controls_hint = ?,
+             category = ?, thumbnail_url = ?, blueprint_json = ?,
+             is_published = 1, updated_at = ?
+           WHERE id = ? AND creator_id = ? AND is_published = 0`
+        )
+        .run(
+          titleMod.clean,
+          descMod.clean || `Custom ${category} arcade game built by ${user.username}.`,
+          customInstructions,
+          controls_hint,
+          category,
+          thumbnailUrl,
+          JSON.stringify(blueprint),
+          now,
+          targetGameId,
+          user.id
+        );
+
+      if (updateGameRes.changes !== 1) {
+        throw new Error('Failed to publish draft game');
+      }
+    } else {
+      targetGameId = `game_${crypto.randomUUID().slice(0, 10)}`;
+      const slug = `user-${crypto.randomUUID().slice(0, 8)}`;
+      const insertGameRes = db
+        .prepare(
+          `INSERT INTO games (
+             id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
+             category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
+             is_published, plays_count, likes_count, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 90, 1, 0, 0, ?, ?)`
+        )
+        .run(
+          targetGameId,
+          slug,
+          user.id,
+          user.username,
+          titleMod.clean,
+          descMod.clean || `Custom ${category} arcade game built by ${user.username}.`,
+          customInstructions,
+          controls_hint,
+          category,
+          thumbnailUrl,
+          JSON.stringify(blueprint),
+          now,
+          now
+        );
+
+      if (insertGameRes.changes !== 1) {
+        throw new Error('Failed to insert published game');
+      }
+    }
+
+    // 4. Deduct exactly 500 NEX only AFTER game creation/publication succeeded
+    const debitRes = db
+      .prepare('UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?')
+      .run(PUBLISH_COST_NEX, user.id, PUBLISH_COST_NEX);
+
+    if (debitRes.changes !== 1) {
+      throw new Error('Balance verification failed during NEX deduction');
+    }
+
+    const updatedWallet = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as {
+      credits: number;
+    };
+
+    // 5. Record immutable ledger transaction & idempotency marker
     db.prepare(
-      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-       VALUES (?, ?, ?, 'bridge_mint', ?, ?, ?)`
+      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+       VALUES (?, ?, ?, 'game_publish', ?, ?, ?, ?)`
     ).run(
       `tx_${crypto.randomUUID().slice(0, 12)}`,
       user.id,
-      -amount,
-      `Minted portable NX voucher for ${targetPlatform}`,
-      id,
+      -PUBLISH_COST_NEX,
+      `Published "${titleMod.clean}" to NEXUS Arcade`,
+      targetGameId,
+      updatedWallet.credits,
       now
     );
-    db.exec('COMMIT');
-    notifyWalletChange(user.id);
-
-    const updated = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as {
-      credits: number;
-    };
-    const voucher = db.prepare('SELECT * FROM token_vouchers WHERE id = ?').get(id);
-    res.status(201).json({ voucher, credits: updated.credits });
-  } catch {
-    db.exec('ROLLBACK');
-    res.status(500).json({ error: 'Failed to mint NX bridge voucher.' });
-  }
-});
-
-app.post('/api/bridge/v1/vouchers/redeem', rateLimit('voucher_redeem', 25, 60_000), (req: AuthedRequest, res) => {
-  const code = sanitizeString(req.body?.code, 48).toUpperCase();
-  const platform = authenticatePlatformKey(req);
-  const nexusUser = req.user;
-
-  if (!platform && !nexusUser) {
-    res.status(401).json({ error: 'Sign in or provide a valid X-Nexus-Platform-Key.' });
-    return;
-  }
-
-  if (!/^NX-[A-Z0-9-]+$/.test(code)) {
-    res.status(400).json({ error: 'Invalid NX voucher code format.' });
-    return;
-  }
-
-  const now = new Date().toISOString();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const voucher = db.prepare('SELECT * FROM token_vouchers WHERE code = ?').get(code) as
-      | Record<string, unknown>
-      | undefined;
-
-    if (!voucher || voucher.status !== 'active') {
-      db.exec('ROLLBACK');
-      res.status(404).json({ error: 'Voucher not found or already redeemed.' });
-      return;
-    }
-
-    const amount = Number(voucher.amount);
-    const redeemedBy = nexusUser ? nexusUser.id : String(platform!.owner_id);
-    const redeemedPlatform = platform ? String(platform.name) : 'NEXUS Wallet';
 
     db.prepare(
-      "UPDATE token_vouchers SET status = 'redeemed', redeemed_by_id = ?, redeemed_platform = ?, redeemed_at = ? WHERE id = ?"
-    ).run(redeemedBy, redeemedPlatform, now, String(voucher.id));
-
-    if (nexusUser && !platform) {
-      db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(amount, nexusUser.id);
-      db.prepare(
-        `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-         VALUES (?, ?, ?, 'bridge_redeem', ?, ?, ?)`
-      ).run(
-        `tx_${crypto.randomUUID().slice(0, 12)}`,
-        nexusUser.id,
-        amount,
-        `Redeemed NX bridge voucher ${code}`,
-        String(voucher.id),
-        now
-      );
-    } else if (platform) {
-      db.prepare('UPDATE external_platforms SET total_transferred = total_transferred + ? WHERE id = ?').run(
-        amount,
-        String(platform.id)
-      );
-    }
+      `INSERT INTO publish_idempotency (idempotency_key, user_id, game_id, credits_after, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(scopedIdemKey, user.id, targetGameId, updatedWallet.credits, now);
 
     db.exec('COMMIT');
 
-    if (nexusUser && !platform) {
-      notifyWalletChange(nexusUser.id);
-    }
-
-    if (platform) {
-      void dispatchPlatformWebhook(platform, 'voucher.redeemed', {
-        voucherId: voucher.id,
-        code,
-        amountNx: amount,
-        creatorId: voucher.creator_id,
-      });
-    }
-
-    const freshCredits = nexusUser
-      ? (db.prepare('SELECT credits FROM users WHERE id = ?').get(nexusUser.id) as { credits: number }).credits
-      : undefined;
-
-    res.json({
+    const publishedRow = db.prepare('SELECT * FROM games WHERE id = ?').get(targetGameId) as Record<string, unknown>;
+    res.status(201).json({
       ok: true,
-      voucherId: String(voucher.id),
-      code,
-      amountNx: amount,
-      redeemedPlatform,
-      credits: freshCredits,
+      duplicate: false,
+      game: formatGameRow(publishedRow, getUserFavSet(user.id)),
+      credits: updatedWallet.credits,
+      deducted: PUBLISH_COST_NEX,
     });
-  } catch {
-    db.exec('ROLLBACK');
-    res.status(500).json({ error: 'Voucher redemption failed.' });
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    const msg = err instanceof Error ? err.message : 'Game publication failed.';
+    res.status(500).json({ error: `${msg} No NEX was deducted.` });
   }
 });
 
-app.get('/api/bridge/v1/balance', rateLimit('bridge_balance', 60, 60_000), async (req: AuthedRequest, res) => {
-  const platform = authenticatePlatformKey(req);
-  let targetUser: Record<string, unknown> | undefined;
+// ---------------- NEX WALLET & TRANSACTIONS ----------------
 
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const { decoded, projectId } = await verifyTrustedFirebaseToken(authHeader.slice(7).trim());
-      targetUser = resolveUserByFirebaseIdentity(
-        projectId,
-        decoded.uid,
-        decoded.email,
-        Boolean(decoded.email_verified)
-      );
-    } catch {
-      // ignore invalid bearer token if checking platform key below
-    }
-  }
+app.get('/api/wallet', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const userRow = db
+    .prepare('SELECT credits, creator_earnings, last_daily_bonus_at FROM users WHERE id = ?')
+    .get(user.id) as { credits: number; creator_earnings: number; last_daily_bonus_at: string | null };
 
-  if (!targetUser && platform) {
-    const qUserId = sanitizeString(req.query.userId, 64);
-    const qFbUid = sanitizeString(req.query.firebaseUid, 128);
-    if (qFbUid) {
-      targetUser =
-        (db.prepare('SELECT * FROM users WHERE firebase_uid = ?').get(qFbUid) as Record<string, unknown> | undefined) ||
-        (db
-          .prepare('SELECT u.* FROM linked_firebase_identities l JOIN users u ON u.id = l.user_id WHERE l.firebase_uid = ? LIMIT 1')
-          .get(qFbUid) as Record<string, unknown> | undefined);
-    } else if (qUserId) {
-      targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(qUserId) as
-        | Record<string, unknown>
-        | undefined;
-    } else {
-      targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(String(platform.owner_id)) as
-        | Record<string, unknown>
-        | undefined;
-    }
-  } else if (!targetUser && req.user) {
-    targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id) as
-      | Record<string, unknown>
-      | undefined;
-  }
+  const transactions = db
+    .prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 60')
+    .all(user.id);
 
-  if (!platform && !req.user && !targetUser) {
-    res.status(401).json({ error: 'Provide X-Nexus-Platform-Key or Firebase ID Bearer token.' });
-    return;
-  }
-
-  if (!targetUser) {
-    res.status(404).json({ error: 'Linked NEXUS wallet not found.' });
-    return;
-  }
+  const lastClaimMs = userRow.last_daily_bonus_at ? Date.parse(userRow.last_daily_bonus_at) : 0;
+  const canClaimDaily = !lastClaimMs || Date.now() - lastClaimMs >= 24 * 60 * 60 * 1000;
+  const nextDailyAt = lastClaimMs ? new Date(lastClaimMs + 24 * 60 * 60 * 1000).toISOString() : null;
 
   res.json({
-    userId: String(targetUser.id),
-    firebaseUid: targetUser.firebase_uid ? String(targetUser.firebase_uid) : null,
-    username: String(targetUser.username),
-    credits: Number(targetUser.credits),
-    creatorEarnings: Number(targetUser.creator_earnings),
-    tokenSymbol: 'NX',
+    credits: Number(userRow.credits),
+    creator_earnings: Number(userRow.creator_earnings),
+    publishCost: PUBLISH_COST_NEX,
+    canClaimDaily,
+    nextDailyAt,
+    transactions,
   });
 });
 
-app.post('/api/bridge/v1/tokens/transfer', rateLimit('bridge_transfer', 40, 60_000), async (req, res) => {
-  const platform = authenticatePlatformKey(req);
-  const direction = req.body?.direction === 'credit' ? 'credit' : 'debit';
-  const amount = Math.round(clampNum(req.body?.amount, 1, 50_000, 0));
-  const authHeader = req.headers.authorization;
-
-  let verifiedFirebaseUser: Record<string, unknown> | undefined;
-  let verifiedProjectId = '';
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const { decoded, projectId } = await verifyTrustedFirebaseToken(authHeader.slice(7).trim());
-      verifiedProjectId = projectId;
-      verifiedFirebaseUser = resolveUserByFirebaseIdentity(
-        projectId,
-        decoded.uid,
-        decoded.email,
-        Boolean(decoded.email_verified)
-      );
-    } catch {
-      res.status(401).json({ error: 'Invalid or untrusted Firebase ID token.' });
-      return;
-    }
-  }
-
-  if (!platform && !(direction === 'debit' && verifiedFirebaseUser)) {
-    res.status(401).json({
-      error:
-        direction === 'credit'
-          ? 'Valid X-Nexus-Platform-Key header is required to credit NX tokens.'
-          : 'Provide X-Nexus-Platform-Key or Firebase ID Bearer token.',
-    });
-    return;
-  }
-
-  const platformName = platform ? String(platform.name) : `Firebase (${verifiedProjectId})`;
-  const memo = sanitizeString(req.body?.memo, 120) || `${platformName} token sync`;
-  if (amount < 1) {
-    res.status(400).json({ error: 'Transfer amount must be between 1 and 50,000 NX.' });
-    return;
-  }
-
-  let targetUserId = verifiedFirebaseUser
-    ? String(verifiedFirebaseUser.id)
-    : platform
-      ? String(platform.owner_id)
-      : '';
-
-  if (!verifiedFirebaseUser && platform && req.body?.firebaseUid) {
-    const qUid = sanitizeString(req.body.firebaseUid, 128);
-    const fbRow =
-      (db.prepare('SELECT id FROM users WHERE firebase_uid = ?').get(qUid) as { id: string } | undefined) ||
-      (db.prepare('SELECT user_id AS id FROM linked_firebase_identities WHERE firebase_uid = ? LIMIT 1').get(qUid) as
-        | { id: string }
-        | undefined);
-    if (!fbRow) {
-      res.status(404).json({ error: 'Target Firebase wallet not found.' });
-      return;
-    }
-    targetUserId = fbRow.id;
-  }
-
-  const now = new Date().toISOString();
-  const txId = `tx_${crypto.randomUUID().slice(0, 12)}`;
+app.post('/api/wallet/daily-bonus', requireAuth, rateLimit('daily_bonus', 10, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const DAILY_AMOUNT = 150;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    const wallet = db.prepare('SELECT credits FROM users WHERE id = ?').get(targetUserId) as
-      | { credits: number }
-      | undefined;
-    if (!wallet) {
+    const row = db
+      .prepare('SELECT credits, last_daily_bonus_at FROM users WHERE id = ?')
+      .get(user.id) as { credits: number; last_daily_bonus_at: string | null };
+    const lastMs = row.last_daily_bonus_at ? Date.parse(row.last_daily_bonus_at) : 0;
+    if (lastMs && nowMs - lastMs < 24 * 60 * 60 * 1000) {
       db.exec('ROLLBACK');
-      res.status(404).json({ error: 'Target wallet not found.' });
+      res.status(429).json({ error: 'Daily NEX reward already claimed. Come back tomorrow!' });
       return;
     }
 
-    if (direction === 'debit' && wallet.credits < amount) {
-      db.exec('ROLLBACK');
-      res.status(400).json({ error: 'Insufficient NX balance for cross-platform debit.' });
-      return;
-    }
-
-    const delta = direction === 'debit' ? -amount : amount;
-    db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(delta, targetUserId);
-    if (platform) {
-      db.prepare('UPDATE external_platforms SET total_transferred = total_transferred + ? WHERE id = ?').run(
-        amount,
-        String(platform.id)
-      );
-    }
+    db.prepare('UPDATE users SET credits = credits + ?, last_daily_bonus_at = ? WHERE id = ?').run(
+      DAILY_AMOUNT,
+      nowIso,
+      user.id
+    );
+    const updated = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
     db.prepare(
-      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, created_at)
-       VALUES (?, ?, ?, 'external_transfer', ?, ?, ?)`
-    ).run(txId, targetUserId, delta, `[${platformName}] ${memo}`, platform ? String(platform.id) : verifiedProjectId, now);
-
+      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+       VALUES (?, ?, ?, 'daily_bonus', 'Daily Arcade Check-in Bonus', NULL, ?, ?)`
+    ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, user.id, DAILY_AMOUNT, updated.credits, nowIso);
     db.exec('COMMIT');
-    notifyWalletChange(targetUserId);
 
-    const updated = db.prepare('SELECT credits FROM users WHERE id = ?').get(targetUserId) as {
-      credits: number;
-    };
-
-    if (platform) {
-      void dispatchPlatformWebhook(platform, 'tokens.transferred', {
-        txId,
-        userId: targetUserId,
-        direction,
-        amountNx: amount,
-        balanceNx: updated.credits,
-      });
-    }
-
-    res.json({
-      ok: true,
-      txId,
-      direction,
-      amountNx: amount,
-      credits: updated.credits,
-      platform: platformName,
-    });
+    res.json({ ok: true, awarded: DAILY_AMOUNT, credits: updated.credits });
   } catch {
     db.exec('ROLLBACK');
-    res.status(500).json({ error: 'Cross-platform token transfer failed.' });
+    res.status(500).json({ error: 'Could not claim daily bonus.' });
   }
 });
 
-// ---------------- SOCIAL, FRIENDS & PROFILES ----------------
+// ---------------- UNIVERSAL FRIEND SYSTEM & MULTIPLAYER ROOMS ----------------
 
-app.get('/api/users/search', (req: AuthedRequest, res) => {
-  const q = sanitizeString(req.query.q, 32).toLowerCase();
-  const rows = db
+app.get('/api/friends', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+
+  const friendRows = db
     .prepare(
-      `SELECT id, username, bio, avatar_config, privacy_level, created_at
-       FROM users
-       WHERE privacy_level != 'private'
-         AND (? = '' OR LOWER(username) LIKE ?)
-       LIMIT 20`
+      `SELECT u.id, u.username, u.bio, u.skill_rating, u.activity_visibility, u.allow_invites
+       FROM friendships f
+       JOIN users u ON u.id = CASE WHEN f.user_a = ? THEN f.user_b ELSE f.user_a END
+       WHERE f.user_a = ? OR f.user_b = ?
+       ORDER BY u.username ASC`
     )
-    .all(q, `%${q}%`) as Array<Record<string, unknown>>;
+    .all(user.id, user.id, user.id) as Array<Record<string, unknown>>;
 
-  const users = rows
-    .filter((r) => r.id !== req.user?.id)
+  const friends = friendRows
+    .filter((r) => !isBlockedEitherWay(user.id, String(r.id)))
     .map((r) => {
-      const presence = getOnlineUserPresence(String(r.id));
+      const fid = String(r.id);
+      const presence = getUserPresence(fid);
+      const vis = String(r.activity_visibility || 'friends');
+      const canShowActivity = vis !== 'nobody';
       return {
-        id: String(r.id),
+        id: fid,
         username: String(r.username),
-        bio: String(r.bio),
-        avatar_config: JSON.parse(String(r.avatar_config)),
+        bio: String(r.bio || ''),
+        skill_rating: Number(r.skill_rating ?? 1000),
         online: presence.online,
-        current_game_id: presence.gameId,
+        current_game_id: canShowActivity ? presence.currentGameId : null,
+        current_game_title: canShowActivity ? presence.currentGameTitle : null,
+        room_code: canShowActivity ? presence.roomCode : null,
+        allow_invites: Boolean(r.allow_invites),
       };
     });
 
-  res.json({ users });
-});
+  const incomingRequests = db
+    .prepare(
+      `SELECT fr.id, fr.sender_id AS user_id, u.username, u.skill_rating, fr.created_at
+       FROM friend_requests fr
+       JOIN users u ON u.id = fr.sender_id
+       WHERE fr.receiver_id = ? AND fr.status = 'pending'
+       ORDER BY fr.created_at DESC`
+    )
+    .all(user.id);
 
-app.get('/api/users/:id/profile', (req: AuthedRequest, res) => {
-  const targetId = sanitizeString(req.params.id, 64);
-  const userRow = db
-    .prepare('SELECT id, username, bio, avatar_config, privacy_level, creator_earnings, created_at FROM users WHERE id = ?')
-    .get(targetId) as Record<string, unknown> | undefined;
+  const outgoingRequests = db
+    .prepare(
+      `SELECT fr.id, fr.receiver_id AS user_id, u.username, u.skill_rating, fr.created_at
+       FROM friend_requests fr
+       JOIN users u ON u.id = fr.receiver_id
+       WHERE fr.sender_id = ? AND fr.status = 'pending'
+       ORDER BY fr.created_at DESC`
+    )
+    .all(user.id);
 
-  if (!userRow) {
-    res.status(404).json({ error: 'Player not found.' });
-    return;
-  }
+  const blockedUsers = db
+    .prepare(
+      `SELECT b.blocked_id AS id, u.username, b.created_at
+       FROM blocked_users b
+       JOIN users u ON u.id = b.blocked_id
+       WHERE b.blocker_id = ?
+       ORDER BY b.created_at DESC`
+    )
+    .all(user.id);
 
-  if (userRow.privacy_level === 'private' && req.user?.id !== targetId) {
-    res.status(403).json({ error: 'This profile is private.' });
-    return;
-  }
+  const recentRows = db
+    .prepare(
+      `SELECT ro.opponent_id, u.username, ro.game_id, ro.game_title, ro.result, ro.last_played_at
+       FROM recent_opponents ro
+       JOIN users u ON u.id = ro.opponent_id
+       WHERE ro.user_id = ?
+       ORDER BY ro.last_played_at DESC
+       LIMIT 20`
+    )
+    .all(user.id) as Array<Record<string, unknown>>;
 
-  const createdGames = db
-    .prepare('SELECT id, title, category, plays_count, likes_count, thumbnail_url FROM games WHERE creator_id = ? AND is_published = 1')
-    .all(targetId);
+  const recentOpponents = recentRows
+    .filter((r) => !isBlockedEitherWay(user.id, String(r.opponent_id)))
+    .map((r) => {
+      const oppId = String(r.opponent_id);
+      return {
+        opponent_id: oppId,
+        username: String(r.username),
+        game_id: String(r.game_id),
+        game_title: String(r.game_title),
+        result: String(r.result),
+        last_played_at: String(r.last_played_at),
+        online: getUserPresence(oppId).online,
+        is_friend: areFriends(user.id, oppId),
+      };
+    });
 
-  const followerCount = db
-    .prepare("SELECT COUNT(*) as cnt FROM friendships WHERE addressee_id = ? AND relation_type = 'follow'")
-    .get(targetId) as { cnt: number };
-
-  const friendCount = db
-    .prepare("SELECT COUNT(*) as cnt FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted' AND relation_type = 'friend'")
-    .get(targetId, targetId) as { cnt: number };
+  const achievements = db
+    .prepare('SELECT code, title, unlocked_at FROM achievements WHERE user_id = ? ORDER BY unlocked_at DESC')
+    .all(user.id);
 
   res.json({
-    profile: {
-      id: String(userRow.id),
-      username: String(userRow.username),
-      bio: String(userRow.bio),
-      avatar_config: JSON.parse(String(userRow.avatar_config)),
-      created_at: String(userRow.created_at),
-      followers: followerCount.cnt,
-      friends: friendCount.cnt,
-      online: getOnlineUserPresence(targetId).online,
-    },
-    createdGames,
+    friends,
+    incomingRequests,
+    outgoingRequests,
+    blockedUsers,
+    recentOpponents,
+    achievements,
   });
 });
 
-app.get('/api/social/friends', requireAuth, (req: AuthedRequest, res) => {
-  const me = req.user!.id;
-  const rels = db
-    .prepare(
-      `SELECT f.*, u1.username as req_name, u1.avatar_config as req_av, u2.username as add_name, u2.avatar_config as add_av
-       FROM friendships f
-       JOIN users u1 ON u1.id = f.requester_id
-       JOIN users u2 ON u2.id = f.addressee_id
-       WHERE f.requester_id = ? OR f.addressee_id = ?`
-    )
-    .all(me, me) as Array<Record<string, unknown>>;
-
-  const friends: unknown[] = [];
-  const following: unknown[] = [];
-
-  for (const r of rels) {
-    const isReq = r.requester_id === me;
-    const otherId = isReq ? String(r.addressee_id) : String(r.requester_id);
-    const otherName = isReq ? String(r.add_name) : String(r.req_name);
-    const otherAv = JSON.parse(isReq ? String(r.add_av) : String(r.req_av));
-    const presence = getOnlineUserPresence(otherId);
-    let gameTitle: string | null = null;
-    if (presence.gameId) {
-      const g = db.prepare('SELECT title FROM games WHERE id = ?').get(presence.gameId) as
-        | { title: string }
-        | undefined;
-      gameTitle = g?.title || null;
-    }
-
-    if (r.relation_type === 'friend') {
-      const status =
-        r.status === 'accepted'
-          ? 'friend'
-          : isReq
-            ? 'pending_outgoing'
-            : 'pending_incoming';
-      friends.push({
-        id: String(r.id),
-        user_id: otherId,
-        username: otherName,
-        avatar_config: otherAv,
-        status,
-        online: presence.online,
-        current_game_id: presence.gameId,
-        current_game_title: gameTitle,
-        current_server_id: presence.serverId,
-      });
-    } else if (r.relation_type === 'follow' && isReq) {
-      following.push({
-        id: String(r.id),
-        user_id: otherId,
-        username: otherName,
-        avatar_config: otherAv,
-        status: 'following',
-        online: presence.online,
-        current_game_id: presence.gameId,
-        current_game_title: gameTitle,
-        current_server_id: presence.serverId,
-      });
-    }
-  }
-
-  res.json({ friends, following });
-});
-
-app.post('/api/social/request', requireAuth, rateLimit('social_req', 25, 60_000), (req: AuthedRequest, res) => {
-  const me = req.user!.id;
-  const targetId = sanitizeString(req.body?.targetUserId, 64);
-  const relType = req.body?.relationType === 'follow' ? 'follow' : 'friend';
-
-  if (!targetId || targetId === me) {
-    res.status(400).json({ error: 'Invalid player target.' });
+app.get('/api/friends/search', requireAuth, rateLimit('friend_search', 40, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const q = sanitizeString(req.query.q, 24);
+  if (q.length < 2) {
+    res.json({ results: [] });
     return;
   }
 
-  const target = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
-  if (!target) {
-    res.status(404).json({ error: 'Player not found.' });
-    return;
-  }
-
-  if (relType === 'friend') {
-    const existing = db
-      .prepare(
-        `SELECT id FROM friendships
-         WHERE relation_type = 'friend'
-           AND ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))`
-      )
-      .get(me, targetId, targetId, me);
-    if (existing) {
-      res.status(409).json({ error: 'Friend request or friendship already exists.' });
-      return;
-    }
-  }
-
-  const id = `rel_${crypto.randomUUID().slice(0, 12)}`;
-  const status = relType === 'follow' ? 'accepted' : 'pending';
-  db.prepare(
-    `INSERT OR IGNORE INTO friendships (id, requester_id, addressee_id, status, relation_type, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(id, me, targetId, status, relType, new Date().toISOString());
-
-  res.status(201).json({ ok: true, id, status });
-});
-
-app.post('/api/social/respond', requireAuth, (req: AuthedRequest, res) => {
-  const me = req.user!.id;
-  const relId = sanitizeString(req.body?.relationId, 64);
-  const accept = Boolean(req.body?.accept);
-
-  const rel = db.prepare('SELECT * FROM friendships WHERE id = ?').get(relId) as
-    | Record<string, unknown>
-    | undefined;
-  if (!rel || (rel.addressee_id !== me && rel.requester_id !== me)) {
-    res.status(404).json({ error: 'Request not found.' });
-    return;
-  }
-
-  if (accept && rel.addressee_id === me) {
-    db.prepare("UPDATE friendships SET status = 'accepted' WHERE id = ?").run(relId);
-    res.json({ ok: true, status: 'accepted' });
-  } else {
-    db.prepare('DELETE FROM friendships WHERE id = ?').run(relId);
-    res.json({ ok: true, status: 'removed' });
-  }
-});
-
-app.get('/api/messages', requireAuth, (req: AuthedRequest, res) => {
-  const me = req.user!.id;
   const rows = db
     .prepare(
-      `SELECT m.*, u1.username as sender_name, u2.username as recipient_name
-       FROM direct_messages m
-       JOIN users u1 ON u1.id = m.sender_id
-       JOIN users u2 ON u2.id = m.recipient_id
-       WHERE m.sender_id = ? OR m.recipient_id = ?
-       ORDER BY m.created_at DESC
-       LIMIT 60`
+      `SELECT id, username, bio, skill_rating
+       FROM users
+       WHERE id != ? AND id != 'usr_nexus_dev' AND username LIKE ?
+       ORDER BY username ASC
+       LIMIT 15`
     )
-    .all(me, me) as Array<Record<string, unknown>>;
+    .all(user.id, `%${q}%`) as Array<Record<string, unknown>>;
 
-  const unreadCount = rows.filter((r) => r.recipient_id === me && !r.read_at).length;
-  res.json({
-    messages: rows.map((r) => ({
-      id: String(r.id),
-      sender_id: String(r.sender_id),
-      sender_name: String(r.sender_name),
-      recipient_id: String(r.recipient_id),
-      recipient_name: String(r.recipient_name),
-      body: String(r.body),
-      read_at: r.read_at ? String(r.read_at) : null,
-      created_at: String(r.created_at),
-    })),
-    unreadCount,
-  });
+  const results = rows
+    .filter((r) => !isBlockedEitherWay(user.id, String(r.id)))
+    .map((r) => {
+      const targetId = String(r.id);
+      const isFriend = areFriends(user.id, targetId);
+      const outReq = db
+        .prepare("SELECT id FROM friend_requests WHERE sender_id = ? AND receiver_id = ? AND status = 'pending'")
+        .get(user.id, targetId) as { id: string } | undefined;
+      const inReq = db
+        .prepare("SELECT id FROM friend_requests WHERE sender_id = ? AND receiver_id = ? AND status = 'pending'")
+        .get(targetId, user.id) as { id: string } | undefined;
+
+      return {
+        id: targetId,
+        username: String(r.username),
+        bio: String(r.bio || ''),
+        skill_rating: Number(r.skill_rating ?? 1000),
+        online: getUserPresence(targetId).online,
+        relationship: isFriend
+          ? 'friend'
+          : outReq
+            ? 'outgoing'
+            : inReq
+              ? 'incoming'
+              : 'none',
+        requestId: outReq?.id || inReq?.id || null,
+      };
+    });
+
+  res.json({ results });
 });
 
-app.post('/api/messages', requireAuth, rateLimit('dm_send', 30, 60_000), (req: AuthedRequest, res) => {
-  const me = req.user!.id;
-  const recipientId = sanitizeString(req.body?.recipientId, 64);
-  const rawBody = sanitizeString(req.body?.body, 500);
-  const mod = moderateText(rawBody, req.user!.chat_filter);
+app.post('/api/friends/request', requireAuth, rateLimit('friend_req', 30, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const targetUserId = sanitizeString(req.body?.targetUserId, 64);
+  const username = sanitizeString(req.body?.username, 24);
 
-  if (!recipientId || recipientId === me) {
-    res.status(400).json({ error: 'Select a valid recipient.' });
-    return;
-  }
-  if (mod.clean.length < 1) {
-    res.status(400).json({ error: 'Message cannot be empty.' });
-    return;
-  }
-
-  const target = db.prepare('SELECT id, username FROM users WHERE id = ?').get(recipientId) as
+  const target = (targetUserId
+    ? db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetUserId)
+    : db.prepare('SELECT id, username FROM users WHERE username = ?').get(username)) as
     | { id: string; username: string }
     | undefined;
-  if (!target) {
-    res.status(404).json({ error: 'Recipient not found.' });
+
+  if (!target || target.id === user.id || target.id === 'usr_nexus_dev') {
+    res.status(404).json({ error: 'Player not found.' });
+    return;
+  }
+  if (isBlockedEitherWay(user.id, target.id)) {
+    res.status(403).json({ error: 'Cannot send friend request to this user.' });
+    return;
+  }
+  if (areFriends(user.id, target.id)) {
+    res.status(409).json({ error: 'You are already friends.' });
     return;
   }
 
-  const id = `dm_${crypto.randomUUID().slice(0, 12)}`;
-  const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO direct_messages (id, sender_id, recipient_id, body, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(id, me, recipientId, mod.clean, now);
+  // If target already sent us a request, accept automatically!
+  const reverse = db
+    .prepare("SELECT id FROM friend_requests WHERE sender_id = ? AND receiver_id = ? AND status = 'pending'")
+    .get(target.id, user.id) as { id: string } | undefined;
 
-  res.status(201).json({
-    message: {
-      id,
-      sender_id: me,
-      sender_name: req.user!.username,
-      recipient_id: target.id,
-      recipient_name: target.username,
-      body: mod.clean,
-      read_at: null,
-      created_at: now,
-    },
+  const now = new Date().toISOString();
+  if (reverse) {
+    const [a, b] = user.id < target.id ? [user.id, target.id] : [target.id, user.id];
+    db.prepare('INSERT OR IGNORE INTO friendships (user_a, user_b, created_at) VALUES (?, ?, ?)').run(a, b, now);
+    db.prepare('DELETE FROM friend_requests WHERE id = ?').run(reverse.id);
+    sendToUser(target.id, { type: 'friend:accepted', byUserId: user.id, byUsername: user.username });
+    res.json({ ok: true, autoAccepted: true });
+    return;
+  }
+
+  const reqId = `fr_${crypto.randomUUID().slice(0, 10)}`;
+  db.prepare(
+    `INSERT INTO friend_requests (id, sender_id, receiver_id, status, created_at, updated_at)
+     VALUES (?, ?, ?, 'pending', ?, ?)
+     ON CONFLICT(sender_id, receiver_id) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at`
+  ).run(reqId, user.id, target.id, now, now);
+
+  sendToUser(target.id, {
+    type: 'friend:request_received',
+    fromUserId: user.id,
+    fromUsername: user.username,
   });
+
+  res.status(201).json({ ok: true, requestId: reqId });
 });
 
-app.post('/api/messages/read', requireAuth, (req: AuthedRequest, res) => {
-  const me = req.user!.id;
-  db.prepare('UPDATE direct_messages SET read_at = ? WHERE recipient_id = ? AND read_at IS NULL').run(
-    new Date().toISOString(),
-    me
+app.post('/api/friends/respond', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const requestId = sanitizeString(req.body?.requestId, 64);
+  const action = String(req.body?.action || '');
+  if (!requestId || !['accept', 'reject'].includes(action)) {
+    res.status(400).json({ error: 'Invalid friend response.' });
+    return;
+  }
+
+  const fr = db
+    .prepare("SELECT * FROM friend_requests WHERE id = ? AND receiver_id = ? AND status = 'pending'")
+    .get(requestId, user.id) as { id: string; sender_id: string } | undefined;
+
+  if (!fr) {
+    res.status(404).json({ error: 'Friend request not found.' });
+    return;
+  }
+
+  if (action === 'accept') {
+    const now = new Date().toISOString();
+    const [a, b] = user.id < fr.sender_id ? [user.id, fr.sender_id] : [fr.sender_id, user.id];
+    db.prepare('INSERT OR IGNORE INTO friendships (user_a, user_b, created_at) VALUES (?, ?, ?)').run(a, b, now);
+    db.prepare('DELETE FROM friend_requests WHERE id = ?').run(fr.id);
+    unlockAchievement(user.id, 'first_friend', 'Social Connector');
+    unlockAchievement(fr.sender_id, 'first_friend', 'Social Connector');
+    sendToUser(fr.sender_id, {
+      type: 'friend:accepted',
+      byUserId: user.id,
+      byUsername: user.username,
+    });
+    res.json({ ok: true, accepted: true });
+  } else {
+    db.prepare('DELETE FROM friend_requests WHERE id = ?').run(fr.id);
+    res.json({ ok: true, accepted: false });
+  }
+});
+
+app.delete('/api/friends/request/:id', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const reqId = sanitizeString(req.params.id, 64);
+  db.prepare('DELETE FROM friend_requests WHERE id = ? AND sender_id = ?').run(reqId, user.id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/friends/:friendId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const fid = sanitizeString(req.params.friendId, 64);
+  const [a, b] = user.id < fid ? [user.id, fid] : [fid, user.id];
+  db.prepare('DELETE FROM friendships WHERE user_a = ? AND user_b = ?').run(a, b);
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/block', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const targetUserId = sanitizeString(req.body?.targetUserId, 64);
+  if (!targetUserId || targetUserId === user.id) {
+    res.status(400).json({ error: 'Invalid user to block.' });
+    return;
+  }
+  const [a, b] = user.id < targetUserId ? [user.id, targetUserId] : [targetUserId, user.id];
+  db.prepare('DELETE FROM friendships WHERE user_a = ? AND user_b = ?').run(a, b);
+  db.prepare(
+    'DELETE FROM friend_requests WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)'
+  ).run(user.id, targetUserId, targetUserId, user.id);
+  db.prepare('INSERT OR IGNORE INTO blocked_users (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)').run(
+    user.id,
+    targetUserId,
+    new Date().toISOString()
   );
   res.json({ ok: true });
+});
+
+app.delete('/api/friends/block/:targetId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const targetId = sanitizeString(req.params.targetId, 64);
+  db.prepare('DELETE FROM blocked_users WHERE blocker_id = ? AND blocked_id = ?').run(user.id, targetId);
+  res.json({ ok: true });
+});
+
+app.get('/api/multiplayer/public-rooms/:gameId', (req, res) => {
+  const gameId = sanitizeString(req.params.gameId, 64);
+  res.json({ rooms: getPublicRoomsForGame(gameId) });
 });
 
 // ---------------- SERVER & VITE BOOTSTRAP ----------------
 
 async function start() {
   const server = http.createServer(app);
-  setupMultiplayerWebSocket(server, (userId) => notifyWalletChange(userId));
+  const pongWss = setupPingPongRelay();
+  const nexusWss = setupMultiplayerHub();
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      pathname = '/';
+    }
+    if (pathname === '/ws/nexus') {
+      nexusWss.handleUpgrade(req, socket, head, (ws) => {
+        nexusWss.emit('connection', ws, req);
+      });
+    } else if (pathname === '/ws/pong') {
+      pongWss.handleUpgrade(req, socket, head, (ws) => {
+        pongWss.emit('connection', ws, req);
+      });
+    }
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -2357,7 +1657,7 @@ async function start() {
 
   const PORT = 3000;
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`NEXUS platform server running at http://localhost:${PORT}`);
+    console.log(`NEXUS Arcade platform running at http://0.0.0.0:${PORT}`);
   });
 }
 

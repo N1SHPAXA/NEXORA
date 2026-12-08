@@ -1,0 +1,308 @@
+import { useEffect, useRef, useState } from 'react';
+import { Play, RotateCcw } from 'lucide-react';
+import { arcadeAudio } from '../engine/arcadeAudio';
+import type { PlayableGameProps } from './GameProps';
+
+const W = 560;
+const H = 560;
+const BLOCK_H = 28;
+
+interface StackBlock {
+  x: number;
+  w: number;
+  y: number;
+  hue: number;
+}
+
+interface FallingPiece {
+  x: number;
+  y: number;
+  w: number;
+  vy: number;
+  vx: number;
+  rot: number;
+  vrot: number;
+  hue: number;
+}
+
+export function StackTower({ onScoreSubmit }: PlayableGameProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
+  const [score, setScore] = useState(0);
+  const [best, setBest] = useState(0);
+  const [combo, setCombo] = useState(0);
+
+  const stateRef = useRef({
+    stack: [] as StackBlock[],
+    falling: [] as FallingPiece[],
+    active: { x: 160, w: 220, y: 0, dir: 1, speed: 240, hue: 210 },
+    camY: 0,
+    targetCamY: 0,
+    score: 0,
+    combo: 0,
+    flash: 0,
+    startedAt: 0,
+  });
+
+  function startGame() {
+    const s = stateRef.current;
+    const baseW = 220;
+    const baseX = (W - baseW) / 2;
+    s.stack = [{ x: baseX, w: baseW, y: H - 64, hue: 205 }];
+    s.falling = [];
+    s.active = { x: 40, w: baseW, y: H - 64 - BLOCK_H, dir: 1, speed: 235, hue: 218 };
+    s.camY = 0;
+    s.targetCamY = 0;
+    s.score = 0;
+    s.combo = 0;
+    s.flash = 0;
+    s.startedAt = Date.now();
+    setScore(0);
+    setCombo(0);
+    setPhase('playing');
+    arcadeAudio.playClick();
+  }
+
+  function dropBlock() {
+    if (phase !== 'playing') return;
+    const s = stateRef.current;
+    const top = s.stack[s.stack.length - 1];
+    const act = s.active;
+    const diff = act.x - top.x;
+
+    // Tolerance for perfect drop
+    if (Math.abs(diff) <= 6) {
+      act.x = top.x;
+      s.combo += 1;
+      s.flash = 1;
+      let newW = act.w;
+      if (s.combo >= 4) {
+        newW = Math.min(230, act.w + 10);
+      }
+      s.stack.push({ x: act.x, w: newW, y: act.y, hue: act.hue });
+      s.score += 1 + Math.floor(s.combo / 2);
+      setCombo(s.combo);
+      arcadeAudio.playCombo(s.combo);
+    } else {
+      s.combo = 0;
+      setCombo(0);
+      const overlapLeft = Math.max(top.x, act.x);
+      const overlapRight = Math.min(top.x + top.w, act.x + act.w);
+      const overlapW = overlapRight - overlapLeft;
+
+      if (overlapW <= 4) {
+        // Missed completely
+        s.falling.push({
+          x: act.x,
+          y: act.y,
+          w: act.w,
+          vy: 0,
+          vx: diff > 0 ? 40 : -40,
+          rot: 0,
+          vrot: diff > 0 ? 2 : -2,
+          hue: act.hue,
+        });
+        setPhase('over');
+        setBest((b) => Math.max(b, s.score));
+        arcadeAudio.playGameOver();
+        onScoreSubmit?.(s.score * 25, Date.now() - s.startedAt);
+        return;
+      }
+
+      // Slice overhanging part
+      const cutX = diff > 0 ? overlapRight : act.x;
+      const cutW = act.w - overlapW;
+      s.falling.push({
+        x: cutX,
+        y: act.y,
+        w: cutW,
+        vy: 0,
+        vx: diff > 0 ? 75 : -75,
+        rot: 0,
+        vrot: diff > 0 ? 3.2 : -3.2,
+        hue: act.hue,
+      });
+
+      s.stack.push({ x: overlapLeft, w: overlapW, y: act.y, hue: act.hue });
+      s.score += 1;
+      arcadeAudio.playBounce();
+    }
+
+    setScore(s.score);
+    const nextTop = s.stack[s.stack.length - 1];
+    const nextY = nextTop.y - BLOCK_H;
+    const nextHue = (act.hue + 14) % 360;
+    const nextSpeed = Math.min(480, 235 + s.stack.length * 7);
+    const startLeft = s.stack.length % 2 === 0;
+
+    s.active = {
+      x: startLeft ? 20 : W - 20 - nextTop.w,
+      w: nextTop.w,
+      y: nextY,
+      dir: startLeft ? 1 : -1,
+      speed: nextSpeed,
+      hue: nextHue,
+    };
+
+    if (nextY < H * 0.45) {
+      s.targetCamY = H * 0.45 - nextY;
+    }
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && phase === 'playing') {
+        e.preventDefault();
+        dropBlock();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  useEffect(() => {
+    let raf = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.032, (now - last) / 1000);
+      last = now;
+      const s = stateRef.current;
+
+      if (phase === 'playing') {
+        s.active.x += s.active.dir * s.active.speed * dt;
+        if (s.active.x <= 12) {
+          s.active.x = 12;
+          s.active.dir = 1;
+        } else if (s.active.x + s.active.w >= W - 12) {
+          s.active.x = W - 12 - s.active.w;
+          s.active.dir = -1;
+        }
+      }
+
+      s.camY += (s.targetCamY - s.camY) * Math.min(1, dt * 8);
+      s.flash = Math.max(0, s.flash - dt * 3);
+
+      for (const f of s.falling) {
+        f.vy += 680 * dt;
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+        f.rot += f.vrot * dt;
+      }
+      s.falling = s.falling.filter((f) => f.y - s.camY < H + 120);
+
+      const ctx = canvasRef.current?.getContext('2d');
+      if (ctx) {
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+        bgGrad.addColorStop(0, '#0B1120');
+        bgGrad.addColorStop(1, '#1E1B4B');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.save();
+        ctx.translate(0, s.camY);
+
+        for (const b of s.stack) {
+          ctx.fillStyle = `hsl(${b.hue}, 78%, 55%)`;
+          ctx.fillRect(b.x, b.y, b.w, BLOCK_H - 2);
+          ctx.fillStyle = `hsl(${b.hue}, 82%, 68%)`;
+          ctx.fillRect(b.x, b.y, b.w, 6);
+        }
+
+        if (phase === 'playing') {
+          const a = s.active;
+          ctx.fillStyle = `hsl(${a.hue}, 82%, 58%)`;
+          ctx.fillRect(a.x, a.y, a.w, BLOCK_H - 2);
+          ctx.fillStyle = `hsl(${a.hue}, 88%, 72%)`;
+          ctx.fillRect(a.x, a.y, a.w, 6);
+        }
+
+        for (const f of s.falling) {
+          ctx.save();
+          ctx.translate(f.x + f.w / 2, f.y + BLOCK_H / 2);
+          ctx.rotate(f.rot);
+          ctx.fillStyle = `hsl(${f.hue}, 70%, 48%)`;
+          ctx.fillRect(-f.w / 2, -BLOCK_H / 2, f.w, BLOCK_H - 2);
+          ctx.restore();
+        }
+
+        ctx.restore();
+
+        if (s.flash > 0) {
+          ctx.fillStyle = `rgba(255, 255, 255, ${s.flash * 0.14})`;
+          ctx.fillRect(0, 0, W, H);
+        }
+      }
+
+      raf = requestAnimationFrame(loop);
+    };
+
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [phase]);
+
+  return (
+    <div className="flex flex-col items-center gap-3 w-full">
+      <div className="flex items-center justify-between w-full max-w-[560px] rounded-xl border border-white/10 bg-[#111827] px-4 py-2.5 text-xs tabular-nums">
+        <span className="font-semibold text-white">Score: {score}</span>
+        <span className="text-amber-400 font-semibold">
+          {combo > 1 ? `Perfect Streak x${combo}` : `Best: ${best}`}
+        </span>
+        {phase === 'playing' && (
+          <button
+            type="button"
+            onClick={startGame}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Restart</span>
+          </button>
+        )}
+      </div>
+
+      <div className="relative w-full max-w-[560px] aspect-square rounded-xl overflow-hidden border border-white/10 shadow-xl">
+        <canvas
+          ref={canvasRef}
+          width={W}
+          height={H}
+          onClick={dropBlock}
+          className="w-full h-full block cursor-pointer touch-manipulation"
+        />
+
+        {phase === 'menu' && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D18]/88 p-6 text-center">
+            <h3 className="font-display text-2xl font-bold text-white">Stack Tower</h3>
+            <p className="mt-1 text-xs text-slate-300 max-w-xs">
+              Click, tap, or press Spacebar to drop each slab cleanly onto the tower.
+            </p>
+            <button
+              type="button"
+              onClick={startGame}
+              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-6 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400"
+            >
+              <Play className="h-4 w-4" />
+              <span>Start Stacking</span>
+            </button>
+          </div>
+        )}
+
+        {phase === 'over' && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D18]/88 p-6 text-center">
+            <h3 className="font-display text-2xl font-bold text-white">Tower Collapsed</h3>
+            <p className="mt-2 text-sm text-slate-300 tabular-nums">
+              Height Score: {score} · Personal Best: {best}
+            </p>
+            <button
+              type="button"
+              onClick={startGame}
+              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-6 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Play Again</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

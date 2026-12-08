@@ -1,6 +1,6 @@
 {
   "name": "NEXUS",
-  "description": "A next-generation 3D multiplayer gaming universe, avatar lab, game creation studio, and creator economy platform.",
+  "description": "Instant-play browser arcade hub featuring 15 official games, custom game creator powered by NEX credits, leaderboards, and instant gameplay.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

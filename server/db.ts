@@ -17,10 +17,15 @@ db.exec(`
     bio TEXT NOT NULL DEFAULT '',
     credits INTEGER NOT NULL DEFAULT 500,
     creator_earnings INTEGER NOT NULL DEFAULT 0,
-    avatar_config TEXT NOT NULL,
+    avatar_config TEXT NOT NULL DEFAULT '{}',
     privacy_level TEXT NOT NULL DEFAULT 'public',
     chat_filter TEXT NOT NULL DEFAULT 'strict',
     age_mode TEXT NOT NULL DEFAULT '13plus',
+    firebase_uid TEXT,
+    last_daily_bonus_at TEXT,
+    activity_visibility TEXT NOT NULL DEFAULT 'friends',
+    allow_invites INTEGER NOT NULL DEFAULT 1,
+    skill_rating INTEGER NOT NULL DEFAULT 1000,
     created_at TEXT NOT NULL
   );
 
@@ -31,78 +36,12 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
-  CREATE TABLE IF NOT EXISTS friendships (
-    id TEXT PRIMARY KEY,
-    requester_id TEXT NOT NULL,
-    addressee_id TEXT NOT NULL,
-    status TEXT NOT NULL,
-    relation_type TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE (requester_id, addressee_id, relation_type),
-    FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (addressee_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS games (
-    id TEXT PRIMARY KEY,
-    creator_id TEXT NOT NULL,
-    creator_name TEXT NOT NULL,
-    title TEXT NOT NULL,
-    description TEXT NOT NULL,
-    category TEXT NOT NULL,
-    thumbnail_url TEXT NOT NULL,
-    scene_config TEXT NOT NULL,
-    plays_count INTEGER NOT NULL DEFAULT 0,
-    likes_count INTEGER NOT NULL DEFAULT 0,
-    is_published INTEGER NOT NULL DEFAULT 1,
-    featured_rank INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS game_likes (
-    user_id TEXT NOT NULL,
-    game_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, game_id),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
-  );
-
   CREATE TABLE IF NOT EXISTS recent_plays (
     user_id TEXT NOT NULL,
     game_id TEXT NOT NULL,
     last_played_at TEXT NOT NULL,
     PRIMARY KEY (user_id, game_id),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS marketplace_items (
-    id TEXT PRIMARY KEY,
-    creator_id TEXT NOT NULL,
-    creator_name TEXT NOT NULL,
-    title TEXT NOT NULL,
-    description TEXT NOT NULL,
-    item_type TEXT NOT NULL,
-    game_id TEXT,
-    price INTEGER NOT NULL,
-    asset_key TEXT NOT NULL,
-    color_hex TEXT NOT NULL DEFAULT '#06B6D4',
-    sales_count INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS inventory (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    item_id TEXT NOT NULL,
-    purchased_at TEXT NOT NULL,
-    UNIQUE (user_id, item_id),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (item_id) REFERENCES marketplace_items(id) ON DELETE CASCADE
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
   CREATE TABLE IF NOT EXISTS transactions (
@@ -112,51 +51,9 @@ db.exec(`
     tx_type TEXT NOT NULL,
     description TEXT NOT NULL,
     reference_id TEXT,
+    balance_after INTEGER,
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS game_progress (
-    user_id TEXT NOT NULL,
-    game_id TEXT NOT NULL,
-    score INTEGER NOT NULL DEFAULT 0,
-    best_time_ms INTEGER,
-    level_reached INTEGER NOT NULL DEFAULT 1,
-    tycoon_cash INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, game_id),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS external_platforms (
-    id TEXT PRIMARY KEY,
-    owner_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    platform_type TEXT NOT NULL,
-    allowed_origin TEXT NOT NULL,
-    webhook_url TEXT NOT NULL DEFAULT '',
-    api_key_prefix TEXT NOT NULL,
-    api_key_hash TEXT NOT NULL UNIQUE,
-    webhook_secret TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active',
-    total_transferred INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS token_vouchers (
-    id TEXT PRIMARY KEY,
-    code TEXT NOT NULL UNIQUE,
-    creator_id TEXT NOT NULL,
-    amount INTEGER NOT NULL,
-    target_platform TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active',
-    redeemed_by_id TEXT,
-    redeemed_platform TEXT,
-    created_at TEXT NOT NULL,
-    redeemed_at TEXT,
-    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
   CREATE TABLE IF NOT EXISTS trusted_firebase_projects (
@@ -178,39 +75,215 @@ db.exec(`
     PRIMARY KEY (project_id, firebase_uid),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+`);
 
-  CREATE TABLE IF NOT EXISTS world_memory (
+// Safe incremental migrations for existing nexus.db
+const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+const userColSet = new Set(userCols.map((c) => c.name));
+const userMigrations: Array<[string, string]> = [
+  ['firebase_uid', 'ALTER TABLE users ADD COLUMN firebase_uid TEXT'],
+  ['last_daily_bonus_at', 'ALTER TABLE users ADD COLUMN last_daily_bonus_at TEXT'],
+  ['activity_visibility', "ALTER TABLE users ADD COLUMN activity_visibility TEXT NOT NULL DEFAULT 'friends'"],
+  ['allow_invites', 'ALTER TABLE users ADD COLUMN allow_invites INTEGER NOT NULL DEFAULT 1'],
+  ['skill_rating', 'ALTER TABLE users ADD COLUMN skill_rating INTEGER NOT NULL DEFAULT 1000'],
+];
+for (const [col, sql] of userMigrations) {
+  if (!userColSet.has(col)) {
+    try {
+      db.exec(sql);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+try {
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL');
+} catch {
+  // ignore
+}
+
+const txCols = db.prepare('PRAGMA table_info(transactions)').all() as Array<{ name: string }>;
+if (!txCols.some((c) => c.name === 'balance_after')) {
+  try {
+    db.exec('ALTER TABLE transactions ADD COLUMN balance_after INTEGER');
+  } catch {
+    // ignore
+  }
+}
+
+// Migrate legacy Roblox-style games table to new Arcade games schema
+const gameCols = db.prepare('PRAGMA table_info(games)').all() as Array<{ name: string }>;
+const gameColSet = new Set(gameCols.map((c) => c.name));
+if (gameCols.length > 0 && !gameColSet.has('blueprint_json')) {
+  db.exec(`
+    PRAGMA foreign_keys = OFF;
+    DROP TABLE IF EXISTS world_memory;
+    DROP TABLE IF EXISTS game_likes;
+    DROP TABLE IF EXISTS game_progress;
+    DROP TABLE IF EXISTS marketplace_items;
+    DROP TABLE IF EXISTS inventory;
+    DROP TABLE IF EXISTS recent_plays;
+    DROP TABLE IF EXISTS games;
+    PRAGMA foreign_keys = ON;
+  `);
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS games (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    creator_id TEXT NOT NULL,
+    creator_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '',
+    controls_hint TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL,
+    thumbnail_url TEXT NOT NULL,
+    blueprint_json TEXT,
+    is_official INTEGER NOT NULL DEFAULT 0,
+    is_featured INTEGER NOT NULL DEFAULT 0,
+    featured_rank INTEGER NOT NULL DEFAULT 50,
+    is_published INTEGER NOT NULL DEFAULT 0,
+    plays_count INTEGER NOT NULL DEFAULT 0,
+    likes_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS recent_plays (
     user_id TEXT NOT NULL,
     game_id TEXT NOT NULL,
-    memory_json TEXT NOT NULL DEFAULT '{}',
+    last_played_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, game_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS game_favorites (
+    user_id TEXT NOT NULL,
+    game_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, game_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS game_scores (
+    user_id TEXT NOT NULL,
+    game_id TEXT NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    best_time_ms INTEGER,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, game_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
   );
 
-  CREATE TABLE IF NOT EXISTS direct_messages (
+  CREATE TABLE IF NOT EXISTS publish_idempotency (
+    idempotency_key TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    game_id TEXT NOT NULL,
+    credits_after INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS friend_requests (
     id TEXT PRIMARY KEY,
     sender_id TEXT NOT NULL,
-    recipient_id TEXT NOT NULL,
-    body TEXT NOT NULL,
-    read_at TEXT,
+    receiver_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(sender_id, receiver_id),
     FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE
   );
 `);
 
-try {
-  db.exec('ALTER TABLE users ADD COLUMN firebase_uid TEXT');
-} catch {
-  // column already exists
+const friendshipCols = db.prepare('PRAGMA table_info(friendships)').all() as Array<{ name: string }>;
+if (friendshipCols.length > 0 && !friendshipCols.some((c) => c.name === 'user_a')) {
+  const legacyAccepted = db
+    .prepare("SELECT requester_id, addressee_id, created_at FROM friendships WHERE status = 'accepted'")
+    .all() as Array<{ requester_id: string; addressee_id: string; created_at: string }>;
+  db.exec('DROP TABLE IF EXISTS friendships;');
+  db.exec(`
+    CREATE TABLE friendships (
+      user_a TEXT NOT NULL,
+      user_b TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_a, user_b),
+      FOREIGN KEY (user_a) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_b) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+  const ins = db.prepare('INSERT OR IGNORE INTO friendships (user_a, user_b, created_at) VALUES (?, ?, ?)');
+  for (const row of legacyAccepted) {
+    if (row.requester_id && row.addressee_id && row.requester_id !== row.addressee_id) {
+      const [a, b] =
+        row.requester_id < row.addressee_id
+          ? [row.requester_id, row.addressee_id]
+          : [row.addressee_id, row.requester_id];
+      ins.run(a, b, row.created_at || new Date().toISOString());
+    }
+  }
 }
-try {
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL');
-} catch {
-  // index exists
-}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS friendships (
+    user_a TEXT NOT NULL,
+    user_b TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_a, user_b),
+    FOREIGN KEY (user_a) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_b) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS blocked_users (
+    blocker_id TEXT NOT NULL,
+    blocked_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id),
+    FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS recent_opponents (
+    user_id TEXT NOT NULL,
+    opponent_id TEXT NOT NULL,
+    game_id TEXT NOT NULL,
+    game_title TEXT NOT NULL,
+    result TEXT NOT NULL DEFAULT 'played',
+    last_played_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, opponent_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (opponent_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS player_skills (
+    user_id TEXT NOT NULL,
+    game_slug TEXT NOT NULL,
+    rating INTEGER NOT NULL DEFAULT 1000,
+    matches_played INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, game_slug),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS achievements (
+    user_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    unlocked_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, code),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
+
 try {
   db.prepare(
     `INSERT OR IGNORE INTO trusted_firebase_projects (id, owner_id, project_id, auth_domain, label, status, created_at)
@@ -224,16 +297,5 @@ try {
     new Date().toISOString()
   );
 } catch {
-  // ignore seed conflict
+  // ignore
 }
-
-export const DEFAULT_AVATAR_CONFIG = {
-  skinTone: '#E8B89A',
-  hairStyle: 'spiky' as const,
-  hairColor: '#1E293B',
-  torsoColor: '#0EA5E9',
-  shirtStyle: 'tactical' as const,
-  legsColor: '#1E293B',
-  shoeColor: '#F8FAFC',
-  accessory: 'none' as const,
-};

@@ -1,918 +1,1069 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Home,
-  Compass,
-  Hammer,
-  User,
-  Users,
-  MessageSquare,
-  MoreHorizontal,
-  Crown,
   Bell,
-  Search,
+  Compass,
   Coins,
-  LogOut,
-  LogIn,
+  Grid2x2,
+  Hammer,
+  Heart,
+  Home,
   Menu,
-  X,
   Play,
-  ChevronDown,
-  ShoppingBag,
-  Cloud,
-  Check,
-  ArrowRight,
-  Shield,
+  Rocket,
+  Search,
+  Sparkles,
+  User as UserIcon,
+  Users,
+  X,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase';
 import { apiRequest, setAuthToken } from './services/api';
+import { arcadeAudio } from './engine/arcadeAudio';
+import { multiplayerClient, type NexusHubSnapshot } from './services/multiplayerClient';
 import { signOutFirebase, syncBalanceSnapshotToFirestore } from './services/firebaseBridge';
-import { DiscoveryView } from './components/DiscoveryView';
-import { AvatarStudioView } from './components/AvatarStudioView';
-import { CreationStudioView } from './components/CreationStudioView';
-import { MarketplaceView } from './components/MarketplaceView';
-import { SocialProfileView } from './components/SocialProfileView';
-import { MessagesView } from './components/MessagesView';
-import { GamePlayerView } from './components/GamePlayerView';
+import { ARCADE_HERO_IMAGE } from './components/GameThumbnail';
+import { GameCard } from './components/GameCard';
+import { GameDetailView } from './components/GameDetailView';
+import { GameCreatorView } from './components/GameCreatorView';
+import { FriendsView } from './components/FriendsView';
+import { SoundMixerPopover } from './components/SoundMixerPopover';
+import { WalletView } from './components/WalletView';
+import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { AuthModal } from './components/AuthModal';
-import { useToast } from './components/ToastContext';
-import type {
-  DirectMessageRecord,
-  FriendRelation,
-  GameRecord,
-  MarketplaceItem,
-  UserProfile,
-} from './types';
+import { ToastProvider, useToast } from './components/ToastContext';
+import type { AppView, GameCategory, GameRecord, UserProfile } from './types';
 
-type NavSection =
-  | 'home'
-  | 'discover'
-  | 'studio'
-  | 'avatar'
-  | 'social'
-  | 'messages'
-  | 'marketplace';
+const CATEGORY_LIST: ('All' | GameCategory)[] = [
+  'All',
+  'Arcade',
+  'Puzzle',
+  'Racing & Driving',
+  'Sports',
+  'Action',
+  'Strategy',
+];
 
-function NexusEmblem({ className = 'h-7 w-7' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id="nexusWingGrad" x1="4" y1="6" x2="44" y2="42" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#38BDF8" />
-          <stop offset="48%" stopColor="#8B5CF6" />
-          <stop offset="100%" stopColor="#C084FC" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M8 10L24 24L40 10L34 24L40 38L24 24L8 38L14 24L8 10Z"
-        fill="url(#nexusWingGrad)"
-        fillOpacity="0.24"
-        stroke="url(#nexusWingGrad)"
-        strokeWidth="2.4"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M15 9V39M33 9V39"
-        stroke="#C4B5FD"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-      <circle cx="24" cy="24" r="3" fill="#E0E7FF" />
-    </svg>
-  );
-}
-
-export default function App() {
-  const [section, setSection] = useState<NavSection>('home');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
-
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [fbVerifiedUid, setFbVerifiedUid] = useState<string | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchHighlight, setSearchHighlight] = useState(-1);
-  const searchBoxRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const notifRef = useRef<HTMLDivElement>(null);
-  const profileRef = useRef<HTMLDivElement>(null);
+function NexusArcadeApp() {
   const { pushToast } = useToast();
 
+  const [view, setView] = useState<AppView>('home');
+  const [user, setUser] = useState<UserProfile | null>(null);
   const [games, setGames] = useState<GameRecord[]>([]);
+  const [myGames, setMyGames] = useState<GameRecord[]>([]);
   const [recentIds, setRecentIds] = useState<string[]>([]);
-  const [marketplaceItems, setMarketplaceItems] = useState<MarketplaceItem[]>([]);
-  const [friends, setFriends] = useState<FriendRelation[]>([]);
-  const [following, setFollowing] = useState<FriendRelation[]>([]);
-  const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
-  const [unreadMessages, setUnreadMessages] = useState(0);
-  const [viewedProfileId, setViewedProfileId] = useState<string | null>(null);
+  const [loadingGames, setLoadingGames] = useState(true);
 
-  const [activeSession, setActiveSession] = useState<{
-    game: GameRecord;
-    serverId?: string;
-  } | null>(null);
+  const [activeGame, setActiveGame] = useState<GameRecord | null>(null);
+  const [previousView, setPreviousView] = useState<AppView>('home');
+  const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(null);
+  const [pendingInitialMode, setPendingInitialMode] = useState<'solo' | 'multiplayer'>('solo');
+  const [incomingFriendCount, setIncomingFriendCount] = useState(0);
+  const [hub, setHub] = useState<NexusHubSnapshot>(() => multiplayerClient.getSnapshot());
 
-  const searchSuggestions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) {
-      return [...games].sort((a, b) => a.featured_rank - b.featured_rank).slice(0, 5);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [discoverSort, setDiscoverSort] = useState<'popular' | 'newest' | 'favorites'>('popular');
+  const [selectedCategory, setSelectedCategory] = useState<'All' | GameCategory>('All');
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  async function refreshIncomingFriendCount(hasUser: boolean) {
+    if (!hasUser) {
+      setIncomingFriendCount(0);
+      return;
     }
-    return games
-      .filter(
-        (g) =>
-          g.title.toLowerCase().includes(q) ||
-          g.category.toLowerCase().includes(q) ||
-          g.creator_name.toLowerCase().includes(q)
-      )
-      .slice(0, 6);
-  }, [games, searchQuery]);
-
-  // Global Ctrl+K / Cmd+K focus search shortcut and outside-click dismissal
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        setSearchOpen(true);
-      }
-    };
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (searchBoxRef.current && !searchBoxRef.current.contains(target)) {
-        setSearchOpen(false);
-      }
-      if (notifRef.current && !notifRef.current.contains(target)) {
-        setNotifOpen(false);
-      }
-      if (profileRef.current && !profileRef.current.contains(target)) {
-        setProfileMenuOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('mousedown', onPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('mousedown', onPointerDown);
-    };
-  }, []);
-
-  async function refreshGames() {
     try {
-      const res = await apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games');
-      setGames(res.games);
-      setRecentIds(res.recentIds);
-    } catch {
-      // ignore initial error
-    }
-  }
-
-  async function refreshMarketplace() {
-    try {
-      const res = await apiRequest<{ items: MarketplaceItem[] }>('/api/marketplace');
-      setMarketplaceItems(res.items);
+      const res = await apiRequest<{ incomingRequests: unknown[] }>('/api/friends');
+      setIncomingFriendCount((res.incomingRequests || []).length);
     } catch {
       // ignore
     }
   }
 
-  async function refreshSocial() {
+  async function loadCatalog() {
     try {
-      const res = await apiRequest<{
-        friends: FriendRelation[];
-        following: FriendRelation[];
-      }>('/api/social/friends');
-      setFriends(res.friends);
-      setFollowing(res.following);
+      const res = await apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games');
+      setGames(res.games);
+      setRecentIds(res.recentIds || []);
     } catch {
-      setFriends([]);
-      setFollowing([]);
+      // keep existing state on transient error
+    } finally {
+      setLoadingGames(false);
     }
   }
 
-  async function refreshMessages() {
+  async function loadMyGames(hasUser: boolean) {
+    if (!hasUser) {
+      setMyGames([]);
+      return;
+    }
     try {
-      const res = await apiRequest<{
-        messages: DirectMessageRecord[];
-        unreadCount: number;
-      }>('/api/messages');
-      setMessages(res.messages);
-      setUnreadMessages(res.unreadCount);
+      const res = await apiRequest<{ games: GameRecord[] }>('/api/games?mine=true');
+      setMyGames(res.games);
     } catch {
-      setMessages([]);
-      setUnreadMessages(0);
+      setMyGames([]);
     }
   }
 
   useEffect(() => {
     apiRequest<{ user: UserProfile | null }>('/api/auth/me')
       .then((res) => {
-        if (res.user) setUser(res.user);
+        setUser(res.user);
+        loadCatalog();
+        loadMyGames(Boolean(res.user));
+        refreshIncomingFriendCount(Boolean(res.user));
       })
-      .catch(() => {});
-    refreshGames();
-    refreshMarketplace();
+      .catch(() => {
+        loadCatalog();
+      });
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setFbVerifiedUid(fbUser && fbUser.emailVerified ? fbUser.uid : null);
-    });
-    return unsub;
-  }, []);
-
-  useEffect(() => {
-    if (user) {
-      refreshSocial();
-      refreshMarketplace();
-      refreshGames();
-      refreshMessages();
-    } else {
-      setFriends([]);
-      setFollowing([]);
-      setMessages([]);
-      setUnreadMessages(0);
-    }
+    multiplayerClient.connect(true);
+    refreshIncomingFriendCount(Boolean(user));
   }, [user?.id]);
 
-  // Live 1:1 NX balance stream from server
   useEffect(() => {
-    if (!user?.id) return;
-    const es = new EventSource('/api/bridge/v1/stream', { withCredentials: true });
-    const handleBalance = (ev: MessageEvent) => {
-      try {
-        const data = JSON.parse(ev.data) as { credits?: number; creatorEarnings?: number };
-        if (typeof data.credits === 'number') {
-          setUser((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  credits: data.credits!,
-                  creator_earnings:
-                    typeof data.creatorEarnings === 'number'
-                      ? data.creatorEarnings
-                      : prev.creator_earnings,
-                }
-              : prev
-          );
-        }
-      } catch {
-        // ignore malformed event
+    const unsubState = multiplayerClient.subscribe(setHub);
+    const unsubNotices = multiplayerClient.subscribeNotices((notice) => {
+      if (notice.kind === 'friend_request') {
+        setIncomingFriendCount((n) => n + 1);
+        pushToast(notice.message, 'info');
+      } else if (notice.kind === 'friend_accepted' || notice.kind === 'achievement') {
+        pushToast(notice.message, 'success');
+      } else if (notice.kind === 'room_kicked' || notice.kind === 'error') {
+        pushToast(notice.message, 'error');
+      } else if (notice.kind === 'player_left') {
+        pushToast(notice.message, 'info');
       }
-    };
-    es.addEventListener('balance', handleBalance as EventListener);
-
-    const onFocus = () => {
-      apiRequest<{ user: UserProfile | null }>('/api/auth/me')
-        .then((res) => {
-          if (res.user) setUser(res.user);
-        })
-        .catch(() => {});
-    };
-    window.addEventListener('focus', onFocus);
-
+    });
     return () => {
-      es.removeEventListener('balance', handleBalance as EventListener);
-      es.close();
-      window.removeEventListener('focus', onFocus);
+      unsubState();
+      unsubNotices();
     };
-  }, [user?.id]);
+  }, [pushToast]);
 
-  // Automatically keep Firestore wallet mirrored 1:1 whenever NEXUS NX balance changes
   useEffect(() => {
-    if (!user || !fbVerifiedUid) return;
-    const timer = window.setTimeout(() => {
-      void syncBalanceSnapshotToFirestore(user).catch(() => {});
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [user?.id, user?.credits, user?.creator_earnings, fbVerifiedUid]);
+    if (!auth) return;
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && user) {
+        syncBalanceSnapshotToFirestore(user, 0).catch(() => {});
+      }
+    });
+    return () => unsub();
+  }, [user?.id, user?.credits]);
 
-  async function handleLogout() {
-    await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    void signOutFirebase().catch(() => {});
-    setAuthToken(null);
-    setUser(null);
-    setProfileMenuOpen(false);
-    pushToast('Signed out of NEXUS.', 'info');
+  function openAuth(mode: 'login' | 'signup' = 'login') {
+    arcadeAudio.playClick();
+    setAuthMode(mode);
+    setAuthModalOpen(true);
   }
 
-  async function respondFriendQuick(relationId: string, accept: boolean) {
+  function handleAuthSuccess(loggedInUser: UserProfile) {
+    setUser(loggedInUser);
+    setAuthModalOpen(false);
+    loadCatalog();
+    loadMyGames(true);
+    refreshIncomingFriendCount(true);
+    pushToast(`Welcome, ${loggedInUser.username}!`, 'success');
+  }
+
+  async function handleLogout() {
+    arcadeAudio.playClick();
     try {
-      await apiRequest('/api/social/respond', {
-        method: 'POST',
-        body: JSON.stringify({ relationId, accept }),
-      });
-      refreshSocial();
-      pushToast(accept ? 'Friend request accepted.' : 'Friend request declined.', 'info');
+      await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
       // ignore
     }
+    setAuthToken(null);
+    await signOutFirebase().catch(() => {});
+    setUser(null);
+    setMyGames([]);
+    setRecentIds([]);
+    setIncomingFriendCount(0);
+    loadCatalog();
+    setView('home');
+    pushToast('Signed out.', 'info');
   }
 
-  const incomingRequests = friends.filter((f) => f.status === 'pending_incoming');
-  const onlineFriends = friends.filter((f) => f.status === 'friend' && f.online);
-  const friendsBadge = incomingRequests.length + onlineFriends.length;
-  const totalNotifications = incomingRequests.length + unreadMessages;
+  function handleBalanceUpdate(nextCredits: number) {
+    setUser((prev) => (prev ? { ...prev, credits: nextCredits } : null));
+  }
 
-  const navItems: Array<{
-    id: NavSection;
-    label: string;
-    icon: typeof Home;
-    badge?: number;
-  }> = [
+  function handlePlayGame(
+    game: GameRecord,
+    options?: { mode?: 'solo' | 'multiplayer'; roomCode?: string }
+  ) {
+    setPreviousView(view === 'play' ? previousView : view);
+    setPendingInitialMode(options?.mode || 'solo');
+    setPendingRoomCode(options?.roomCode || null);
+    setActiveGame(game);
+    setView('play');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handlePlayRecorded(gameId: string, playsCount: number) {
+    setGames((prev) =>
+      prev.map((g) => (g.id === gameId ? { ...g, plays_count: playsCount } : g))
+    );
+    setMyGames((prev) =>
+      prev.map((g) => (g.id === gameId ? { ...g, plays_count: playsCount } : g))
+    );
+    setRecentIds((prev) => [gameId, ...prev.filter((id) => id !== gameId)].slice(0, 12));
+  }
+
+  async function handleToggleFavorite(game: GameRecord) {
+    if (!user) {
+      openAuth('login');
+      pushToast('Sign in to save favorite games.', 'info');
+      return;
+    }
+    try {
+      const res = await apiRequest<{ favorited: boolean; likes_count: number }>(
+        `/api/games/${game.id}/favorite`,
+        { method: 'POST' }
+      );
+      const patch = (list: GameRecord[]) =>
+        list.map((g) =>
+          g.id === game.id ? { ...g, favorited: res.favorited, likes_count: res.likes_count } : g
+        );
+      setGames(patch);
+      setMyGames(patch);
+      setActiveGame((prev) =>
+        prev && prev.id === game.id
+          ? { ...prev, favorited: res.favorited, likes_count: res.likes_count }
+          : prev
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not update favorite', 'error');
+    }
+  }
+
+  // Derived homepage collections
+  const featuredGames = useMemo(
+    () =>
+      games
+        .filter((g) => g.is_featured)
+        .sort((a, b) => a.featured_rank - b.featured_rank)
+        .slice(0, 6),
+    [games]
+  );
+
+  const officialGames = useMemo(
+    () => games.filter((g) => g.is_official).sort((a, b) => a.featured_rank - b.featured_rank),
+    [games]
+  );
+
+  const popularGames = useMemo(
+    () =>
+      [...games]
+        .sort((a, b) => b.plays_count - a.plays_count || a.featured_rank - b.featured_rank)
+        .slice(0, 8),
+    [games]
+  );
+
+  const recentlyAddedGames = useMemo(
+    () =>
+      [...games]
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+        .slice(0, 8),
+    [games]
+  );
+
+  const puzzleGames = useMemo(() => games.filter((g) => g.category === 'Puzzle'), [games]);
+  const racingGames = useMemo(() => games.filter((g) => g.category === 'Racing & Driving'), [games]);
+  const arcadeGames = useMemo(() => games.filter((g) => g.category === 'Arcade'), [games]);
+  const sportsGames = useMemo(() => games.filter((g) => g.category === 'Sports'), [games]);
+
+  const discoverGames = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    let list = games.filter(
+      (g) =>
+        !q ||
+        g.title.toLowerCase().includes(q) ||
+        g.description.toLowerCase().includes(q) ||
+        g.category.toLowerCase().includes(q) ||
+        g.creator_name.toLowerCase().includes(q)
+    );
+    if (discoverSort === 'popular') {
+      list = [...list].sort((a, b) => b.plays_count - a.plays_count || a.featured_rank - b.featured_rank);
+    } else if (discoverSort === 'newest') {
+      list = [...list].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    } else if (discoverSort === 'favorites') {
+      list = [...list].sort((a, b) => b.likes_count - a.likes_count || b.plays_count - a.plays_count);
+    }
+    return list;
+  }, [games, searchQuery, discoverSort]);
+
+  const categoryGames = useMemo(() => {
+    if (selectedCategory === 'All') return games;
+    return games.filter((g) => g.category === selectedCategory);
+  }, [games, selectedCategory]);
+
+  const favoriteGames = useMemo(() => games.filter((g) => g.favorited), [games]);
+  const recentGames = useMemo(
+    () =>
+      recentIds
+        .map((id) => games.find((g) => g.id === id))
+        .filter((g): g is GameRecord => Boolean(g)),
+    [games, recentIds]
+  );
+
+  const navItems: { id: AppView; label: string; icon: typeof Home; count?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'discover', label: 'Discover', icon: Compass },
-    { id: 'studio', label: 'Create', icon: Hammer },
-    { id: 'avatar', label: 'Avatar', icon: User },
-    { id: 'social', label: 'Friends', icon: Users, badge: friendsBadge > 0 ? friendsBadge : undefined },
-    {
-      id: 'messages',
-      label: 'Messages',
-      icon: MessageSquare,
-      badge: unreadMessages > 0 ? unreadMessages : undefined,
-    },
+    { id: 'categories', label: 'Categories', icon: Grid2x2 },
+    { id: 'friends', label: 'Friends', icon: Users, count: incomingFriendCount },
+    { id: 'my-games', label: 'My Games', icon: Heart },
+    { id: 'creator', label: 'Game Creator', icon: Hammer },
   ];
 
+  function navigate(target: AppView) {
+    arcadeAudio.playClick();
+    setView(target);
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   return (
-    <div className="min-h-screen text-[#F3F5F9] flex flex-col">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 h-16 border-b border-white/[0.08] bg-[#080614]/95 px-4 lg:px-6 flex items-center justify-between gap-4">
-        {/* Left: Hamburger + Brand Emblem */}
-        <div className="flex items-center gap-3 shrink-0">
+    <div className="min-h-screen flex flex-col">
+      {/* Sticky Top Navigation */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B0F19]/92 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-[1400px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Logo (Previous NEXUS emblem) */}
           <button
             type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
-            aria-label="Toggle navigation"
-            className="lg:hidden rounded-lg p-2 text-slate-300 hover:bg-white/5"
+            onClick={() => navigate('home')}
+            className="flex items-center gap-2.5 shrink-0 text-left"
           >
-            {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSection('home');
-              setViewedProfileId(null);
-            }}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
-          >
-            <NexusEmblem className="h-8 w-8 transition-transform duration-200 group-hover:scale-105" />
-            <span className="font-display text-xl font-extrabold tracking-wider bg-gradient-to-r from-white via-violet-100 to-violet-300 bg-clip-text text-transparent">
+            <img
+              src="/assets/aistudio/NEXUS_466b088c.jpeg"
+              alt="NEXUS"
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 rounded-xl object-cover border border-white/15 shadow-lg shadow-cyan-500/10"
+            />
+            <span className="font-display text-xl font-extrabold tracking-tight text-white">
               NEXUS
             </span>
           </button>
-        </div>
 
-        {/* Center: Search Bar with Ctrl+K shortcut */}
-        <div ref={searchBoxRef} className="hidden sm:flex flex-1 max-w-xl relative">
-          <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400 pointer-events-none" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onFocus={() => setSearchOpen(true)}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setSearchOpen(true);
-              setSearchHighlight(-1);
-              if (e.target.value.trim() && section !== 'discover' && section !== 'home') {
-                setSection('discover');
-              }
-            }}
-            onKeyDown={(e) => {
-              if (!searchOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-                setSearchOpen(true);
-                return;
-              }
-              if (e.key === 'Escape') {
-                setSearchOpen(false);
-                setSearchHighlight(-1);
-                searchInputRef.current?.blur();
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSearchHighlight((i) => Math.min(i + 1, searchSuggestions.length - 1));
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSearchHighlight((i) => Math.max(i - 1, -1));
-              } else if (e.key === 'Enter' && searchHighlight >= 0 && searchSuggestions[searchHighlight]) {
-                e.preventDefault();
-                const picked = searchSuggestions[searchHighlight];
-                setSearchQuery(picked.title);
-                setSearchOpen(false);
-                setActiveSession({ game: picked });
-              }
-            }}
-            placeholder="Search games, creators, or worlds..."
-            aria-label="Search NEXUS worlds"
-            className="w-full rounded-full border border-violet-300/15 bg-[#120E24] pl-10 pr-20 py-2 text-xs text-white placeholder:text-slate-400 focus:border-violet-400/60 focus:outline-none"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setSearchHighlight(-1);
-              }}
-              aria-label="Clear search"
-              className="absolute right-3 top-1.5 rounded-full p-1 text-slate-400 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                searchInputRef.current?.focus();
-                setSearchOpen(true);
-              }}
-              aria-label="Search shortcut Ctrl+K"
-              className="absolute right-2 top-1.5 rounded-full border border-violet-400/20 bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-mono text-violet-200 hover:bg-violet-500/25"
-            >
-              Ctrl + K
-            </button>
-          )}
-
-          {searchOpen && (
-            <div className="animate-panel-enter absolute left-0 right-0 top-full mt-2 rounded-2xl border border-violet-400/20 bg-[#120E24] shadow-2xl overflow-hidden z-40">
-              <div className="px-4 py-2 border-b border-white/5 flex items-center justify-between text-[11px] text-slate-400">
-                <span>{searchQuery.trim() ? 'Matching Worlds' : 'Top Recommended'}</span>
-                <span className="font-mono">{searchSuggestions.length}</span>
-              </div>
-              {searchSuggestions.length === 0 ? (
-                <div className="px-4 py-5 text-center text-xs text-slate-400">
-                  No worlds match &ldquo;{searchQuery}&rdquo;.
-                </div>
-              ) : (
-                <div className="divide-y divide-white/5 max-h-72 overflow-y-auto">
-                  {searchSuggestions.map((g, idx) => (
-                    <button
-                      key={g.id}
-                      type="button"
-                      onClick={() => {
-                        setSearchQuery(g.title);
-                        setSearchOpen(false);
-                        setActiveSession({ game: g });
-                      }}
-                      className={`w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left text-xs transition-colors ${
-                        searchHighlight === idx
-                          ? 'bg-violet-500/20 text-white'
-                          : 'hover:bg-white/5 text-slate-200'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-white truncate">{g.title}</p>
-                        <p className="text-[11px] text-slate-400 truncate">
-                          {g.category} · By {g.creator_name}
-                        </p>
-                      </div>
-                      <span className="flex items-center gap-1 text-[11px] font-mono text-violet-300 shrink-0">
-                        <Play className="h-3 w-3 fill-current" />
-                        {g.active_players}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right: Notifications, NX Credits, User Profile Dropdown */}
-        <div className="flex items-center gap-3 shrink-0">
-          {/* Notification Bell */}
-          <div ref={notifRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setNotifOpen((v) => !v)}
-              aria-label="Notifications"
-              className="relative rounded-full border border-white/10 bg-[#120E24] p-2 text-slate-200 hover:border-violet-400/40 hover:text-white"
-            >
-              <Bell className="h-4 w-4" />
-              {totalNotifications > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-[10px] font-mono font-bold text-white flex items-center justify-center">
-                  {totalNotifications > 9 ? '9+' : totalNotifications}
-                </span>
-              )}
-            </button>
-
-            {notifOpen && (
-              <div className="animate-panel-enter absolute right-0 top-full mt-2 w-80 rounded-2xl border border-violet-400/20 bg-[#120E24] shadow-2xl overflow-hidden z-40">
-                <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-                  <span className="font-display text-sm font-bold text-white">Notifications</span>
-                  <span className="text-[11px] text-slate-400 font-mono">
-                    {totalNotifications} unread
-                  </span>
-                </div>
-                <div className="max-h-72 overflow-y-auto divide-y divide-white/5 text-xs">
-                  {!user ? (
-                    <div className="p-4 text-center text-slate-400 space-y-2">
-                      <p>Sign in to see friend requests, room invites, and NX wallet updates.</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNotifOpen(false);
-                          setAuthModalOpen(true);
-                        }}
-                        className="nexus-btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
-                      >
-                        Sign In
-                      </button>
-                    </div>
-                  ) : totalNotifications === 0 ? (
-                    <div className="p-5 text-center text-slate-400">
-                      All caught up! No pending requests or unread messages.
-                    </div>
-                  ) : (
-                    <>
-                      {incomingRequests.map((req) => (
-                        <div key={req.id} className="p-3.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="font-semibold text-white truncate">
-                              {req.username} sent a friend request
-                            </p>
-                            <p className="text-[11px] text-slate-400">Accept to connect &amp; join servers</p>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => respondFriendQuick(req.id, true)}
-                              aria-label={`Accept ${req.username}`}
-                              className="rounded-lg bg-emerald-500/20 p-1.5 text-emerald-300 hover:bg-emerald-500/30"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => respondFriendQuick(req.id, false)}
-                              aria-label={`Decline ${req.username}`}
-                              className="rounded-lg bg-rose-500/20 p-1.5 text-rose-300 hover:bg-rose-500/30"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                      {unreadMessages > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNotifOpen(false);
-                            setSection('messages');
-                          }}
-                          className="w-full p-3.5 text-left hover:bg-white/5 flex items-center justify-between"
-                        >
-                          <div>
-                            <p className="font-semibold text-violet-200">
-                              {unreadMessages} unread direct {unreadMessages === 1 ? 'message' : 'messages'}
-                            </p>
-                            <p className="text-[11px] text-slate-400">Open Messages inbox</p>
-                          </div>
-                          <ArrowRight className="h-3.5 w-3.5 text-violet-300" />
-                        </button>
-                      )}
-                    </>
+          {/* Primary Links (Desktop) */}
+          <nav className="hidden lg:flex items-center gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = view === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                  {Boolean(item.count && item.count > 0) && (
+                    <span className="font-mono text-[11px] font-bold text-amber-300 tabular-nums">
+                      ({item.count})
+                    </span>
                   )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Quick Search + Sound Mixer + NEX Wallet + Profile & Settings */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('discover')}
+              aria-label="Search games"
+              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#121827] hover:border-white/25 px-3 py-2 text-xs text-slate-400 whitespace-nowrap"
+            >
+              <Search className="h-3.5 w-3.5 text-slate-400" />
+              <span className="hidden md:inline">Search...</span>
+            </button>
+
+            <SoundMixerPopover />
+
+            <button
+              type="button"
+              onClick={() => navigate('wallet')}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 ${
+                view === 'wallet'
+                  ? 'border-amber-400 bg-amber-400 text-slate-950'
+                  : 'border-amber-400/35 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20'
+              }`}
+            >
+              <Coins className="h-4 w-4" />
+              <span className="font-mono tabular-nums">
+                {user ? `${user.credits.toLocaleString()} NEX` : 'NEX Wallet'}
+              </span>
+            </button>
+
+            {user ? (
+              <button
+                type="button"
+                onClick={() => navigate('profile')}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  view === 'profile'
+                    ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                    : 'border-white/10 bg-[#121827] text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <UserIcon className="h-4 w-4 text-cyan-400" />
+                <span className="hidden sm:inline max-w-[110px] truncate">{user.username}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openAuth('login')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0"
+              >
+                <UserIcon className="h-4 w-4" />
+                <span>Sign In</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+              aria-label="Toggle navigation menu"
+              className="lg:hidden rounded-xl border border-white/10 bg-[#121827] p-2 text-slate-200"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden border-t border-white/10 bg-[#0B0F19] px-4 py-3 flex flex-wrap gap-2">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = view === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold ${
+                    active ? 'bg-cyan-500 text-slate-950' : 'bg-[#121827] text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => navigate('profile')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#121827] px-3.5 py-2 text-xs font-semibold text-slate-200"
+            >
+              <UserIcon className="h-4 w-4" />
+              <span>Profile &amp; Settings</span>
+            </button>
+          </div>
+        )}
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 sm:px-6 py-6 sm:py-8">
+        {view === 'play' && activeGame && (
+          <GameDetailView
+            game={activeGame}
+            allGames={games}
+            user={user}
+            initialMode={pendingInitialMode}
+            pendingRoomCode={pendingRoomCode}
+            onClearPendingRoomCode={() => setPendingRoomCode(null)}
+            onOpenAuth={() => openAuth('login')}
+            onBack={() => setView(previousView)}
+            onSelectGame={(g) => handlePlayGame(g)}
+            onToggleFavorite={handleToggleFavorite}
+            onPlayRecorded={handlePlayRecorded}
+            onBalanceUpdate={handleBalanceUpdate}
+          />
+        )}
+
+        {view === 'home' && (
+          <div className="animate-panel-enter space-y-10">
+            {/* Hero Banner */}
+            <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#121827]">
+              <img
+                src={ARCADE_HERO_IMAGE}
+                alt="NEXUS Browser Arcade"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 h-full w-full object-cover opacity-40"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#0B0F19] via-[#0B0F19]/85 to-transparent" />
+              <div className="relative z-10 flex flex-col justify-center px-6 py-10 sm:px-10 sm:py-14 max-w-2xl">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                  <Sparkles className="h-4 w-4" />
+                  <span>Instant Browser Arcade · Zero Downloads</span>
                 </div>
+                <h1 className="mt-2 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08]">
+                  Play 15 Official Arcade Games Instantly
+                </h1>
+                <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed">
+                  Jump straight into chess, table tennis, racing circuits, truck hauling, puzzle classics, and sports shootouts — or create and publish your own game for 500 NEX.
+                </p>
+                <div className="mt-6 flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (featuredGames[0]) handlePlayGame(featuredGames[0]);
+                      else navigate('discover');
+                    }}
+                    className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-5 py-3 text-sm font-bold text-slate-950"
+                  >
+                    <Play className="h-4 w-4 fill-slate-950" />
+                    <span>Play Featured Game</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('creator')}
+                    className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-slate-900/80 hover:bg-slate-800 px-5 py-3 text-sm font-bold text-white"
+                  >
+                    <Rocket className="h-4 w-4 text-amber-400" />
+                    <span>Create a Game (500 NEX)</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {loadingGames ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {Array.from({ length: 8 }, (_, idx) => (
+                  <div
+                    key={idx}
+                    className="h-64 rounded-2xl border border-white/10 bg-[#121827] opacity-60"
+                  />
+                ))}
+              </div>
+            ) : (
+              <>
+                {/* Featured Games */}
+                <section className="space-y-4">
+                  <div className="flex items-end justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                        Featured Games
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        Handpicked arcade highlights ready for instant play
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('discover')}
+                      className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 whitespace-nowrap"
+                    >
+                      View all
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {featuredGames.map((game) => (
+                      <GameCard
+                        key={game.id}
+                        game={game}
+                        variant="featured"
+                        onPlay={handlePlayGame}
+                        onToggleFavorite={handleToggleFavorite}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                {/* Official NEXUS Games (All 15) */}
+                <section className="space-y-4">
+                  <div className="flex items-end justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                        Official NEXUS Games
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        All 15 original titles built by the NEXUS development team
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      {officialGames.length} games
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                    {officialGames.map((game) => (
+                      <GameCard
+                        key={game.id}
+                        game={game}
+                        onPlay={handlePlayGame}
+                        onToggleFavorite={handleToggleFavorite}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                {/* Popular Games */}
+                <section className="space-y-4">
+                  <div>
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                      Popular Games
+                    </h2>
+                    <p className="text-xs text-slate-400">Ranked by real player sessions</p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {popularGames.map((game) => (
+                      <GameCard
+                        key={game.id}
+                        game={game}
+                        onPlay={handlePlayGame}
+                        onToggleFavorite={handleToggleFavorite}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                {/* Recently Added */}
+                <section className="space-y-4">
+                  <div>
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                      Recently Added
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Freshly published official and community creations
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {recentlyAddedGames.map((game) => (
+                      <GameCard
+                        key={game.id}
+                        game={game}
+                        onPlay={handlePlayGame}
+                        onToggleFavorite={handleToggleFavorite}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                {/* Category Sections */}
+                <CategorySection
+                  title="Puzzle Games"
+                  subtitle="Chess, 2048, Memory Match, Maze Escape and logic challenges"
+                  games={puzzleGames}
+                  onPlay={handlePlayGame}
+                  onToggleFavorite={handleToggleFavorite}
+                />
+
+                <CategorySection
+                  title="Racing & Driving"
+                  subtitle="Truck Simulator, Car Racing, and precision Car Parking Master"
+                  games={racingGames}
+                  onPlay={handlePlayGame}
+                  onToggleFavorite={handleToggleFavorite}
+                />
+
+                <CategorySection
+                  title="Arcade Games"
+                  subtitle="Ping Pong, Stack Tower, Snake Arena, Flappy Challenge, Space Shooter, Bubble Shooter"
+                  games={arcadeGames}
+                  onPlay={handlePlayGame}
+                  onToggleFavorite={handleToggleFavorite}
+                />
+
+                <CategorySection
+                  title="Sports Games"
+                  subtitle="Basketball Hoops and Football Penalty shootouts"
+                  games={sportsGames}
+                  onPlay={handlePlayGame}
+                  onToggleFavorite={handleToggleFavorite}
+                />
+              </>
+            )}
+          </div>
+        )}
+
+        {view === 'discover' && (
+          <div className="animate-panel-enter space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#121827] p-5">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-white">Discover Games</h1>
+                <p className="text-xs text-slate-400">
+                  Browse all {games.length} playable browser titles across NEXUS
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search title, genre, creator..."
+                    className="w-full rounded-xl border border-white/10 bg-slate-950 pl-9 pr-3 py-2 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+                <select
+                  value={discoverSort}
+                  onChange={(e) =>
+                    setDiscoverSort(e.target.value as 'popular' | 'newest' | 'favorites')
+                  }
+                  className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="popular">Most Played</option>
+                  <option value="favorites">Most Favorited</option>
+                  <option value="newest">Recently Added</option>
+                </select>
+              </div>
+            </div>
+
+            {discoverGames.length === 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-[#121827] p-10 text-center text-sm text-slate-400">
+                No games matched &ldquo;{searchQuery}&rdquo;.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {discoverGames.map((game) => (
+                  <GameCard
+                    key={game.id}
+                    game={game}
+                    onPlay={handlePlayGame}
+                    onToggleFavorite={handleToggleFavorite}
+                  />
+                ))}
               </div>
             )}
           </div>
+        )}
 
-          {user ? (
-            <>
+        {view === 'categories' && (
+          <div className="animate-panel-enter space-y-6">
+            <div className="rounded-2xl border border-white/10 bg-[#121827] p-5 space-y-4">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-white">Game Categories</h1>
+                <p className="text-xs text-slate-400">
+                  Filter instant-play browser games by genre
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {CATEGORY_LIST.map((cat) => {
+                  const count =
+                    cat === 'All'
+                      ? games.length
+                      : games.filter((g) => g.category === cat).length;
+                  const active = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'border-cyan-400 bg-cyan-500 text-slate-950'
+                          : 'border-white/10 bg-slate-950 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {cat} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {categoryGames.map((game) => (
+                <GameCard
+                  key={game.id}
+                  game={game}
+                  onPlay={handlePlayGame}
+                  onToggleFavorite={handleToggleFavorite}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {view === 'my-games' && (
+          <div className="animate-panel-enter space-y-8">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#121827] p-5">
+              <div>
+                <h1 className="font-display text-2xl font-bold text-white">My Games</h1>
+                <p className="text-xs text-slate-400">
+                  Your favorite titles, recently played games, and custom Game Creator projects
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setSection('marketplace')}
-                title="NX Wallet & Firebase Token Bridge"
-                className="hidden sm:flex items-center gap-1.5 rounded-full border border-amber-400/25 bg-[#161129] px-3 py-1.5 text-xs font-mono font-bold text-amber-300 hover:border-amber-400/50 tabular-nums whitespace-nowrap"
+                onClick={() => navigate('creator')}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-300 px-4 py-2.5 text-xs font-bold text-slate-950"
               >
-                <Coins className="h-3.5 w-3.5" />
-                <span>{user.credits.toLocaleString()} NX</span>
+                <Hammer className="h-4 w-4" />
+                Create New Game
               </button>
+            </div>
 
-              <div ref={profileRef} className="relative">
+            {!user ? (
+              <div className="rounded-2xl border border-white/10 bg-[#121827] p-8 text-center space-y-3">
+                <p className="text-sm text-slate-300">
+                  Sign in to access your saved favorites, play history, and custom game drafts.
+                </p>
                 <button
                   type="button"
-                  onClick={() => setProfileMenuOpen((v) => !v)}
-                  aria-label="Account menu"
-                  className="flex items-center gap-2 rounded-full border border-violet-400/25 bg-[#120E24] pl-1.5 pr-2.5 py-1 hover:border-violet-400/55"
+                  onClick={() => openAuth('login')}
+                  className="rounded-xl bg-cyan-500 hover:bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950"
                 >
-                  <div
-                    className="h-7 w-7 rounded-full flex items-center justify-center font-display text-xs font-bold text-white border border-violet-300/40"
-                    style={{ background: user.avatar_config?.torsoColor || '#6D28D9' }}
-                  >
-                    {user.username.slice(0, 2).toUpperCase()}
-                  </div>
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-300" />
+                  Sign In
                 </button>
-
-                {profileMenuOpen && (
-                  <div className="animate-panel-enter absolute right-0 top-full mt-2 w-60 rounded-2xl border border-violet-400/20 bg-[#120E24] shadow-2xl overflow-hidden z-40 text-xs">
-                    <div className="px-4 py-3 border-b border-white/10">
-                      <p className="font-display font-bold text-white truncate">{user.username}</p>
-                      <p className="text-[11px] font-mono text-amber-300 mt-0.5">
-                        {user.credits.toLocaleString()} NX · {fbVerifiedUid ? 'Firebase Synced' : 'Local Wallet'}
-                      </p>
-                    </div>
-                    <div className="p-1.5 space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setSection('avatar');
-                        }}
-                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-200 hover:bg-white/5"
-                      >
-                        <User className="h-3.5 w-3.5 text-violet-300" />
-                        <span>Avatar Lab</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setSection('marketplace');
-                        }}
-                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-200 hover:bg-white/5"
-                      >
-                        <ShoppingBag className="h-3.5 w-3.5 text-amber-300" />
-                        <span>Marketplace &amp; NX Bridge</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setSection('social');
-                        }}
-                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-200 hover:bg-white/5"
-                      >
-                        <Shield className="h-3.5 w-3.5 text-emerald-300" />
-                        <span>Friends &amp; Safety</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleLogout}
-                        className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-rose-300 hover:bg-rose-500/10"
-                      >
-                        <LogOut className="h-3.5 w-3.5" />
-                        <span>Sign Out</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="nexus-btn-primary flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              <span>Sign In</span>
-            </button>
-          )}
-        </div>
-      </header>
+            ) : (
+              <>
+                <section className="space-y-3">
+                  <h2 className="font-display text-lg font-bold text-white">
+                    Your Created Games &amp; Drafts ({myGames.length})
+                  </h2>
+                  {myGames.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      You have not saved or published any custom games yet. Visit Game Creator to build one.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {myGames.map((game) => (
+                        <GameCard
+                          key={game.id}
+                          game={game}
+                          onPlay={handlePlayGame}
+                          onToggleFavorite={handleToggleFavorite}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
 
-      {/* Main Platform Layout: Left Sidebar Rail + Main Content */}
-      <div className="flex flex-1 min-h-0">
-        {/* Sidebar */}
-        <aside
-          className={`${
-            sidebarOpen ? 'fixed inset-y-16 left-0 z-30 flex' : 'hidden'
-          } lg:static lg:flex flex-col justify-between w-52 shrink-0 border-r border-white/[0.07] bg-[#090717]/95 p-3.5`}
-        >
-          <div className="space-y-1">
-            <nav className="space-y-1.5">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = section === item.id;
-                return (
+                <section className="space-y-3">
+                  <h2 className="font-display text-lg font-bold text-white">
+                    Favorites ({favoriteGames.length})
+                  </h2>
+                  {favoriteGames.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Tap the heart button on any game card to save it here.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {favoriteGames.map((game) => (
+                        <GameCard
+                          key={game.id}
+                          game={game}
+                          onPlay={handlePlayGame}
+                          onToggleFavorite={handleToggleFavorite}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {recentGames.length > 0 && (
+                  <section className="space-y-3">
+                    <h2 className="font-display text-lg font-bold text-white">Recently Played</h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {recentGames.map((game) => (
+                        <GameCard
+                          key={game.id}
+                          game={game}
+                          onPlay={handlePlayGame}
+                          onToggleFavorite={handleToggleFavorite}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {view === 'creator' && (
+          <GameCreatorView
+            user={user}
+            myGames={myGames}
+            onOpenAuth={() => openAuth('signup')}
+            onGamesChanged={() => {
+              loadCatalog();
+              loadMyGames(true);
+            }}
+            onBalanceUpdate={handleBalanceUpdate}
+            onPlayGame={handlePlayGame}
+          />
+        )}
+
+        {view === 'wallet' && (
+          <WalletView
+            user={user}
+            onOpenAuth={() => openAuth('signup')}
+            onBalanceUpdate={handleBalanceUpdate}
+            onGoCreator={() => navigate('creator')}
+          />
+        )}
+
+        {view === 'friends' && (
+          <FriendsView
+            user={user}
+            games={games}
+            onOpenAuth={() => openAuth('login')}
+            onJoinRoomCode={(game, code) =>
+              handlePlayGame(game, { mode: 'multiplayer', roomCode: code })
+            }
+            onFriendsCountChange={setIncomingFriendCount}
+          />
+        )}
+
+        {view === 'profile' && (
+          <ProfileSettingsView
+            user={user}
+            myGames={myGames}
+            onOpenAuth={() => openAuth('login')}
+            onUserUpdated={setUser}
+            onLogout={handleLogout}
+            onPlayGame={handlePlayGame}
+          />
+        )}
+      </main>
+
+      {/* Live Incoming Game Invites */}
+      {hub.invites.length > 0 && (
+        <div className="fixed bottom-4 left-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]">
+          {hub.invites.slice(0, 2).map((inv) => {
+            const targetGame =
+              games.find((g) => g.id === inv.gameId || g.slug === inv.gameSlug) || games[0];
+            return (
+              <div
+                key={inv.inviteId}
+                className="rounded-2xl border border-cyan-400/40 bg-[#121827] p-4 shadow-2xl space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-cyan-300">
+                    <Bell className="h-4 w-4" />
+                    <span>Game Invite from {inv.fromUsername}</span>
+                  </div>
                   <button
-                    key={item.id}
+                    type="button"
+                    onClick={() => multiplayerClient.dismissInvite(inv.inviteId)}
+                    aria-label="Dismiss invite"
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <p className="text-xs text-slate-300">
+                  Play <strong>{inv.gameTitle}</strong> in Room{' '}
+                  <span className="font-mono text-white">{inv.roomCode}</span>
+                </p>
+                <div className="flex gap-2">
+                  <button
                     type="button"
                     onClick={() => {
-                      setSection(item.id);
-                      setSidebarOpen(false);
-                      setMoreOpen(false);
-                      if (item.id !== 'social') setViewedProfileId(null);
+                      arcadeAudio.playClick();
+                      multiplayerClient.dismissInvite(inv.inviteId);
+                      if (targetGame) {
+                        handlePlayGame(targetGame, {
+                          mode: 'multiplayer',
+                          roomCode: inv.roomCode,
+                        });
+                      }
                     }}
-                    className={`w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap ${
-                      active
-                        ? 'bg-gradient-to-r from-[#7C3AED] to-[#4F46E5] text-white shadow-lg shadow-violet-600/25'
-                        : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                    }`}
+                    className="flex-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3 py-2 text-xs font-bold text-slate-950"
                   >
-                    <span className="flex items-center gap-3">
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span>{item.label}</span>
-                    </span>
-                    {item.badge !== undefined && (
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono font-bold leading-none ${
-                          active ? 'bg-white/20 text-white' : 'bg-rose-500 text-white'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
+                    Accept &amp; Join
                   </button>
-                );
-              })}
-
-              {/* More Expandable Menu */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setMoreOpen((v) => !v)}
-                  className={`w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap ${
-                    section === 'marketplace' || moreOpen
-                      ? 'bg-white/[0.07] text-white'
-                      : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <MoreHorizontal className="h-4 w-4 shrink-0" />
-                    <span>More</span>
-                  </span>
-                </button>
-
-                {moreOpen && (
-                  <div className="animate-panel-enter mt-1 ml-2 space-y-1 border-l border-violet-400/20 pl-2.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSection('marketplace');
-                        setSidebarOpen(false);
-                        setMoreOpen(false);
-                      }}
-                      className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-300 hover:bg-white/5 hover:text-white"
-                    >
-                      <ShoppingBag className="h-3.5 w-3.5 text-violet-300" />
-                      <span>Marketplace</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSection('marketplace');
-                        setSidebarOpen(false);
-                        setMoreOpen(false);
-                      }}
-                      className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-300 hover:bg-white/5 hover:text-white"
-                    >
-                      <Cloud className="h-3.5 w-3.5 text-sky-300" />
-                      <span>Firebase NX Bridge</span>
-                    </button>
-                  </div>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      arcadeAudio.playClick();
+                      multiplayerClient.dismissInvite(inv.inviteId);
+                    }}
+                    className="rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-300"
+                  >
+                    Ignore
+                  </button>
+                </div>
               </div>
-            </nav>
-          </div>
-
-          {/* Bottom NEXUS+ Go Premium Card */}
-          <div className="mt-6 pt-4 border-t border-white/[0.07]">
-            <button
-              type="button"
-              onClick={() => {
-                setSection('marketplace');
-                setSidebarOpen(false);
-              }}
-              className="w-full rounded-2xl border border-amber-400/25 bg-gradient-to-br from-[#1B1235] via-[#130D27] to-[#0E0A1D] p-3.5 text-left hover:border-amber-400/50 transition-all group"
-            >
-              <div className="flex items-center justify-between">
-                <Crown className="h-5 w-5 text-amber-400" />
-                <span className="text-[11px] font-mono text-amber-300">
-                  {user ? `${user.credits} NX` : 'Passes'}
-                </span>
-              </div>
-              <p className="mt-2 font-display text-sm font-extrabold tracking-wide text-white">
-                NEXUS+
-              </p>
-              <p className="mt-0.5 text-xs font-medium text-violet-200 flex items-center gap-1 group-hover:text-amber-300">
-                <span>Go Premium</span>
-                <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
-              </p>
-            </button>
-          </div>
-        </aside>
-
-        {/* Main Workspace */}
-        <main className="flex-1 min-w-0 p-4 md:p-6 lg:p-8 max-w-[1440px] mx-auto w-full">
-          {(section === 'home' || section === 'discover') && (
-            <DiscoveryView
-              viewMode={section === 'home' ? 'home' : 'discover'}
-              games={games}
-              recentIds={recentIds}
-              searchQuery={searchQuery}
-              user={user}
-              onPlayGame={(game, serverId) => setActiveSession({ game, serverId })}
-              onOpenStudio={() => setSection('studio')}
-              onOpenAllWorlds={() => setSection('discover')}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onRefreshGames={refreshGames}
-              onSelectCreator={(cid) => {
-                setViewedProfileId(cid);
-                setSection('social');
-              }}
-            />
-          )}
-
-          {section === 'avatar' && (
-            <AvatarStudioView
-              user={user}
-              marketplaceItems={marketplaceItems}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onAvatarSaved={(cfg) => {
-                if (user) setUser({ ...user, avatar_config: cfg });
-              }}
-              onNavigateMarketplace={() => setSection('marketplace')}
-            />
-          )}
-
-          {section === 'studio' && (
-            <CreationStudioView
-              user={user}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onTestPlay={(draftGame) => setActiveSession({ game: draftGame })}
-              onPublished={(published) => {
-                refreshGames();
-                setActiveSession({ game: published });
-              }}
-            />
-          )}
-
-          {section === 'marketplace' && (
-            <MarketplaceView
-              user={user}
-              items={marketplaceItems}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onPurchased={(credits) => {
-                if (user) setUser({ ...user, credits });
-              }}
-              onRefreshMarketplace={refreshMarketplace}
-              onUserUpdated={setUser}
-            />
-          )}
-
-          {section === 'social' && (
-            <SocialProfileView
-              user={user}
-              friends={friends}
-              following={following}
-              games={games}
-              viewedProfileId={viewedProfileId}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onRefreshSocial={refreshSocial}
-              onUserUpdated={setUser}
-              onJoinFriendGame={(game, serverId) => setActiveSession({ game, serverId })}
-            />
-          )}
-
-          {section === 'messages' && (
-            <MessagesView
-              user={user}
-              friends={friends}
-              messages={messages}
-              games={games}
-              onRequireAuth={() => setAuthModalOpen(true)}
-              onRefreshMessages={refreshMessages}
-              onJoinFriendGame={(game, serverId) => setActiveSession({ game, serverId })}
-              onOpenFriends={() => setSection('social')}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Active 3D Multiplayer Game Session */}
-      {activeSession && (
-        <GamePlayerView
-          game={activeSession.game}
-          preferredServerId={activeSession.serverId}
-          user={user}
-          friends={friends}
-          onExit={() => {
-            setActiveSession(null);
-            refreshGames();
-          }}
-          onCreditsUpdated={(credits) => {
-            if (user) setUser({ ...user, credits });
-          }}
-        />
+            );
+          })}
+        </div>
       )}
 
-      {/* Auth Modal */}
+      {/* Footer */}
+      <footer className="border-t border-white/10 bg-[#080B13] py-6 px-4 sm:px-6 text-xs text-slate-400">
+        <div className="mx-auto max-w-[1400px] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 font-display font-bold text-white">
+            <img
+              src="/assets/aistudio/NEXUS_466b088c.jpeg"
+              alt="NEXUS"
+              referrerPolicy="no-referrer"
+              className="h-6 w-6 rounded-lg object-cover border border-white/15"
+            />
+            <span>NEXUS Arcade</span>
+          </div>
+          <p>
+            15 Official Instant Browser Games · Universal Multiplayer &amp; Friends · Community Game Creator
+          </p>
+        </div>
+      </footer>
+
       {authModalOpen && (
         <AuthModal
+          initialMode={authMode}
           onClose={() => setAuthModalOpen(false)}
-          onSuccess={(u) => {
-            setUser(u);
-            setAuthModalOpen(false);
-            pushToast(`Welcome back, ${u.username}!`, 'success');
-          }}
+          onSuccess={handleAuthSuccess}
         />
       )}
     </div>
   );
 }
 
+function CategorySection({
+  title,
+  subtitle,
+  games,
+  onPlay,
+  onToggleFavorite,
+}: {
+  title: string;
+  subtitle: string;
+  games: GameRecord[];
+  onPlay: (g: GameRecord) => void;
+  onToggleFavorite: (g: GameRecord) => void;
+}) {
+  if (games.length === 0) return null;
+  return (
+    <section className="space-y-4">
+      <div>
+        <h2 className="font-display text-xl sm:text-2xl font-bold text-white">{title}</h2>
+        <p className="text-xs text-slate-400">{subtitle}</p>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {games.map((game) => (
+          <GameCard
+            key={game.id}
+            game={game}
+            onPlay={onPlay}
+            onToggleFavorite={onToggleFavorite}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <NexusArcadeApp />
+    </ToastProvider>
+  );
+}
+
+export default App;

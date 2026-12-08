@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X, ShieldCheck, Lock } from 'lucide-react';
+import { X, Lock } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../services/api';
+import { arcadeAudio } from '../engine/arcadeAudio';
 import { signInWithFirebaseGoogle } from '../services/firebaseBridge';
 import { isFirebaseConfigured } from '../firebase';
 import type { UserProfile } from '../types';
@@ -16,13 +17,16 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [ageMode, setAgeMode] = useState<'13plus' | 'under13'>('13plus');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    arcadeAudio.playMenuOpen();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        arcadeAudio.playMenuClose();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -34,16 +38,14 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
     setLoading(true);
     try {
       const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-      const body =
-        mode === 'signup'
-          ? { email, username, password, ageMode }
-          : { email, password };
+      const body = mode === 'signup' ? { email, username, password } : { email, password };
 
       const res = await apiRequest<{ token: string; user: UserProfile }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
       });
       setAuthToken(res.token);
+      arcadeAudio.playClick();
       onSuccess(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
@@ -62,6 +64,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
         body: JSON.stringify({ idToken }),
       });
       setAuthToken(res.token);
+      arcadeAudio.playClick();
       onSuccess(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google Firebase sign-in failed');
@@ -74,28 +77,42 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) {
+          arcadeAudio.playMenuClose();
+          onClose();
+        }
       }}
     >
       <div
         role="dialog"
         aria-modal="true"
-        className="animate-modal-enter w-full max-w-md rounded-xl border border-white/10 bg-[#120E24] p-6 shadow-2xl"
+        className="animate-modal-enter w-full max-w-md rounded-2xl border border-white/10 bg-[#121827] p-6 shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-4">
-          <div>
-            <h2 className="font-display text-xl font-bold text-white">
-              {mode === 'login' ? 'Sign in to NEXUS' : 'Create NEXUS Account'}
-            </h2>
-            <p className="mt-1 text-xs text-slate-400">
-              {mode === 'login'
-                ? 'Access your worlds, saved 3D avatar, and Nexus Credits.'
-                : 'New accounts receive 500 NX starter credits.'}
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src="/assets/aistudio/NEXUS_466b088c.jpeg"
+              alt="NEXUS"
+              referrerPolicy="no-referrer"
+              className="h-10 w-10 rounded-xl object-cover border border-white/15 shrink-0"
+            />
+            <div>
+              <h2 className="font-display text-xl font-bold text-white">
+                {mode === 'login' ? 'Sign in to NEXUS' : 'Create NEXUS Account'}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                {mode === 'login'
+                  ? 'Add friends, play multiplayer, and track your NEX balance.'
+                  : 'New accounts receive 500 starter NEX to publish custom games.'}
+              </p>
+            </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              arcadeAudio.playMenuClose();
+              onClose();
+            }}
             aria-label="Close modal"
             className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white transition-colors"
           >
@@ -103,17 +120,15 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
           </button>
         </div>
 
-        <div className="mt-4 flex rounded-lg bg-[#090717] p-1 border border-white/5">
+        <div className="mt-4 flex rounded-xl bg-slate-950 p-1 border border-white/5">
           <button
             type="button"
             onClick={() => {
               setMode('login');
               setError('');
             }}
-            className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors ${
-              mode === 'login'
-                ? 'bg-[#1A1436] text-white'
-                : 'text-slate-400 hover:text-slate-200'
+            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
+              mode === 'login' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             Sign In
@@ -124,10 +139,8 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               setMode('signup');
               setError('');
             }}
-            className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors ${
-              mode === 'signup'
-                ? 'bg-[#1A1436] text-white'
-                : 'text-slate-400 hover:text-slate-200'
+            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
+              mode === 'signup' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             Create Account
@@ -136,7 +149,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           {error && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
               {error}
             </div>
           )}
@@ -151,15 +164,13 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={mode === 'login' ? 'player@example.com or username' : 'player@example.com'}
-              className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
           </div>
 
           {mode === 'signup' && (
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Username
-              </label>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">Username</label>
               <input
                 type="text"
                 required
@@ -167,16 +178,14 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                 maxLength={20}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="AeroBuilder_01"
-                className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                placeholder="ArcadeAce_01"
+                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Password
-            </label>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
             <input
               type="password"
               required
@@ -184,47 +193,14 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 8 characters"
-              className="w-full rounded-lg border border-white/10 bg-[#090717] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
           </div>
-
-          {mode === 'signup' && (
-            <div className="rounded-lg border border-white/10 bg-[#090717] p-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 mb-2">
-                <ShieldCheck className="h-4 w-4 text-cyan-400" />
-                <span>Account Safety Tier</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAgeMode('13plus')}
-                  className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                    ageMode === '13plus'
-                      ? 'border-cyan-500/60 bg-cyan-500/10 text-white'
-                      : 'border-white/10 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Standard (13+)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAgeMode('under13')}
-                  className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
-                    ageMode === 'under13'
-                      ? 'border-cyan-500/60 bg-cyan-500/10 text-white'
-                      : 'border-white/10 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Safe Youth (&lt;13)
-                </button>
-              </div>
-            </div>
-          )}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-60 transition-colors"
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60 transition-colors"
           >
             <Lock className="h-4 w-4" />
             <span>
@@ -232,7 +208,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                 ? 'Verifying...'
                 : mode === 'login'
                   ? 'Sign In'
-                  : 'Create Account & Claim 500 NX'}
+                  : 'Create Account & Claim 500 NEX'}
             </span>
           </button>
         </form>
@@ -242,7 +218,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             <div className="relative flex items-center py-2">
               <div className="flex-grow border-t border-white/10" />
               <span className="mx-3 shrink text-[11px] uppercase tracking-wider text-slate-500">
-                Or sync across platforms
+                Or continue with Google
               </span>
               <div className="flex-grow border-t border-white/10" />
             </div>
@@ -250,7 +226,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               type="button"
               disabled={loading}
               onClick={handleGoogleAuth}
-              className="mt-2 w-full flex items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#090717] px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/5 disabled:opacity-60 transition-colors"
+              className="mt-2 w-full flex items-center justify-center gap-2.5 rounded-xl border border-white/15 bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/5 disabled:opacity-60 transition-colors"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -270,7 +246,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                   d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                 />
               </svg>
-              <span>Continue with Google (Firebase)</span>
+              <span>Continue with Google</span>
             </button>
           </div>
         )}
