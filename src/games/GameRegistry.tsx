@@ -69,29 +69,29 @@ export function GameRegistry({
     case 'truck-simulator':
       return <TruckSimulator onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'car-racing':
-      return <CarRacing onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <CarRacing onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'stack-tower':
-      return <StackTower onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <StackTower onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'game-2048':
-      return <Game2048 onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <Game2048 onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'snake-arena':
-      return <SnakeArena onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <SnakeArena onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'flappy-challenge':
-      return <FlappyChallenge onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <FlappyChallenge onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'basketball-hoops':
-      return <BasketballHoops onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <BasketballHoops onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'football-penalty':
-      return <FootballPenalty onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <FootballPenalty onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'space-shooter':
-      return <SpaceShooter onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <SpaceShooter onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'maze-escape':
-      return <MazeEscape onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <MazeEscape onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'car-parking-master':
       return <CarParkingMaster onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'memory-match':
-      return <MemoryMatch onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <MemoryMatch onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     case 'bubble-shooter':
-      return <BubbleShooter onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
+      return <BubbleShooter onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} paused={paused} onTogglePause={onTogglePause} />;
     default:
       if (game.blueprint) {
         return (
@@ -99,6 +99,7 @@ export function GameRegistry({
             blueprint={game.blueprint}
             title={game.title}
             onScoreSubmit={wrappedScoreSubmit}
+            multiplayer={multiplayer}
             paused={paused}
             onTogglePause={onTogglePause}
           />

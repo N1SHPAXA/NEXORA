@@ -113,9 +113,21 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
     arcadeAudio.playClick();
   }
 
+  const [rematchRequested, setRematchRequested] = useState(false);
+
   useEffect(() => {
     if (isUniversalMp && multiplayer) {
       startMatch('online');
+      setRematchRequested(false);
+      const snap = multiplayer.latestState as Record<string, unknown> | null | undefined;
+      if (snap && snap.kind === 'pong_snapshot' && snap.seed === multiplayer.matchSeed) {
+        const s = stateRef.current;
+        s.left = Number(snap.left ?? 0);
+        s.right = Number(snap.right ?? 0);
+        s.bestRally = Number(snap.bestRally ?? 0);
+        setScores({ left: s.left, right: s.right });
+        setRallyBest(s.bestRally);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUniversalMp, multiplayer?.roomCode, multiplayer?.matchSeed]);
@@ -166,8 +178,6 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           arcadeAudio.playGameOver();
           onScoreSubmit?.((slotRef.current === 2 ? s.right : s.left) * 100 + bestR * 15, Date.now() - s.startedAt);
         }
-      } else if (ev.kind === 'pong_rematch') {
-        startMatch('online');
       }
     });
     return () => unsub();
@@ -475,6 +485,15 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           s.right += 1;
           setScores({ left: s.left, right: s.right });
           arcadeAudio.playPongPoint(false);
+          if (mode === 'online' && multiplayer) {
+            multiplayer.sendStateSnapshot({
+              kind: 'pong_snapshot',
+              seed: multiplayer.matchSeed,
+              left: s.left,
+              right: s.right,
+              bestRally: s.bestRally,
+            });
+          }
           if (s.right >= WIN_SCORE) {
             const winName =
               mode === 'online'
@@ -504,6 +523,15 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           s.left += 1;
           setScores({ left: s.left, right: s.right });
           arcadeAudio.playPongPoint(true);
+          if (mode === 'online' && multiplayer) {
+            multiplayer.sendStateSnapshot({
+              kind: 'pong_snapshot',
+              seed: multiplayer.matchSeed,
+              left: s.left,
+              right: s.right,
+              bestRally: s.bestRally,
+            });
+          }
           if (s.left >= WIN_SCORE) {
             const winName = mode === 'online' ? 'You' : 'Player 1';
             setWinner(winName);
@@ -615,6 +643,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           ref={canvasRef}
           width={W}
           height={H}
+          onPointerDown={(e) => handlePointerMove(e.clientY)}
           onPointerMove={(e) => handlePointerMove(e.clientY)}
           onPointerLeave={() => {
             stateRef.current.pointerY = null;
@@ -677,18 +706,21 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
             <div className="mt-5 flex gap-3">
               <button
                 type="button"
+                disabled={mode === 'online' && rematchRequested}
                 onClick={() => {
                   if (mode === 'online' && multiplayer) {
-                    multiplayer.sendGameEvent({ kind: 'pong_rematch' });
-                    startMatch('online');
+                    setRematchRequested(true);
+                    multiplayer.requestRematch();
                   } else {
                     startMatch(mode);
                   }
                 }}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400"
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-60"
               >
                 <Play className="h-4 w-4" />
-                <span>{mode === 'online' ? 'Rematch' : 'Play Again'}</span>
+                <span>
+                  {mode === 'online' ? (rematchRequested ? 'Waiting for Opponent...' : 'Rematch') : 'Play Again'}
+                </span>
               </button>
               {!isUniversalMp && (
                 <button

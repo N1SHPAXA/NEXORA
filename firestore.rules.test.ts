@@ -15,4 +15,6 @@ export const DIRTY_DOZEN_CASES = [
   { name: 'PII Blanket Read', path: 'users/other/private/profile', authUid: 'u1', expected: 'PERMISSION_DENIED' },
   { name: 'Unscoped List Query', path: 'token_bridges', queryFilter: null, expected: 'PERMISSION_DENIED' },
   { name: 'Oversized String Payload', path: 'external_platforms/p1', payload: { platformName: 'x'.repeat(500) }, expected: 'PERMISSION_DENIED' },
+  { name: 'Unpublished Game Public Read', path: 'published_games/g1', existingIsPublished: false, authUid: null, expected: 'PERMISSION_DENIED' },
+  { name: 'Published Game Blueprint Obstacles Overflow', path: 'published_games/g1', payload: { blueprintObstaclesCount: 30 }, expected: 'PERMISSION_DENIED' },
 ] as const;

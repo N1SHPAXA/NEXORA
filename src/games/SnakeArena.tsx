@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 const COLS = 22;
@@ -22,9 +23,9 @@ interface EatParticle {
   color: string;
 }
 
-export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function SnakeArena({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>(multiplayer ? 'playing' : 'menu');
   const [score, setScore] = useState(0);
   const [level, setLevel] = useState(1);
   const [best, setBest] = useState(() => {
@@ -37,6 +38,9 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
 
   const pausedRef = useRef(paused);
   const pauseStartedRef = useRef<number | null>(null);
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
   useEffect(() => {
     const s = stateRef.current;
     if (paused && !pausedRef.current) {
@@ -86,9 +90,10 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
   }
 
   function randomFreeCell(snake: Pt[], obstacles: Pt[]): Pt {
+    const rng = rngRef.current;
     for (let attempt = 0; attempt < 200; attempt++) {
-      const x = Math.floor(Math.random() * COLS);
-      const y = Math.floor(Math.random() * ROWS);
+      const x = Math.floor(rng() * COLS);
+      const y = Math.floor(rng() * ROWS);
       if (
         !snake.some((p) => p[0] === x && p[1] === y) &&
         !obstacles.some((p) => p[0] === x && p[1] === y)
@@ -113,6 +118,7 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
   }
 
   function startRun() {
+    rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
     const s = stateRef.current;
     s.snake = [[10, 11], [9, 11], [8, 11]];
     s.prevSnake = [[10, 11], [9, 11], [8, 11]];
@@ -131,6 +137,13 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
     setPhase('playing');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startRun();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   function setDirection(dx: number, dy: number) {
     if (pausedRef.current) return;
@@ -224,8 +237,16 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
               arcadeAudio.playCombo(s.level);
             }
 
+            if (multiplayer) {
+              multiplayer.reportScore(s.score, false);
+              multiplayer.sendGameEvent({
+                kind: 'progress',
+                detail: `Lv.${s.level} · Len ${s.snake.length}`,
+              });
+            }
+
             s.food = randomFreeCell(s.snake, s.obstacles);
-            if (!s.bonusFood && Math.random() < 0.3) {
+            if (!s.bonusFood && rngRef.current() < 0.3) {
               s.bonusFood = {
                 pos: randomFreeCell(s.snake, s.obstacles),
                 expiresAt: Date.now() + 6500,
@@ -240,6 +261,9 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
             setScore(s.score);
             spawnParticles(head[0], head[1], '#F59E0B');
             s.bonusFood = null;
+            if (multiplayer) {
+              multiplayer.reportScore(s.score, false);
+            }
             arcadeAudio.playWin();
           } else {
             s.snake.pop();
@@ -378,7 +402,7 @@ export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps)
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit]);
+  }, [phase, onScoreSubmit, multiplayer]);
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">

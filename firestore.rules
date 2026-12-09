@@ -186,6 +186,96 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublishedBlueprint(bp) {
+      return bp is map
+        && bp.keys().hasAll([
+          'template', 'themeColor', 'accentColor', 'bgStyle', 'playerSpeed',
+          'difficulty', 'enemyCount', 'enemySpeed', 'targetScore', 'lives',
+          'obstacles', 'specialRule'
+        ])
+        && bp.keys().hasOnly([
+          'template', 'themeColor', 'accentColor', 'bgStyle', 'playerSpeed',
+          'difficulty', 'enemyCount', 'enemySpeed', 'targetScore', 'lives',
+          'obstacles', 'specialRule'
+        ])
+        && bp.template in ['dodge_arena', 'brick_breaker', 'sky_runner', 'space_wave']
+        && bp.themeColor is string
+        && bp.themeColor.matches('^#[0-9A-Fa-f]{6}$')
+        && bp.accentColor is string
+        && bp.accentColor.matches('^#[0-9A-Fa-f]{6}$')
+        && bp.bgStyle in ['midnight', 'slate', 'forest', 'sunset', 'ocean']
+        && bp.playerSpeed is number
+        && bp.playerSpeed >= 1
+        && bp.playerSpeed <= 10
+        && bp.difficulty in ['easy', 'medium', 'hard']
+        && bp.enemyCount is number
+        && bp.enemyCount >= 1
+        && bp.enemyCount <= 12
+        && bp.enemySpeed is number
+        && bp.enemySpeed >= 1
+        && bp.enemySpeed <= 10
+        && bp.targetScore is number
+        && bp.targetScore >= 50
+        && bp.targetScore <= 2000
+        && bp.lives is number
+        && bp.lives >= 1
+        && bp.lives <= 5
+        && bp.obstacles is list
+        && bp.obstacles.size() <= 24
+        && (bp.obstacles.size() == 0 || bp.obstacles[0] is map)
+        && bp.specialRule in ['standard', 'turbo', 'shield_start', 'double_points'];
+    }
+
+    function isValidPublishedGame(data, gameId) {
+      return data.keys().hasAll([
+          'ownerUid', 'nexusUserId', 'gameId', 'slug', 'creatorName', 'title',
+          'description', 'instructions', 'controlsHint', 'category',
+          'thumbnailUrl', 'blueprint', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'nexusUserId', 'gameId', 'slug', 'creatorName', 'title',
+          'description', 'instructions', 'controlsHint', 'category',
+          'thumbnailUrl', 'blueprint', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.nexusUserId is string
+        && data.nexusUserId.size() >= 1
+        && data.nexusUserId.size() <= 64
+        && data.nexusUserId.matches('^[a-zA-Z0-9_-]+$')
+        && data.gameId is string
+        && data.gameId.size() >= 4
+        && data.gameId.size() <= 64
+        && data.gameId.matches('^[a-zA-Z0-9_-]+$')
+        && data.gameId == gameId
+        && data.slug is string
+        && data.slug.size() >= 4
+        && data.slug.size() <= 80
+        && data.slug.matches('^[a-z0-9-]+$')
+        && data.creatorName is string
+        && data.creatorName.size() >= 1
+        && data.creatorName.size() <= 32
+        && data.title is string
+        && data.title.size() >= 3
+        && data.title.size() <= 60
+        && data.description is string
+        && data.description.size() <= 400
+        && data.instructions is string
+        && data.instructions.size() <= 320
+        && data.controlsHint is string
+        && data.controlsHint.size() <= 160
+        && data.category in ['Arcade', 'Puzzle', 'Racing & Driving', 'Sports', 'Action', 'Strategy']
+        && data.thumbnailUrl is string
+        && data.thumbnailUrl.size() >= 1
+        && data.thumbnailUrl.size() <= 160
+        && isValidPublishedBlueprint(data.blueprint)
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Collection 1: Synchronized NX Currency Wallets
     match /wallets/{walletId} {
       allow get: if isValidId(walletId) && (isOwner(walletId) || isAdmin());
@@ -331,6 +421,47 @@ service cloud.firestore {
           )
         );
       allow delete: if false;
+    }
+
+    // Collection 5: Publicly Playable Published Workshop Games
+    match /published_games/{gameId} {
+      allow get: if isValidId(gameId)
+        && (
+          existing().isPublished == true ||
+          (isVerified() && (existing().ownerUid == request.auth.uid || isAdmin()))
+        );
+      allow list: if resource.data.isPublished == true
+        || (isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin()));
+      allow create: if isValidId(gameId)
+        && isVerified()
+        && isValidPublishedGame(incoming(), gameId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().isPublished == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(gameId)
+        && isVerified()
+        && isValidPublishedGame(incoming(), gameId)
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().nexusUserId == existing().nexusUserId
+            && incoming().gameId == existing().gameId
+            && incoming().slug == existing().slug
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'creatorName', 'title', 'description', 'instructions',
+              'controlsHint', 'category', 'thumbnailUrl', 'blueprint',
+              'isPublished', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(gameId)
+        && isVerified()
+        && (existing().ownerUid == request.auth.uid || isAdmin());
     }
   }
 }

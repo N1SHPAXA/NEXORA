@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 const W = 720;
@@ -27,9 +28,9 @@ interface TrailPuff {
   color: string;
 }
 
-export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>(multiplayer ? 'playing' : 'menu');
   const [score, setScore] = useState(0);
   const [level, setLevel] = useState(1);
   const [best, setBest] = useState(() => {
@@ -42,6 +43,9 @@ export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameP
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
 
   const stateRef = useRef({
     birdY: H / 2,
@@ -57,21 +61,23 @@ export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameP
   });
 
   function spawnGate(x: number, lvl: number): Gate {
+    const rng = rngRef.current;
     const gapH = Math.max(106, 156 - lvl * 7);
-    const gapY = 95 + Math.random() * (H - 190 - gapH);
+    const gapY = 95 + rng() * (H - 190 - gapH);
     return {
       x,
       gapY,
       gapH,
       passed: false,
       oscAmp: lvl >= 3 ? Math.min(44, (lvl - 2) * 12) : 0,
-      oscPhase: Math.random() * Math.PI * 2,
-      starOffset: (Math.random() - 0.5) * (gapH * 0.4),
+      oscPhase: rng() * Math.PI * 2,
+      starOffset: (rng() - 0.5) * (gapH * 0.4),
       starTaken: false,
     };
   }
 
   function startRun() {
+    rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
     const s = stateRef.current;
     s.birdY = H / 2;
     s.vy = -260;
@@ -88,6 +94,13 @@ export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameP
     setPhase('playing');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startRun();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   const flap = useCallback(() => {
     if (phase !== 'playing' || pausedRef.current) return;
@@ -317,6 +330,7 @@ export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameP
           g.starTaken = true;
           s.score += 3;
           setScore(s.score);
+          if (multiplayer) multiplayer.reportScore(s.score * 20, false);
           for (let i = 0; i < 10; i++) {
             s.puffs.push({
               x: g.x + 28 + (Math.random() - 0.5) * 14,
@@ -339,6 +353,10 @@ export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameP
             s.level = nextLvl;
             setLevel(nextLvl);
           }
+          if (multiplayer) {
+            multiplayer.reportScore(s.score * 20, false);
+            multiplayer.sendGameEvent({ kind: 'progress', detail: `Stage ${nextLvl}` });
+          }
           arcadeAudio.playScore();
         }
       }
@@ -355,7 +373,7 @@ export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameP
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit]);
+  }, [phase, onScoreSubmit, multiplayer]);
 
   const medal = score >= 35 ? 'Platinum' : score >= 20 ? 'Gold' : score >= 10 ? 'Silver' : 'Bronze';
 

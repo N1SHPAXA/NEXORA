@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Sparkles } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { shuffleWithSeed } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 type DifficultyKey = 'easy' | 'medium' | 'hard' | 'expert';
@@ -40,13 +41,16 @@ interface CardItem {
   matched: boolean;
 }
 
-function createDeck(pairs: number): CardItem[] {
+function createDeck(pairs: number, seed?: number): CardItem[] {
   const chosen = SYMBOLS.slice(0, pairs);
   const deck: CardItem[] = [];
   let uid = 0;
   for (const sym of chosen) {
     deck.push({ uid: uid++, symbolId: sym.id, glyph: sym.label, color: sym.color, matched: false });
     deck.push({ uid: uid++, symbolId: sym.id, glyph: sym.label, color: sym.color, matched: false });
+  }
+  if (typeof seed === 'number') {
+    return shuffleWithSeed(deck, seed);
   }
   for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -55,9 +59,11 @@ function createDeck(pairs: number): CardItem[] {
   return deck;
 }
 
-export function MemoryMatch({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function MemoryMatch({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const [difficulty, setDifficulty] = useState<DifficultyKey>('medium');
-  const [cards, setCards] = useState<CardItem[]>(() => createDeck(DIFFICULTIES.medium.pairs));
+  const [cards, setCards] = useState<CardItem[]>(() =>
+    createDeck(DIFFICULTIES.medium.pairs, multiplayer?.matchSeed)
+  );
   const [flipped, setFlipped] = useState<number[]>([]);
   const [locked, setLocked] = useState(false);
   const [moves, setMoves] = useState(0);
@@ -91,7 +97,7 @@ export function MemoryMatch({ onScoreSubmit, paused = false }: PlayableGameProps
   function startNewGame(diff: DifficultyKey = difficulty) {
     clearFlipTimer();
     setDifficulty(diff);
-    setCards(createDeck(DIFFICULTIES[diff].pairs));
+    setCards(createDeck(DIFFICULTIES[diff].pairs, multiplayer?.matchSeed));
     setFlipped([]);
     setLocked(false);
     setMoves(0);
@@ -101,6 +107,13 @@ export function MemoryMatch({ onScoreSubmit, paused = false }: PlayableGameProps
     setStarted(false);
     setWon(false);
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startNewGame('medium');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   useEffect(() => {
     if (!started || won || paused) return;
@@ -129,6 +142,9 @@ export function MemoryMatch({ onScoreSubmit, paused = false }: PlayableGameProps
         setStreak(nextStreak);
         setScore(nextScore);
         arcadeAudio.playCombo(nextStreak);
+        if (multiplayer) {
+          multiplayer.reportScore(nextScore, false);
+        }
 
         clearFlipTimer();
         flipTimerRef.current = window.setTimeout(() => {
@@ -137,6 +153,13 @@ export function MemoryMatch({ onScoreSubmit, paused = false }: PlayableGameProps
             const updated = prev.map((c, idx) =>
               idx === a || idx === b ? { ...c, matched: true } : c
             );
+            const donePairs = updated.filter((c) => c.matched).length / 2;
+            if (multiplayer) {
+              multiplayer.sendGameEvent({
+                kind: 'progress',
+                detail: `${donePairs}/${cfg.pairs} pairs`,
+              });
+            }
             if (updated.every((c) => c.matched)) {
               const timeBonus = Math.max(0, cfg.pairs * 25 - seconds * 3);
               const finalScore = nextScore + timeBonus;

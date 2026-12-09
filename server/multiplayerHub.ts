@@ -34,6 +34,11 @@ export interface ServerRoom {
   invitedUserIds: Set<string>;
   players: ServerRoomPlayer[];
   winnerUserId: string | null;
+  latestState: unknown | null;
+  rematchVotes: Set<string>;
+  createdAt: number;
+  lastActivityAt: number;
+  finishedAt: number | null;
   countdownTimer?: ReturnType<typeof setInterval>;
 }
 
@@ -60,11 +65,26 @@ interface SocketSession {
 }
 
 const rooms = new Map<string, ServerRoom>();
+const expiredRooms = new Map<string, number>(); // code -> expiredAtMs
 const userSockets = new Map<string, Set<WebSocket>>();
 const socketMeta = new Map<WebSocket, SocketSession>();
 const matchQueue = new Map<string, QueueTicket>(); // keyed by userId — enforces 1 active search per user
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const WAITING_ROOM_TTL_MS = 30 * 60 * 1000;
+const FINISHED_ROOM_TTL_MS = 20 * 60 * 1000;
+const ABANDONED_ROOM_TTL_MS = 5 * 60 * 1000;
+const EXPIRED_MEMORY_TTL_MS = 2 * 60 * 60 * 1000;
+
+function resolveValidGame(gameIdOrSlug: string): { id: string; slug: string; title: string; is_published: number } | null {
+  if (!gameIdOrSlug) return null;
+  const row = db
+    .prepare('SELECT id, slug, title, is_published FROM games WHERE id = ? OR slug = ?')
+    .get(gameIdOrSlug, gameIdOrSlug) as
+    | { id: string; slug: string; title: string; is_published: number }
+    | undefined;
+  return row || null;
+}
 
 function generateRoomCode(): string {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -203,6 +223,8 @@ function serializeRoom(room: ServerRoom, viewerUserId?: string) {
     locked: room.locked,
     winnerUserId: room.winnerUserId,
     reconnectToken: me?.reconnectToken,
+    latestState: room.latestState ?? undefined,
+    rematchVotes: Array.from(room.rematchVotes),
     players: room.players.map((p) => ({
       userId: p.userId,
       username: p.username,
@@ -231,14 +253,20 @@ function startCountdown(room: ServerRoom) {
   room.status = 'countdown';
   room.countdown = 3;
   room.winnerUserId = null;
+  room.latestState = null;
+  room.rematchVotes.clear();
+  room.finishedAt = null;
+  room.lastActivityAt = Date.now();
   for (const p of room.players) {
     p.score = 0;
     p.finished = false;
+    p.ready = true;
   }
   broadcastRoom(room);
 
   room.countdownTimer = setInterval(() => {
     room.countdown -= 1;
+    room.lastActivityAt = Date.now();
     if (room.countdown <= 0) {
       if (room.countdownTimer) clearInterval(room.countdownTimer);
       room.countdownTimer = undefined;
@@ -344,9 +372,11 @@ function removePlayerFromRoom(room: ServerRoom, userId: string, notifyDisconnect
     room.countdown = 0;
   } else if (room.status === 'playing' && notifyDisconnect) {
     room.status = 'finished';
+    room.finishedAt = Date.now();
     room.winnerUserId = room.players[0].userId;
     updateMatchOutcome(room, room.winnerUserId);
   }
+  room.lastActivityAt = Date.now();
 
   sendToUser(room.players[0].userId, {
     type: 'room:player_left',
@@ -442,6 +472,38 @@ function notifyFriendPresence(userId: string, online: boolean) {
 export function setupMultiplayerHub(): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true });
 
+  // Periodic room expiration & TTL cleanup every 60s
+  setInterval(() => {
+    const now = Date.now();
+    for (const [code, room] of rooms.entries()) {
+      const idleMs = now - room.lastActivityAt;
+      const allDisconnected = room.players.every((p) => !p.connected);
+      const shouldExpire =
+        (room.status === 'waiting' && idleMs > WAITING_ROOM_TTL_MS) ||
+        (room.status === 'finished' && idleMs > FINISHED_ROOM_TTL_MS) ||
+        (allDisconnected && idleMs > ABANDONED_ROOM_TTL_MS);
+
+      if (shouldExpire) {
+        if (room.countdownTimer) clearInterval(room.countdownTimer);
+        for (const p of room.players) {
+          if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+          sendToUser(p.userId, {
+            type: 'error',
+            code: 'ROOM_EXPIRED',
+            message: `Room ${code} expired due to inactivity.`,
+          });
+        }
+        rooms.delete(code);
+        expiredRooms.set(code, now);
+      }
+    }
+    for (const [code, ts] of expiredRooms.entries()) {
+      if (now - ts > EXPIRED_MEMORY_TTL_MS) {
+        expiredRooms.delete(code);
+      }
+    }
+  }, 60_000).unref?.();
+
   // Matchmaking matcher loop every 900ms — skill-aware widening window
   setInterval(() => {
     const byGame = new Map<string, QueueTicket[]>();
@@ -480,6 +542,7 @@ export function setupMultiplayerHub(): WebSocketServer {
             matchQueue.delete(b.userId);
 
             const code = generateRoomCode();
+            const nowTs = Date.now();
             const room: ServerRoom = {
               code,
               gameId: a.gameId,
@@ -493,6 +556,11 @@ export function setupMultiplayerHub(): WebSocketServer {
               locked: true,
               invitedUserIds: new Set([a.userId, b.userId]),
               winnerUserId: null,
+              latestState: null,
+              rematchVotes: new Set(),
+              createdAt: nowTs,
+              lastActivityAt: nowTs,
+              finishedAt: null,
               players: [
                 {
                   userId: a.userId,
@@ -622,20 +690,21 @@ export function setupMultiplayerHub(): WebSocketServer {
           ws.send(JSON.stringify({ type: 'error', message: 'You are already searching for a match.' }));
           return;
         }
-        const gameId = sanitizeString(msg.gameId, 64);
-        const gameSlug = sanitizeString(msg.gameSlug, 64);
-        const gameTitle = sanitizeString(msg.gameTitle, 64) || 'NEXUS Match';
-        if (!gameId || !gameSlug) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Invalid game selected.' }));
+        const rawGameId = sanitizeString(msg.gameId, 64);
+        const rawGameSlug = sanitizeString(msg.gameSlug, 64);
+        const rawGameTitle = sanitizeString(msg.gameTitle, 64) || 'NEXUS Match';
+        const resolved = resolveValidGame(rawGameId || rawGameSlug);
+        if (!resolved || !resolved.is_published) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Selected game is not available for matchmaking.' }));
           return;
         }
-        const skill = getGameSkill(session.userId, gameSlug, session.skillRating);
+        const skill = getGameSkill(session.userId, resolved.slug, session.skillRating);
         matchQueue.set(session.userId, {
           userId: session.userId,
           username: session.username,
-          gameId,
-          gameSlug,
-          gameTitle,
+          gameId: resolved.id,
+          gameSlug: resolved.slug,
+          gameTitle: resolved.title || rawGameTitle,
           skillRating: skill,
           joinedAt: Date.now(),
           ws,
@@ -643,8 +712,8 @@ export function setupMultiplayerHub(): WebSocketServer {
         ws.send(
           JSON.stringify({
             type: 'matchmaking:searching',
-            gameId,
-            gameTitle,
+            gameId: resolved.id,
+            gameTitle: resolved.title || rawGameTitle,
             skillRating: skill,
           })
         );
@@ -659,9 +728,18 @@ export function setupMultiplayerHub(): WebSocketServer {
 
       // ---- ROOM CREATE / JOIN / RECONNECT ----
       if (type === 'room:create') {
-        const gameId = sanitizeString(msg.gameId, 64);
-        const gameSlug = sanitizeString(msg.gameSlug, 64);
-        const gameTitle = sanitizeString(msg.gameTitle, 64) || 'NEXUS Match';
+        const rawGameId = sanitizeString(msg.gameId, 64);
+        const rawGameSlug = sanitizeString(msg.gameSlug, 64);
+        const rawGameTitle = sanitizeString(msg.gameTitle, 64) || 'NEXUS Match';
+        const resolved = resolveValidGame(rawGameId || rawGameSlug);
+        if (!resolved) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Cannot create room: invalid or unknown game.' }));
+          return;
+        }
+        if (!resolved.is_published) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Publish this game first to open multiplayer rooms.' }));
+          return;
+        }
         const visRaw = String(msg.visibility || 'private');
         const visibility: RoomVisibility =
           visRaw === 'public' || visRaw === 'friends' ? visRaw : 'private';
@@ -672,12 +750,13 @@ export function setupMultiplayerHub(): WebSocketServer {
         }
 
         const code = generateRoomCode();
-        const skill = getGameSkill(session.userId, gameSlug, session.skillRating);
+        const nowTs = Date.now();
+        const skill = getGameSkill(session.userId, resolved.slug, session.skillRating);
         const room: ServerRoom = {
           code,
-          gameId,
-          gameSlug,
-          gameTitle,
+          gameId: resolved.id,
+          gameSlug: resolved.slug,
+          gameTitle: resolved.title || rawGameTitle,
           visibility,
           status: 'waiting',
           countdown: 0,
@@ -686,6 +765,11 @@ export function setupMultiplayerHub(): WebSocketServer {
           locked: false,
           invitedUserIds: new Set([session.userId]),
           winnerUserId: null,
+          latestState: null,
+          rematchVotes: new Set(),
+          createdAt: nowTs,
+          lastActivityAt: nowTs,
+          finishedAt: null,
           players: [
             {
               userId: session.userId,
@@ -703,8 +787,8 @@ export function setupMultiplayerHub(): WebSocketServer {
         };
         rooms.set(code, room);
         session.roomCode = code;
-        session.currentGameId = gameId;
-        session.currentGameTitle = gameTitle;
+        session.currentGameId = resolved.id;
+        session.currentGameTitle = resolved.title;
         notifyFriendPresence(session.userId, true);
         broadcastRoom(room);
         return;
@@ -712,9 +796,39 @@ export function setupMultiplayerHub(): WebSocketServer {
 
       if (type === 'room:join') {
         const code = sanitizeString(msg.code, 12).toUpperCase();
+        const expectedGameId = sanitizeString(msg.expectedGameId, 64);
+        if (!code || !/^[A-Z0-9]{4,12}$/.test(code)) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Please enter a valid room code.' }));
+          return;
+        }
         const room = rooms.get(code);
         if (!room) {
-          ws.send(JSON.stringify({ type: 'error', message: `Room "${code}" does not exist or closed.` }));
+          const wasExpired = expiredRooms.has(code);
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              code: wasExpired ? 'ROOM_EXPIRED' : 'ROOM_NOT_FOUND',
+              message: wasExpired
+                ? `Room "${code}" has expired. Ask the host to create a new room.`
+                : `Room "${code}" does not exist or has closed.`,
+            })
+          );
+          return;
+        }
+        if (expectedGameId && room.gameId !== expectedGameId && room.gameSlug !== expectedGameId) {
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'WRONG_GAME',
+              wrongGame: {
+                gameId: room.gameId,
+                gameSlug: room.gameSlug,
+                gameTitle: room.gameTitle,
+                roomCode: room.code,
+              },
+              message: `Room ${code} is for "${room.gameTitle}", not this game.`,
+            })
+          );
           return;
         }
         if (isBlockedEitherWay(session.userId, room.hostUserId)) {
@@ -730,6 +844,7 @@ export function setupMultiplayerHub(): WebSocketServer {
             existingPlayer.disconnectTimer = undefined;
           }
           existingPlayer.connected = true;
+          room.lastActivityAt = Date.now();
           session.roomCode = code;
           session.currentGameId = room.gameId;
           session.currentGameTitle = room.gameTitle;
@@ -742,14 +857,13 @@ export function setupMultiplayerHub(): WebSocketServer {
           return;
         }
 
-        if (room.visibility === 'friends' && !areFriends(session.userId, room.hostUserId) && !room.invitedUserIds.has(session.userId)) {
-          // Friends-only room allows friends or explicitly invited players or direct valid code share?
-          // Keep code-sharing functional while blocking uninvited strangers if host set friends-only unless invited or friends:
-          // Actually allow code-based join for shared friends-room invites, OR require friendship/invite:
-          if (!room.invitedUserIds.has(session.userId) && !areFriends(session.userId, room.hostUserId)) {
-            ws.send(JSON.stringify({ type: 'error', message: 'This room is restricted to friends or invited players.' }));
-            return;
-          }
+        if (
+          room.visibility === 'friends' &&
+          !areFriends(session.userId, room.hostUserId) &&
+          !room.invitedUserIds.has(session.userId)
+        ) {
+          ws.send(JSON.stringify({ type: 'error', message: 'This room is restricted to friends or invited players.' }));
+          return;
         }
 
         if (session.roomCode && session.roomCode !== code) {
@@ -772,6 +886,7 @@ export function setupMultiplayerHub(): WebSocketServer {
           finished: false,
           reconnectToken: crypto.randomBytes(12).toString('hex'),
         });
+        room.lastActivityAt = Date.now();
         session.roomCode = code;
         session.currentGameId = room.gameId;
         session.currentGameTitle = room.gameTitle;
@@ -785,23 +900,44 @@ export function setupMultiplayerHub(): WebSocketServer {
         const reconnectToken = sanitizeString(msg.reconnectToken, 64);
         const room = rooms.get(code);
         if (!room) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Previous match room has expired.' }));
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'ROOM_EXPIRED',
+              message: 'Previous match room has expired or closed.',
+            })
+          );
           return;
         }
         const player = room.players.find(
           (p) => p.userId === session.userId || (reconnectToken && p.reconnectToken === reconnectToken)
         );
         if (!player) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Unable to verify reconnect session.' }));
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'RECONNECT_INVALID',
+              message: 'Unable to verify reconnect session.',
+            })
+          );
           return;
         }
         if (player.disconnectTimer) {
           clearTimeout(player.disconnectTimer);
           player.disconnectTimer = undefined;
         }
+        const prevUserId = player.userId;
         player.userId = session.userId;
+        player.username = session.username;
+        if (room.hostUserId === prevUserId) {
+          room.hostUserId = session.userId;
+        }
         player.connected = true;
+        room.lastActivityAt = Date.now();
         session.roomCode = code;
+        session.currentGameId = room.gameId;
+        session.currentGameTitle = room.gameTitle;
+        notifyFriendPresence(session.userId, true);
         broadcastRoom(room);
         return;
       }
@@ -861,6 +997,25 @@ export function setupMultiplayerHub(): WebSocketServer {
         return;
       }
 
+      if (type === 'room:rematch' && session.roomCode) {
+        const room = rooms.get(session.roomCode);
+        if (!room) return;
+        if (room.players.length < 2) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Opponent has left the room.' }));
+          return;
+        }
+        if (room.status === 'waiting' || room.status === 'countdown') return;
+        room.rematchVotes.add(session.userId);
+        room.lastActivityAt = Date.now();
+        if (room.hostUserId === session.userId || room.rematchVotes.size >= 2) {
+          room.matchSeed = Math.floor(Math.random() * 999999) + 1;
+          startCountdown(room);
+        } else {
+          broadcastRoom(room);
+        }
+        return;
+      }
+
       if (type === 'room:leave' && session.roomCode) {
         const room = rooms.get(session.roomCode);
         session.roomCode = null;
@@ -884,6 +1039,7 @@ export function setupMultiplayerHub(): WebSocketServer {
           return;
         }
         room.invitedUserIds.add(friendId);
+        room.lastActivityAt = Date.now();
         sendToUser(friendId, {
           type: 'friend:game_invite',
           invite: {
@@ -907,6 +1063,7 @@ export function setupMultiplayerHub(): WebSocketServer {
         if (!room) return;
         const me = room.players.find((p) => p.userId === session.userId);
         if (!me) return;
+        room.lastActivityAt = Date.now();
 
         for (const other of room.players) {
           if (other.userId !== session.userId) {
@@ -921,11 +1078,29 @@ export function setupMultiplayerHub(): WebSocketServer {
         return;
       }
 
+      if (type === 'game:state_sync' && session.roomCode) {
+        const room = rooms.get(session.roomCode);
+        if (!room) return;
+        const me = room.players.find((p) => p.userId === session.userId);
+        if (!me) return;
+        try {
+          const serialized = JSON.stringify(msg.state ?? null);
+          if (serialized.length <= 32_768) {
+            room.latestState = msg.state ?? null;
+            room.lastActivityAt = Date.now();
+          }
+        } catch {
+          // Ignore non-serializable snapshot
+        }
+        return;
+      }
+
       if (type === 'game:score' && session.roomCode) {
         const room = rooms.get(session.roomCode);
         if (!room) return;
         const me = room.players.find((p) => p.userId === session.userId);
         if (!me) return;
+        room.lastActivityAt = Date.now();
         me.score = Math.max(0, Math.round(Number(msg.score) || 0));
         if (msg.finished) me.finished = true;
 
@@ -935,6 +1110,7 @@ export function setupMultiplayerHub(): WebSocketServer {
           room.players.every((p) => p.finished)
         ) {
           room.status = 'finished';
+          room.finishedAt = Date.now();
           const [a, b] = room.players;
           room.winnerUserId = a.score === b.score ? null : a.score > b.score ? a.userId : b.userId;
           updateMatchOutcome(room, room.winnerUserId);
@@ -949,6 +1125,8 @@ export function setupMultiplayerHub(): WebSocketServer {
         const outcome = String(msg.outcome || 'win'); // 'win' | 'loss' | 'draw'
         const other = room.players.find((p) => p.userId !== session.userId);
         room.status = 'finished';
+        room.finishedAt = Date.now();
+        room.lastActivityAt = Date.now();
         if (outcome === 'draw') {
           room.winnerUserId = null;
         } else if (outcome === 'win') {

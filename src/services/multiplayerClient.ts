@@ -9,6 +9,13 @@ export interface MultiplayerMatchmakingState {
   opponent: { userId: string; username: string; skillRating: number } | null;
 }
 
+export interface WrongGameJoinInfo {
+  gameId: string;
+  gameSlug: string;
+  gameTitle: string;
+  roomCode: string;
+}
+
 export interface NexusHubSnapshot {
   connectionStatus: 'connected' | 'reconnecting' | 'disconnected';
   sessionUserId: string;
@@ -17,6 +24,57 @@ export interface NexusHubSnapshot {
   matchmaking: MultiplayerMatchmakingState;
   invites: GameInviteNotification[];
   lastError: string | null;
+  wrongGameJoin: WrongGameJoinInfo | null;
+}
+
+interface StoredReconnectInfo {
+  code: string;
+  token: string;
+}
+
+const RECONNECT_STORAGE_KEY = 'nexus_mp_reconnect_v1';
+
+function loadStoredReconnect(): StoredReconnectInfo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(RECONNECT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredReconnectInfo>;
+    if (parsed.code && parsed.token) {
+      return { code: String(parsed.code), token: String(parsed.token) };
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return null;
+}
+
+function saveStoredReconnect(info: StoredReconnectInfo | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (info) {
+      window.sessionStorage.setItem(RECONNECT_STORAGE_KEY, JSON.stringify(info));
+    } else {
+      window.sessionStorage.removeItem(RECONNECT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+function resolveWebSocketUrl(token: string | null): string {
+  const envWsBase = (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
+  const envApiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
+  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+  if (envWsBase) {
+    return `${envWsBase}/ws/nexus${qs}`;
+  }
+  if (envApiBase && /^https?:\/\//i.test(envApiBase)) {
+    const wsBase = envApiBase.replace(/^http/i, 'ws');
+    return `${wsBase}/ws/nexus${qs}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws/nexus${qs}`;
 }
 
 type StateListener = (snapshot: NexusHubSnapshot) => void;
@@ -33,7 +91,7 @@ class NexusMultiplayerClient {
   private stateListeners = new Set<StateListener>();
   private gameEventListeners = new Set<GameEventListener>();
   private noticeListeners = new Set<NoticeListener>();
-  private lastReconnectInfo: { code: string; token: string } | null = null;
+  private lastReconnectInfo: StoredReconnectInfo | null = loadStoredReconnect();
   private manualClose = false;
 
   private snapshot: NexusHubSnapshot = {
@@ -44,6 +102,7 @@ class NexusMultiplayerClient {
     matchmaking: { searching: false, gameId: null, gameTitle: null, opponent: null },
     invites: [],
     lastError: null,
+    wrongGameJoin: null,
   };
 
   private emit() {
@@ -51,6 +110,7 @@ class NexusMultiplayerClient {
       ...this.snapshot,
       matchmaking: { ...this.snapshot.matchmaking },
       invites: [...this.snapshot.invites],
+      wrongGameJoin: this.snapshot.wrongGameJoin ? { ...this.snapshot.wrongGameJoin } : null,
     };
     for (const fn of this.stateListeners) fn(copy);
   }
@@ -89,6 +149,13 @@ class NexusMultiplayerClient {
     };
   }
 
+  public clearWrongGameError() {
+    if (this.snapshot.wrongGameJoin) {
+      this.snapshot.wrongGameJoin = null;
+      this.emit();
+    }
+  }
+
   public connect(forceReconnect = false) {
     if (typeof window === 'undefined') return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
@@ -104,9 +171,7 @@ class NexusMultiplayerClient {
     }
 
     const token = getAuthToken();
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/nexus${qs}`);
+    const ws = new WebSocket(resolveWebSocketUrl(token));
     this.ws = ws;
 
     ws.onopen = () => {
@@ -143,9 +208,12 @@ class NexusMultiplayerClient {
         const room = msg.room as RoomStateSnapshot;
         const hadRoom = Boolean(this.snapshot.room);
         this.snapshot.room = room;
+        this.snapshot.wrongGameJoin = null;
+        this.snapshot.lastError = null;
         this.snapshot.matchmaking.searching = false;
         if (room.reconnectToken) {
           this.lastReconnectInfo = { code: room.code, token: room.reconnectToken };
+          saveStoredReconnect(this.lastReconnectInfo);
         }
         if (!hadRoom && room.status === 'waiting') {
           arcadeAudio.playRoomJoined();
@@ -178,8 +246,10 @@ class NexusMultiplayerClient {
           opponent,
         };
         this.snapshot.room = room;
+        this.snapshot.wrongGameJoin = null;
         if (room.reconnectToken) {
           this.lastReconnectInfo = { code: room.code, token: room.reconnectToken };
+          saveStoredReconnect(this.lastReconnectInfo);
         }
         arcadeAudio.playPlayerFound();
         this.emit();
@@ -208,6 +278,7 @@ class NexusMultiplayerClient {
       } else if (type === 'room:kicked') {
         this.snapshot.room = null;
         this.lastReconnectInfo = null;
+        saveStoredReconnect(null);
         this.emitNotice('room_kicked', 'You were removed from the room by the host.');
         this.emit();
       } else if (type === 'room:player_left') {
@@ -215,7 +286,18 @@ class NexusMultiplayerClient {
         const reason = msg.reason === 'disconnected' ? 'disconnected' : 'left the room';
         this.emitNotice('player_left', `${who} ${reason}.`);
       } else if (type === 'error') {
+        const errCode = String(msg.code || '');
         const errMsg = String(msg.message || 'Multiplayer error');
+        if (errCode === 'ROOM_EXPIRED' || errCode === 'RECONNECT_INVALID') {
+          this.lastReconnectInfo = null;
+          saveStoredReconnect(null);
+          if (this.snapshot.room && errCode === 'ROOM_EXPIRED') {
+            this.snapshot.room = null;
+          }
+        }
+        if (errCode === 'WRONG_GAME' && msg.wrongGame && typeof msg.wrongGame === 'object') {
+          this.snapshot.wrongGameJoin = msg.wrongGame as WrongGameJoinInfo;
+        }
         this.snapshot.lastError = errMsg;
         this.emitNotice('error', errMsg);
         this.emit();
@@ -259,11 +341,17 @@ class NexusMultiplayerClient {
     gameTitle: string,
     visibility: RoomVisibility = 'private'
   ) {
+    this.snapshot.wrongGameJoin = null;
     this.send({ type: 'room:create', gameId, gameSlug, gameTitle, visibility });
   }
 
-  public joinRoom(code: string) {
-    this.send({ type: 'room:join', code: code.trim().toUpperCase() });
+  public joinRoom(code: string, expectedGameId?: string) {
+    this.snapshot.wrongGameJoin = null;
+    this.send({
+      type: 'room:join',
+      code: code.trim().toUpperCase(),
+      expectedGameId: expectedGameId || undefined,
+    });
   }
 
   public toggleReady(ready?: boolean) {
@@ -286,9 +374,15 @@ class NexusMultiplayerClient {
     this.send({ type: 'room:start' });
   }
 
+  public requestRematch() {
+    this.send({ type: 'room:rematch' });
+  }
+
   public leaveRoom() {
     this.lastReconnectInfo = null;
+    saveStoredReconnect(null);
     this.snapshot.room = null;
+    this.snapshot.wrongGameJoin = null;
     this.snapshot.matchmaking = { searching: false, gameId: null, gameTitle: null, opponent: null };
     this.send({ type: 'room:leave' });
     this.emit();
@@ -299,7 +393,9 @@ class NexusMultiplayerClient {
       this.send({ type: 'room:leave' });
     }
     this.lastReconnectInfo = null;
+    saveStoredReconnect(null);
     this.snapshot.room = null;
+    this.snapshot.wrongGameJoin = null;
     this.snapshot.matchmaking = { searching: false, gameId: null, gameTitle: null, opponent: null };
     this.snapshot.invites = [];
     this.snapshot.lastError = null;
@@ -322,6 +418,11 @@ class NexusMultiplayerClient {
     this.send({ type: 'game:event', event });
   }
 
+  public sendStateSnapshot(state: unknown) {
+    if (!this.snapshot.room) return;
+    this.send({ type: 'game:state_sync', state });
+  }
+
   public reportScore(score: number, finished = false) {
     if (!this.snapshot.room) return;
     this.send({ type: 'game:score', score, finished });
@@ -338,3 +439,4 @@ class NexusMultiplayerClient {
 }
 
 export const multiplayerClient = new NexusMultiplayerClient();
+

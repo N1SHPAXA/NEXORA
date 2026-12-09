@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Copy,
   Eye,
   Hammer,
   Pencil,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
+import { deletePublishedGameFromFirestore, publishGameToFirestore } from '../services/firebaseBridge';
 import { CustomBlueprintGame } from '../games/CustomBlueprintGame';
 import { GameThumbnail } from './GameThumbnail';
 import { useToast } from './ToastContext';
@@ -203,10 +205,13 @@ export function GameCreatorView({
         blueprint,
       };
       if (editingId) {
-        await apiRequest<{ game: GameRecord }>(`/api/creator/drafts/${editingId}`, {
+        const res = await apiRequest<{ game: GameRecord }>(`/api/creator/drafts/${editingId}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (editingPublished && res.game) {
+          void publishGameToFirestore(res.game);
+        }
         pushToast(editingPublished ? 'Published game updated (0 NEX).' : 'Draft saved (0 NEX).', 'success');
       } else {
         const res = await apiRequest<{ game: GameRecord }>('/api/creator/drafts', {
@@ -228,6 +233,7 @@ export function GameCreatorView({
   async function handleDeleteDraft(id: string) {
     try {
       await apiRequest(`/api/creator/drafts/${id}`, { method: 'DELETE' });
+      void deletePublishedGameFromFirestore(id);
       if (editingId === id) resetToNew();
       onGamesChanged();
       pushToast('Game removed.', 'info');
@@ -284,6 +290,7 @@ export function GameCreatorView({
       });
 
       onBalanceUpdate(res.credits);
+      void publishGameToFirestore(res.game);
       onGamesChanged();
       setConfirmOpen(false);
       setEditingId(res.game.id);
@@ -781,14 +788,33 @@ export function GameCreatorView({
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         {g.is_published && (
-                          <button
-                            type="button"
-                            onClick={() => onPlayGame(g)}
-                            aria-label={`Play ${g.title}`}
-                            className="rounded-lg p-2 text-cyan-300 hover:bg-cyan-500/15"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const url = `${window.location.origin}/play/${g.slug}`;
+                                try {
+                                  await navigator.clipboard.writeText(url);
+                                  pushToast(`Copied live game link: /play/${g.slug}`, 'success');
+                                } catch {
+                                  pushToast(`Live URL: ${url}`, 'info');
+                                }
+                              }}
+                              aria-label={`Copy link for ${g.title}`}
+                              title="Copy live game URL"
+                              className="rounded-lg p-2 text-emerald-300 hover:bg-emerald-500/15"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPlayGame(g)}
+                              aria-label={`Play ${g.title}`}
+                              className="rounded-lg p-2 text-cyan-300 hover:bg-cyan-500/15"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"

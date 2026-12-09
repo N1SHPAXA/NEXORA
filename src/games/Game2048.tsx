@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, Undo2 } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 type Grid = number[][];
@@ -27,7 +28,10 @@ function emptyGrid(size: number): Grid {
   return Array.from({ length: size }, () => Array(size).fill(0));
 }
 
-function addRandomTile(g: Grid): { grid: Grid; spawned: [number, number] | null } {
+function addRandomTile(
+  g: Grid,
+  rng: () => number = Math.random
+): { grid: Grid; spawned: [number, number] | null } {
   const next = g.map((r) => [...r]);
   const empty: [number, number][] = [];
   for (let r = 0; r < next.length; r++) {
@@ -36,16 +40,16 @@ function addRandomTile(g: Grid): { grid: Grid; spawned: [number, number] | null 
     }
   }
   if (empty.length > 0) {
-    const [r, c] = empty[Math.floor(Math.random() * empty.length)];
-    next[r][c] = Math.random() < 0.9 ? 2 : 4;
+    const [r, c] = empty[Math.floor(rng() * empty.length)];
+    next[r][c] = rng() < 0.9 ? 2 : 4;
     return { grid: next, spawned: [r, c] };
   }
   return { grid: next, spawned: null };
 }
 
-function initGrid(size: number): Grid {
-  const first = addRandomTile(emptyGrid(size)).grid;
-  return addRandomTile(first).grid;
+function initGrid(size: number, rng: () => number = Math.random): Grid {
+  const first = addRandomTile(emptyGrid(size), rng).grid;
+  return addRandomTile(first, rng).grid;
 }
 
 function slideLine(line: number[]): { result: number[]; gained: number; changed: boolean } {
@@ -79,9 +83,12 @@ function hasMoves(g: Grid): boolean {
   return false;
 }
 
-export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function Game2048({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
   const [size, setSize] = useState<4 | 5>(4);
-  const [grid, setGrid] = useState<Grid>(() => initGrid(4));
+  const [grid, setGrid] = useState<Grid>(() => initGrid(4, rngRef.current));
   const [prevSnapshot, setPrevSnapshot] = useState<{ grid: Grid; score: number } | null>(null);
   const [score, setScore] = useState(0);
   const [lastGain, setLastGain] = useState(0);
@@ -99,10 +106,27 @@ export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const touchStartRef = useRef<[number, number] | null>(null);
   const startedAtRef = useRef(Date.now());
 
+  useEffect(() => {
+    if (multiplayer) {
+      rngRef.current = createSeededRng(multiplayer.matchSeed);
+      setSize(4);
+      setGrid(initGrid(4, rngRef.current));
+      setPrevSnapshot(null);
+      setScore(0);
+      setLastGain(0);
+      setSpawnKey(null);
+      setWon(false);
+      setKeepGoing(false);
+      setOver(false);
+      startedAtRef.current = Date.now();
+    }
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
+
   const resetGame = useCallback(
     (newSize: 4 | 5 = size) => {
+      rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
       setSize(newSize);
-      setGrid(initGrid(newSize));
+      setGrid(initGrid(newSize, rngRef.current));
       setPrevSnapshot(null);
       setScore(0);
       setLastGain(0);
@@ -113,7 +137,7 @@ export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
       startedAtRef.current = Date.now();
       arcadeAudio.playClick();
     },
-    [size]
+    [size, multiplayer]
   );
 
   const move = useCallback(
@@ -147,7 +171,7 @@ export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
       if (!anyChanged) return;
 
       setPrevSnapshot({ grid, score });
-      const { grid: withTile, spawned } = addRandomTile(next);
+      const { grid: withTile, spawned } = addRandomTile(next, rngRef.current);
       const newScore = score + gainedTotal;
       setGrid(withTile);
       setScore(newScore);
@@ -163,8 +187,17 @@ export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
         return nb;
       });
 
-      if (gainedTotal > 0) arcadeAudio.playScore();
-      else arcadeAudio.playMove();
+      if (gainedTotal > 0) {
+        arcadeAudio.playScore();
+        if (multiplayer) {
+          multiplayer.reportScore(newScore, false);
+          let maxTile = 0;
+          for (const row of withTile) for (const v of row) if (v > maxTile) maxTile = v;
+          multiplayer.sendGameEvent({ kind: 'progress', detail: `Max ${maxTile}` });
+        }
+      } else {
+        arcadeAudio.playMove();
+      }
 
       if (!won && withTile.some((row) => row.some((v) => v >= 2048))) {
         setWon(true);
@@ -176,7 +209,7 @@ export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
         onScoreSubmit?.(newScore, Date.now() - startedAtRef.current);
       }
     },
-    [grid, score, over, won, keepGoing, paused, onScoreSubmit]
+    [grid, score, over, won, keepGoing, paused, onScoreSubmit, multiplayer]
   );
 
   useEffect(() => {

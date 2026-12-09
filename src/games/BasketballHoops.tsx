@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 const W = 760;
@@ -16,15 +17,18 @@ interface CourtBurst {
   maxLife: number;
 }
 
-export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function BasketballHoops({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>(multiplayer ? 'playing' : 'menu');
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
   const [timeLeft, setTimeLeft] = useState(60);
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
 
   const stateRef = useRef({
     bx: 170,
@@ -51,9 +55,10 @@ export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameP
   });
 
   function resetBall() {
+    const rng = rngRef.current;
     const s = stateRef.current;
-    s.bx = 120 + Math.random() * 130;
-    s.by = 320 + Math.random() * 55;
+    s.bx = 120 + rng() * 130;
+    s.by = 320 + rng() * 55;
     s.vx = 0;
     s.vy = 0;
     s.spinAngle = 0;
@@ -65,6 +70,7 @@ export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameP
   }
 
   function startRun() {
+    rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
     const s = stateRef.current;
     s.score = 0;
     s.streak = 0;
@@ -83,6 +89,13 @@ export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameP
     setPhase('playing');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startRun();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   function getCanvasCoords(clientX: number, clientY: number): [number, number] {
     const canvas = canvasRef.current;
@@ -368,6 +381,13 @@ export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameP
           setScore(s.score);
           setStreak(s.streak);
           arcadeAudio.playCombo(s.streak);
+          if (multiplayer) {
+            multiplayer.reportScore(s.score * 50, false);
+            multiplayer.sendGameEvent({
+              kind: 'progress',
+              detail: s.streak >= 2 ? `Fireball x${s.streak}` : `${Math.ceil(s.timeLeft)}s left`,
+            });
+          }
         }
 
         if (s.by > H + 40 || s.bx < -60 || s.bx > W + 60) {
@@ -384,7 +404,7 @@ export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameP
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit]);
+  }, [phase, onScoreSubmit, multiplayer]);
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 const W = 640;
@@ -43,12 +44,15 @@ interface ExplosionParticle {
   color: string;
 }
 
-export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function SpaceShooter({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>(multiplayer ? 'playing' : 'menu');
   const [score, setScore] = useState(0);
   const [wave, setWave] = useState(1);
   const [hp, setHp] = useState(100);
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
 
   const stateRef = useRef({
     px: W / 2,
@@ -139,7 +143,7 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
           hp: waveNum >= 4 ? 2 : 1,
           maxHp: waveNum >= 4 ? 2 : 1,
           kind: i % 3 === 0 ? 'zig' : 'scout',
-          shootCd: 1.2 + Math.random() * 2,
+          shootCd: 1.2 + rngRef.current() * 2,
           hitFlash: 0,
         });
       }
@@ -147,6 +151,7 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
   }
 
   function startRun() {
+    rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
     const s = stateRef.current;
     s.px = W / 2;
     s.prevPx = W / 2;
@@ -169,6 +174,13 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
     setPhase('playing');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startRun();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -406,6 +418,9 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
               if (en.hp <= 0) {
                 s.score += en.kind === 'boss' ? 350 : 40;
                 setScore(s.score);
+                if (multiplayer) {
+                  multiplayer.reportScore(s.score, false);
+                }
                 spawnExplosion(
                   en.x,
                   en.y,
@@ -413,12 +428,12 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
                   en.kind === 'boss' ? 30 : 14
                 );
                 arcadeAudio.playScore();
-                if (Math.random() < 0.24) {
+                if (rngRef.current() < 0.24) {
                   const kinds: PowerUp['kind'][] = ['spread', 'shield', 'rapid'];
                   s.powerUps.push({
                     x: en.x,
                     y: en.y,
-                    kind: kinds[Math.floor(Math.random() * kinds.length)],
+                    kind: kinds[Math.floor(rngRef.current() * kinds.length)],
                   });
                 }
               }
@@ -468,6 +483,9 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
         s.wave += 1;
         setWave(s.wave);
         spawnWave(s.wave);
+        if (multiplayer) {
+          multiplayer.sendGameEvent({ kind: 'progress', detail: `Stage ${s.wave}` });
+        }
       }
 
       drawSpace(now);
@@ -476,7 +494,7 @@ export function SpaceShooter({ onScoreSubmit, paused = false }: PlayableGameProp
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit]);
+  }, [phase, onScoreSubmit, multiplayer]);
 
   function movePointer(clientX: number, clientY: number) {
     if (pausedRef.current) return;

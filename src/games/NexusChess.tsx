@@ -147,23 +147,51 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
   const onScoreSubmitRef = useRef(onScoreSubmit);
   onScoreSubmitRef.current = onScoreSubmit;
 
+  const [rematchRequested, setRematchRequested] = useState(false);
+
   useEffect(() => {
-    if (isOnline) {
-      const init = createInitialChessState();
+    if (isOnline && multiplayer) {
       setPlayerColor(myOnlineColor);
-      setGameState(init);
       setSelected(null);
-      setLastMove(null);
       setPendingPromo(null);
-      setHistory([]);
-      setPositionCounts({ [getPositionKey(init)]: 1 });
-      setTimers({ w: 300, b: 300 });
-      setResult(null);
       setIncomingDrawOffer(false);
       setSentDrawOffer(false);
+      setRematchRequested(false);
       setStarted(true);
       timeoutHandledRef.current = false;
       startTimeRef.current = Date.now();
+
+      const snap = multiplayer.latestState as Record<string, unknown> | null | undefined;
+      if (
+        snap &&
+        snap.kind === 'chess_snapshot' &&
+        snap.seed === multiplayer.matchSeed &&
+        snap.gameState &&
+        typeof snap.gameState === 'object'
+      ) {
+        setGameState(snap.gameState as ChessState);
+        setHistory(Array.isArray(snap.history) ? (snap.history as string[]) : []);
+        const t = (snap.timers as { w?: number; b?: number } | undefined) || {};
+        setTimers({
+          w: typeof t.w === 'number' ? t.w : 300,
+          b: typeof t.b === 'number' ? t.b : 300,
+        });
+        setLastMove((snap.lastMove as Move | null) ?? null);
+        setPositionCounts(
+          snap.positionCounts && typeof snap.positionCounts === 'object'
+            ? (snap.positionCounts as Record<string, number>)
+            : { [getPositionKey(snap.gameState as ChessState)]: 1 }
+        );
+        setResult(typeof snap.result === 'string' ? snap.result : null);
+      } else {
+        const init = createInitialChessState();
+        setGameState(init);
+        setLastMove(null);
+        setHistory([]);
+        setPositionCounts({ [getPositionKey(init)]: 1 });
+        setTimers({ w: 300, b: 300 });
+        setResult(null);
+      }
     }
   }, [isOnline, multiplayer?.roomCode, multiplayer?.matchSeed, myOnlineColor]);
 
@@ -216,6 +244,7 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
       [posKey]: (posCountsRef.current[posKey] || 0) + 1,
     };
 
+    const nextHistory = [...history, notation];
     setGameState(next);
     setLastMove(m);
     setSelected(null);
@@ -223,13 +252,23 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
     setIncomingDrawOffer(false);
     setSentDrawOffer(false);
     setPositionCounts(nextPosCounts);
-    setHistory((prev) => [...prev, notation]);
+    setHistory(nextHistory);
 
-    if (isOnline && !fromRemote) {
-      multiplayer?.sendGameEvent({
+    if (isOnline && !fromRemote && multiplayer) {
+      multiplayer.sendGameEvent({
         kind: 'chess_move',
         move: m,
         timers: timersRef.current,
+      });
+      multiplayer.sendStateSnapshot({
+        kind: 'chess_snapshot',
+        seed: multiplayer.matchSeed,
+        gameState: next,
+        history: nextHistory,
+        timers: timersRef.current,
+        lastMove: m,
+        positionCounts: nextPosCounts,
+        result: null,
       });
     }
 
@@ -328,8 +367,6 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
         onScoreSubmitRef.current?.(250, Date.now() - startTimeRef.current);
       } else if (ev.kind === 'chess_draw_decline') {
         setSentDrawOffer(false);
-      } else if (ev.kind === 'chess_rematch') {
-        startNewGame(myOnlineColor, difficultyRef.current, 'ai');
       }
     });
     return () => unsub();
@@ -585,17 +622,18 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
               <p className="mt-1 text-xs text-slate-300">Total half-moves: {history.length}</p>
               <button
                 type="button"
+                disabled={isOnline && rematchRequested}
                 onClick={() => {
                   if (isOnline) {
-                    multiplayer?.sendGameEvent({ kind: 'chess_rematch' });
-                    startNewGame(myOnlineColor, difficulty, 'ai');
+                    setRematchRequested(true);
+                    multiplayer?.requestRematch();
                   } else {
                     startNewGame(playerColor, difficulty, playMode);
                   }
                 }}
-                className="mt-4 rounded-lg bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400"
+                className="mt-4 rounded-lg bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-60"
               >
-                {isOnline ? 'Rematch' : 'Play Again'}
+                {isOnline ? (rematchRequested ? 'Waiting for Opponent...' : 'Rematch') : 'Play Again'}
               </button>
             </div>
           )}

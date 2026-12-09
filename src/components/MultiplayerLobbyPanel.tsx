@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Copy,
   Globe,
   KeyRound,
+  Link2,
   Lock,
   Play,
   RefreshCw,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { getGameMultiplayerInfo } from '../engine/multiplayerSdk';
 import { multiplayerClient, type NexusHubSnapshot } from '../services/multiplayerClient';
 import { useToast } from './ToastContext';
 import type { FriendUser, GameRecord, RoomVisibility, UserProfile } from '../types';
@@ -54,7 +57,9 @@ export function MultiplayerLobbyPanel({
   const [friends, setFriends] = useState<FriendUser[]>([]);
   const [invitedIds, setInvitedIds] = useState<Record<string, boolean>>({});
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
+  const mpInfo = getGameMultiplayerInfo(game);
   const activeRoomForThisGame = hub.room && hub.room.gameId === game.id ? hub.room : null;
   const activeRoomElsewhere = hub.room && hub.room.gameId !== game.id ? hub.room : null;
   const searchingThisGame = hub.matchmaking.searching && hub.matchmaking.gameId === game.id;
@@ -112,6 +117,19 @@ export function MultiplayerLobbyPanel({
       window.setTimeout(() => setCopiedCode(false), 1800);
     } catch {
       pushToast(`Room code: ${code}`, 'info');
+    }
+  }
+
+  async function handleCopyInviteLink(code: string) {
+    arcadeAudio.playClick();
+    const url = `${window.location.origin}/play/${encodeURIComponent(game.slug)}?room=${encodeURIComponent(code)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInvite(true);
+      pushToast(`Copied invite link for room ${code}`, 'success');
+      window.setTimeout(() => setCopiedInvite(false), 1800);
+    } catch {
+      pushToast(url, 'info');
     }
   }
 
@@ -173,7 +191,7 @@ export function MultiplayerLobbyPanel({
                 {hub.connectionStatus === 'connected' ? 'Connected' : 'Reconnecting'}
               </span>
             </div>
-            <div className="mt-1 flex items-center gap-3">
+            <div className="mt-1 flex flex-wrap items-center gap-2.5">
               <span className="font-mono text-2xl font-extrabold tracking-widest text-white">
                 {activeRoomForThisGame.code}
               </span>
@@ -183,7 +201,15 @@ export function MultiplayerLobbyPanel({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-slate-950 hover:bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-slate-200"
               >
                 {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
+                <span>{copiedCode ? 'Copied Code' : 'Copy Code'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopyInviteLink(activeRoomForThisGame.code)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-500/10 hover:bg-cyan-500/20 px-2.5 py-1.5 text-xs font-semibold text-cyan-200"
+              >
+                {copiedInvite ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Link2 className="h-3.5 w-3.5" />}
+                <span>{copiedInvite ? 'Link Copied' : 'Copy Invite Link'}</span>
               </button>
             </div>
           </div>
@@ -422,6 +448,60 @@ export function MultiplayerLobbyPanel({
 
   return (
     <div className="w-full max-w-4xl space-y-5">
+      <div className="rounded-xl border border-cyan-500/20 bg-slate-950/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span className="rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+            {mpInfo.label}
+          </span>
+          <span className="text-xs text-slate-300">{mpInfo.description}</span>
+        </div>
+        <span className="text-[11px] font-mono text-slate-400">
+          {hub.connectionStatus === 'connected' ? 'Relay Ready' : 'Connecting...'}
+        </span>
+      </div>
+
+      {hub.wrongGameJoin && hub.wrongGameJoin.gameId !== game.id && (
+        <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-amber-200">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-300" />
+            <span>
+              Room <strong className="font-mono">{hub.wrongGameJoin.roomCode}</strong> belongs to{' '}
+              <strong>{hub.wrongGameJoin.gameTitle}</strong>.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {onSwitchToRoomGame && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = hub.wrongGameJoin!;
+                  arcadeAudio.playClick();
+                  onSwitchToRoomGame(target.gameId);
+                  multiplayerClient.joinRoom(target.roomCode, target.gameId);
+                }}
+                className="rounded-lg bg-amber-400 hover:bg-amber-300 px-3 py-1.5 text-xs font-bold text-slate-950"
+              >
+                Switch to {hub.wrongGameJoin.gameTitle} &amp; Join
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => multiplayerClient.clearWrongGameError()}
+              className="rounded-lg border border-white/15 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hub.lastError && !hub.wrongGameJoin && (
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-300" />
+          <span>{hub.lastError}</span>
+        </div>
+      )}
+
       {activeRoomElsewhere && (
         <div className="rounded-xl border border-amber-400/35 bg-amber-400/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-amber-200">
@@ -547,6 +627,12 @@ export function MultiplayerLobbyPanel({
                 maxLength={10}
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && joinCode.trim()) {
+                    arcadeAudio.playClick();
+                    multiplayerClient.joinRoom(joinCode, game.id);
+                  }
+                }}
                 placeholder="e.g. X7K9P2"
                 className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2 font-mono text-sm uppercase tracking-widest text-white placeholder:text-slate-600 focus:border-amber-400 focus:outline-none"
               />
@@ -556,7 +642,7 @@ export function MultiplayerLobbyPanel({
               disabled={!joinCode.trim()}
               onClick={() => {
                 arcadeAudio.playClick();
-                multiplayerClient.joinRoom(joinCode);
+                multiplayerClient.joinRoom(joinCode, game.id);
               }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 px-4 py-2.5 text-xs font-bold text-slate-950"
             >
@@ -612,7 +698,7 @@ export function MultiplayerLobbyPanel({
                   type="button"
                   onClick={() => {
                     arcadeAudio.playClick();
-                    multiplayerClient.joinRoom(r.code);
+                    multiplayerClient.joinRoom(r.code, game.id);
                   }}
                   className="rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3 py-1.5 text-xs font-bold text-slate-950"
                 >

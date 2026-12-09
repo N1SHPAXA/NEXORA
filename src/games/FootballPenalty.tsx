@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 const W = 760;
@@ -17,9 +18,11 @@ interface Confetti {
   life: number;
 }
 
-export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function FootballPenalty({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'aiming' | 'kicking' | 'over'>('menu');
+  const [phase, setPhase] = useState<'menu' | 'aiming' | 'kicking' | 'over'>(
+    multiplayer ? 'aiming' : 'menu'
+  );
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
   const [round, setRound] = useState(1);
   const [goals, setGoals] = useState(0);
@@ -29,6 +32,9 @@ export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameP
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const resolveTimerRef = useRef<number | null>(null);
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
 
   const stateRef = useRef({
     ballX: W / 2,
@@ -80,6 +86,7 @@ export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameP
 
   function startMatch(diff: Difficulty = difficulty) {
     clearResolveTimer();
+    rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
     setDifficulty(diff);
     const s = stateRef.current;
     s.round = 1;
@@ -95,6 +102,13 @@ export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameP
     setPhase('aiming');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startMatch('medium');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   function getCanvasCoords(clientX: number, clientY: number): [number, number] | null {
     const canvas = canvasRef.current;
@@ -119,12 +133,13 @@ export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameP
     s.t = 0;
     s.resolved = false;
 
+    const rng = rngRef.current;
     const accuracy = difficulty === 'easy' ? 0.25 : difficulty === 'medium' ? 0.5 : 0.72;
-    if (Math.random() < accuracy) {
-      s.keeperTargetX = tx + (Math.random() - 0.5) * 48;
+    if (rng() < accuracy) {
+      s.keeperTargetX = tx + (rng() - 0.5) * 48;
     } else {
-      const side = Math.random() < 0.5 ? -1 : 1;
-      s.keeperTargetX = W / 2 + side * (70 + Math.random() * 110);
+      const side = rng() < 0.5 ? -1 : 1;
+      s.keeperTargetX = W / 2 + side * (70 + rng() * 110);
     }
     s.keeperTargetX = Math.max(185, Math.min(W - 185, s.keeperTargetX));
     s.keeperDiveDir = Math.sign(s.keeperTargetX - W / 2);
@@ -200,6 +215,14 @@ export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameP
               }
               setGoals(s.goals);
               arcadeAudio.playScore();
+            }
+
+            if (multiplayer) {
+              multiplayer.reportScore(s.goals * 200, false);
+              multiplayer.sendGameEvent({
+                kind: 'progress',
+                detail: `Kick ${s.round}/5 · ${s.goals}G`,
+              });
             }
 
             clearResolveTimer();
@@ -359,7 +382,7 @@ export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameP
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, difficulty, onScoreSubmit]);
+  }, [phase, difficulty, onScoreSubmit, multiplayer]);
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">

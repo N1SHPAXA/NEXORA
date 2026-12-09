@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 const W = 540;
@@ -17,7 +18,7 @@ interface Cell {
   kind: BubbleKind;
 }
 
-export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [score, setScore] = useState(0);
   const [stage, setStage] = useState(1);
@@ -28,6 +29,9 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
   pausedRef.current = paused;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const rngRef = useRef<() => number>(
+    multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
+  );
 
   const gameRef = useRef<{
     grid: (Cell | null)[][];
@@ -43,14 +47,16 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
   } | null>(null);
 
   function randomBubble(stageNum: number): Cell {
-    const roll = Math.random();
+    const rng = rngRef.current;
+    const roll = rng();
     if (roll < 0.06) return { colorIdx: 0, kind: 'bomb' };
     if (roll < 0.12) return { colorIdx: 0, kind: 'rainbow' };
     const count = Math.min(PALETTE.length, 4 + Math.floor((stageNum - 1) / 2));
-    return { colorIdx: Math.floor(Math.random() * count), kind: 'normal' };
+    return { colorIdx: Math.floor(rng() * count), kind: 'normal' };
   }
 
   function createStageGrid(stageNum: number): (Cell | null)[][] {
+    const rng = rngRef.current;
     const rows = 12;
     const filled = Math.min(7, 4 + stageNum);
     const grid: (Cell | null)[][] = [];
@@ -60,7 +66,7 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
       const row: (Cell | null)[] = [];
       for (let c = 0; c < colsInRow; c++) {
         if (r < filled) {
-          row.push({ colorIdx: Math.floor(Math.random() * colorCount), kind: 'normal' });
+          row.push({ colorIdx: Math.floor(rng() * colorCount), kind: 'normal' });
         } else {
           row.push(null);
         }
@@ -71,6 +77,9 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
   }
 
   function initGame(stageNum = 1, keepScore = 0) {
+    if (stageNum === 1 && keepScore === 0) {
+      rngRef.current = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
+    }
     gameRef.current = {
       grid: createStageGrid(stageNum),
       aimAngle: -Math.PI / 2,
@@ -92,7 +101,7 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
   useEffect(() => {
     initGame(1, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   function cellPos(r: number, c: number) {
     const offset = r % 2 === 1 ? R : 0;
@@ -268,6 +277,10 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
         const gained = popped * 20 + dropped * 40;
         g.score += gained;
         setScore(g.score);
+        if (multiplayer) {
+          multiplayer.reportScore(g.score, false);
+          multiplayer.sendGameEvent({ kind: 'progress', detail: `Stage ${g.stage}` });
+        }
         arcadeAudio.playCombo(Math.min(10, popped + dropped));
       } else {
         arcadeAudio.playBounce();
@@ -300,7 +313,7 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
         }
         const colorCount = Math.min(PALETTE.length, 4 + Math.floor((g.stage - 1) / 2));
         for (let c = 0; c < g.grid[0].length; c++) {
-          g.grid[0][c] = { colorIdx: Math.floor(Math.random() * colorCount), kind: 'normal' };
+          g.grid[0][c] = { colorIdx: Math.floor(rngRef.current() * colorCount), kind: 'normal' };
         }
         dropFloatingClusters(g);
       }
@@ -519,7 +532,7 @@ export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGamePro
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [onScoreSubmit]);
+  }, [onScoreSubmit, multiplayer]);
 
   function updateAim(clientX: number, clientY: number) {
     if (pausedRef.current) return;

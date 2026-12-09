@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   CheckCircle2,
   Gamepad2,
   Heart,
@@ -12,6 +13,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Share2,
   Trophy,
   User,
   Users,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { getGameMultiplayerInfo } from '../engine/multiplayerSdk';
 import { multiplayerClient, type NexusHubSnapshot } from '../services/multiplayerClient';
 import { GameRegistry } from '../games/GameRegistry';
 import type { MultiplayerMatchContext } from '../games/GameProps';
@@ -72,9 +75,14 @@ export function GameDetailView({
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [playsCount, setPlaysCount] = useState(game.plays_count);
-  const [playMode, setPlayMode] = useState<'solo' | 'multiplayer'>(initialMode);
+  const mpInfo = useMemo(() => getGameMultiplayerInfo(game), [game.slug, game.blueprint]);
+  const [playMode, setPlayMode] = useState<'solo' | 'multiplayer'>(
+    mpInfo.supported ? initialMode : 'solo'
+  );
   const [hub, setHub] = useState<NexusHubSnapshot>(() => multiplayerClient.getSnapshot());
   const [latestScore, setLatestScore] = useState(0);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
+  const [opponentProgress, setOpponentProgress] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = multiplayerClient.subscribe(setHub);
@@ -84,8 +92,12 @@ export function GameDetailView({
   useEffect(() => {
     setPlaysCount(game.plays_count);
     setLatestScore(0);
+    setOpponentProgress(null);
     setPaused(false);
     setStageLoading(true);
+    if (!mpInfo.supported) {
+      setPlayMode('solo');
+    }
     const loadTimer = window.setTimeout(() => setStageLoading(false), 180);
     arcadeAudio.playGameLoad();
     multiplayerClient.updateActivity(game.id, game.title);
@@ -93,26 +105,77 @@ export function GameDetailView({
       window.clearTimeout(loadTimer);
       multiplayerClient.updateActivity(null, null);
     };
-  }, [game.id, game.title]);
+  }, [game.id, game.title, mpInfo.supported]);
 
   useEffect(() => {
-    if (pendingRoomCode) {
+    if (pendingRoomCode && mpInfo.supported) {
       setPlayMode('multiplayer');
-      multiplayerClient.joinRoom(pendingRoomCode);
+      multiplayerClient.joinRoom(pendingRoomCode, game.id);
       onClearPendingRoomCode?.();
     }
-  }, [pendingRoomCode]);
+  }, [pendingRoomCode, game.id, mpInfo.supported]);
 
   useEffect(() => {
+    if (!mpInfo.supported) return;
     if (
       (hub.room && hub.room.gameId === game.id) ||
       (hub.matchmaking.searching && hub.matchmaking.gameId === game.id)
     ) {
       setPlayMode('multiplayer');
     }
-  }, [hub.room?.code, hub.room?.gameId, hub.matchmaking.searching, hub.matchmaking.gameId, game.id]);
+  }, [hub.room?.code, hub.room?.gameId, hub.matchmaking.searching, hub.matchmaking.gameId, game.id, mpInfo.supported]);
 
   const activeRoom = hub.room && hub.room.gameId === game.id ? hub.room : null;
+
+  // Keep browser query params synced with active multiplayer room so refreshes stay anchored
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    let changed = false;
+    if (activeRoom && playMode === 'multiplayer') {
+      if (url.searchParams.get('room') !== activeRoom.code) {
+        url.searchParams.set('room', activeRoom.code);
+        changed = true;
+      }
+      if (url.searchParams.get('mode') !== 'multiplayer') {
+        url.searchParams.set('mode', 'multiplayer');
+        changed = true;
+      }
+    } else {
+      if (url.searchParams.has('room')) {
+        url.searchParams.delete('room');
+        changed = true;
+      }
+      if (playMode === 'multiplayer' && mpInfo.supported) {
+        if (url.searchParams.get('mode') !== 'multiplayer') {
+          url.searchParams.set('mode', 'multiplayer');
+          changed = true;
+        }
+      } else if (url.searchParams.has('mode')) {
+        url.searchParams.delete('mode');
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [activeRoom?.code, playMode, mpInfo.supported]);
+
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'playing') {
+      setOpponentProgress(null);
+      return;
+    }
+    const unsub = multiplayerClient.subscribeGameEvents((fromUserId, _slot, raw) => {
+      if (fromUserId === hub.sessionUserId) return;
+      if (!raw || typeof raw !== 'object') return;
+      const ev = raw as Record<string, unknown>;
+      if (ev.kind === 'progress' && typeof ev.detail === 'string') {
+        setOpponentProgress(ev.detail.slice(0, 48));
+      }
+    });
+    return () => unsub();
+  }, [activeRoom?.code, activeRoom?.status, activeRoom?.matchSeed, hub.sessionUserId]);
 
   useEffect(() => {
     if (activeRoom && activeRoom.status === 'finished') {
@@ -285,11 +348,14 @@ export function GameDetailView({
       mySlot: me?.slot || 1,
       matchSeed: activeRoom.matchSeed,
       opponent,
+      latestState: activeRoom.latestState,
       sendGameEvent: (event: unknown) => multiplayerClient.sendGameEvent(event),
       subscribeGameEvents: (fn) => multiplayerClient.subscribeGameEvents(fn),
+      sendStateSnapshot: (state: unknown) => multiplayerClient.sendStateSnapshot(state),
       reportScore: (score: number, finished = false) =>
         multiplayerClient.reportScore(score, finished),
       reportMatchResult: (outcome) => multiplayerClient.reportMatchResult(outcome),
+      requestRematch: () => multiplayerClient.requestRematch(),
     };
   }, [
     playMode,
@@ -297,6 +363,7 @@ export function GameDetailView({
     activeRoom?.status,
     activeRoom?.matchSeed,
     activeRoom?.players,
+    activeRoom?.latestState,
     hub.sessionUserId,
   ]);
 
@@ -305,9 +372,25 @@ export function GameDetailView({
     .sort((a, b) => (a.category === game.category ? -1 : 1) - (b.category === game.category ? -1 : 1))
     .slice(0, 4);
 
-  const isDirectPvpTitle = game.slug === 'nexus-chess' || game.slug === 'nexus-ping-pong';
+  const isDirectPvpTitle = mpInfo.mode === 'pvp';
   const mePlayer = activeRoom?.players.find((p) => p.userId === hub.sessionUserId) || null;
-  const isHost = activeRoom?.hostUserId === hub.sessionUserId;
+  const oppPlayer = activeRoom?.players.find((p) => p.userId !== hub.sessionUserId) || null;
+  const rematchVotes = activeRoom?.rematchVotes || [];
+  const iVotedRematch = Boolean(hub.sessionUserId && rematchVotes.includes(hub.sessionUserId));
+  const oppVotedRematch = Boolean(oppPlayer && rematchVotes.includes(oppPlayer.userId));
+
+  async function handleCopyShareLink() {
+    arcadeAudio.playClick();
+    const url = `${window.location.origin}/play/${encodeURIComponent(game.slug)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedShareLink(true);
+      pushToast(`Copied direct link for ${game.title}`, 'success');
+      window.setTimeout(() => setCopiedShareLink(false), 1800);
+    } catch {
+      pushToast(url, 'info');
+    }
+  }
 
   return (
     <div className="animate-panel-enter space-y-6">
@@ -340,38 +423,59 @@ export function GameDetailView({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Solo / Multiplayer Mode Switcher */}
-          <div className="flex rounded-xl border border-white/10 bg-[#121827] p-1">
-            <button
-              type="button"
-              onClick={() => {
-                arcadeAudio.playClick();
-                setPlayMode('solo');
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                playMode === 'solo'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <User className="h-3.5 w-3.5" />
-              <span>Single Player</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                arcadeAudio.playClick();
-                setPlayMode('multiplayer');
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                playMode === 'multiplayer'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>Multiplayer</span>
-            </button>
-          </div>
+          {mpInfo.supported ? (
+            <div className="flex rounded-xl border border-white/10 bg-[#121827] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  arcadeAudio.playClick();
+                  setPlayMode('solo');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  playMode === 'solo'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <User className="h-3.5 w-3.5" />
+                <span>Single Player</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  arcadeAudio.playClick();
+                  setPlayMode('multiplayer');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  playMode === 'multiplayer'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Multiplayer</span>
+              </button>
+            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#121827] px-3 py-2 text-xs font-semibold text-slate-300">
+              <User className="h-3.5 w-3.5 text-cyan-400" />
+              <span>{mpInfo.label}</span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            aria-label="Share direct game link"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#121827] hover:bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200"
+          >
+            {copiedShareLink ? (
+              <Check className="h-4 w-4 text-emerald-400" />
+            ) : (
+              <Share2 className="h-4 w-4 text-cyan-400" />
+            )}
+            <span className="hidden sm:inline">{copiedShareLink ? 'Copied' : 'Share'}</span>
+          </button>
 
           <button
             type="button"
@@ -505,6 +609,13 @@ export function GameDetailView({
                             {p.finished ? ' ✓' : ''}
                           </span>
                         )}
+                        {!isDirectPvpTitle &&
+                          p.userId !== hub.sessionUserId &&
+                          opponentProgress && (
+                            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-mono text-cyan-300">
+                              {opponentProgress}
+                            </span>
+                          )}
                       </div>
                     ))}
                   </div>
@@ -562,17 +673,28 @@ export function GameDetailView({
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      {isHost && activeRoom.players.length === 2 && (
+                      {activeRoom.players.length === 2 && (
                         <button
                           type="button"
+                          disabled={iVotedRematch}
                           onClick={() => {
                             arcadeAudio.playClick();
-                            multiplayerClient.startMatch();
+                            multiplayerClient.requestRematch();
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3.5 py-2 text-xs font-bold text-slate-950"
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold ${
+                            iVotedRematch
+                              ? 'border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 cursor-default'
+                              : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                          }`}
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          <span>Rematch</span>
+                          <span>
+                            {iVotedRematch
+                              ? 'Waiting for opponent...'
+                              : oppVotedRematch
+                                ? 'Accept Rematch'
+                                : 'Rematch'}
+                          </span>
                         </button>
                       )}
                       <button

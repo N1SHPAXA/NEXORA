@@ -1,6 +1,7 @@
 import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -17,9 +18,10 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isFirebaseConfigured,
   OperationType,
 } from '../firebase';
-import type { UserProfile } from '../types';
+import type { CustomGameBlueprint, GameCategory, GameRecord, UserProfile } from '../types';
 
 function sanitizeId(raw: string, maxLen = 64): string {
   const clean = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen);
@@ -356,4 +358,163 @@ export async function loadFirestoreWalletOverview(): Promise<{
   }
 
   return { wallet, events };
+}
+
+function sanitizePublishedBlueprint(bp: CustomGameBlueprint | null): CustomGameBlueprint {
+  const validTemplates = ['dodge_arena', 'brick_breaker', 'sky_runner', 'space_wave'] as const;
+  const validBg = ['midnight', 'slate', 'forest', 'sunset', 'ocean'] as const;
+  const validRules = ['standard', 'turbo', 'shield_start', 'double_points'] as const;
+  const safeHex = (val: unknown, fallback: string) =>
+    typeof val === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val) ? val : fallback;
+  const clamp = (n: unknown, min: number, max: number, fb: number) => {
+    const num = Number(n);
+    return Number.isFinite(num) ? Math.max(min, Math.min(max, Math.round(num))) : fb;
+  };
+  const src = bp ?? {
+    template: 'dodge_arena',
+    themeColor: '#22d3ee',
+    accentColor: '#f59e0b',
+    bgStyle: 'midnight',
+    playerSpeed: 6,
+    difficulty: 'medium',
+    enemyCount: 4,
+    enemySpeed: 5,
+    targetScore: 300,
+    lives: 3,
+    obstacles: [],
+    specialRule: 'standard',
+  };
+  return {
+    template: validTemplates.includes(src.template) ? src.template : 'dodge_arena',
+    themeColor: safeHex(src.themeColor, '#22d3ee'),
+    accentColor: safeHex(src.accentColor, '#f59e0b'),
+    bgStyle: validBg.includes(src.bgStyle) ? src.bgStyle : 'midnight',
+    playerSpeed: clamp(src.playerSpeed, 1, 10, 6),
+    difficulty: ['easy', 'medium', 'hard'].includes(src.difficulty) ? src.difficulty : 'medium',
+    enemyCount: clamp(src.enemyCount, 1, 12, 4),
+    enemySpeed: clamp(src.enemySpeed, 1, 10, 5),
+    targetScore: clamp(src.targetScore, 50, 2000, 300),
+    lives: clamp(src.lives, 1, 5, 3),
+    obstacles: Array.isArray(src.obstacles)
+      ? src.obstacles.slice(0, 24).map((o) => ({
+          x: clamp(o?.x, 4, 88, 20),
+          y: clamp(o?.y, 4, 88, 20),
+          w: clamp(o?.w, 4, 28, 10),
+          h: clamp(o?.h, 4, 28, 10),
+        }))
+      : [],
+    specialRule: validRules.includes(src.specialRule) ? src.specialRule : 'standard',
+  };
+}
+
+export async function publishGameToFirestore(game: GameRecord): Promise<boolean> {
+  if (!isFirebaseConfigured || !auth || !db) return false;
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return false;
+  if (!game.is_published || game.is_official) return false;
+
+  const uid = sanitizeId(fbUser.uid, 128);
+  const gameId = sanitizeId(game.id, 64);
+  const slug = (game.slug || gameId).toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 80);
+  const ref = doc(db, 'published_games', gameId);
+  const validCategories: GameCategory[] = [
+    'Arcade',
+    'Puzzle',
+    'Racing & Driving',
+    'Sports',
+    'Action',
+    'Strategy',
+  ];
+  const safeCat: GameCategory = validCategories.includes(game.category) ? game.category : 'Arcade';
+  const safeBp = sanitizePublishedBlueprint(game.blueprint);
+
+  try {
+    const existing = await getDoc(ref);
+    const payloadBase = {
+      creatorName: (game.creator_name || 'Creator').trim().slice(0, 32) || 'Creator',
+      title: game.title.trim().slice(0, 60) || 'Arcade Game',
+      description: (game.description || '').trim().slice(0, 400),
+      instructions: (game.instructions || '').trim().slice(0, 320),
+      controlsHint: (game.controls_hint || 'WASD / Arrows or Touch').trim().slice(0, 160),
+      category: safeCat,
+      thumbnailUrl: (game.thumbnail_url || `custom:${safeBp.bgStyle}:${safeBp.template}`).slice(0, 160),
+      blueprint: safeBp,
+      isPublished: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        ownerUid: uid,
+        nexusUserId: sanitizeId(game.creator_id, 64),
+        gameId,
+        slug: slug.length >= 4 ? slug : `user-${gameId}`,
+        ...payloadBase,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, payloadBase);
+    }
+    return true;
+  } catch (error) {
+    console.warn('Firestore published_games sync skipped:', error instanceof Error ? error.message : error);
+    return false;
+  }
+}
+
+export async function deletePublishedGameFromFirestore(gameId: string): Promise<void> {
+  if (!isFirebaseConfigured || !auth || !db) return;
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return;
+  const safeId = sanitizeId(gameId, 64);
+  try {
+    await deleteDoc(doc(db, 'published_games', safeId));
+  } catch (error) {
+    console.warn('Firestore published_games delete skipped:', error instanceof Error ? error.message : error);
+  }
+}
+
+export async function loadPublishedGamesFromFirestore(): Promise<GameRecord[]> {
+  if (!isFirebaseConfigured || !db) return [];
+  try {
+    const q = query(
+      collection(db, 'published_games'),
+      where('isPublished', '==', true),
+      limit(40)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const toIso = (val: unknown) => {
+        if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+          return (val as { toDate: () => Date }).toDate().toISOString();
+        }
+        return typeof val === 'string' ? val : new Date().toISOString();
+      };
+      const blueprint = sanitizePublishedBlueprint((data.blueprint as CustomGameBlueprint) || null);
+      return {
+        id: String(data.gameId || d.id),
+        slug: String(data.slug || d.id),
+        creator_id: String(data.nexusUserId || data.ownerUid || 'usr_community'),
+        creator_name: String(data.creatorName || 'Creator'),
+        title: String(data.title || 'Community Game'),
+        description: String(data.description || ''),
+        instructions: String(data.instructions || ''),
+        controls_hint: String(data.controlsHint || ''),
+        category: (data.category as GameCategory) || 'Arcade',
+        thumbnail_url: String(data.thumbnailUrl || `custom:${blueprint.bgStyle}:${blueprint.template}`),
+        blueprint,
+        is_official: false,
+        is_featured: false,
+        featured_rank: 90,
+        is_published: true,
+        plays_count: 0,
+        likes_count: 0,
+        favorited: false,
+        created_at: toIso(data.createdAt),
+        updated_at: toIso(data.updatedAt),
+      } satisfies GameRecord;
+    });
+  } catch {
+    return [];
+  }
 }

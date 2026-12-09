@@ -24,6 +24,7 @@ import { arcadeAudio } from './engine/arcadeAudio';
 import { multiplayerClient, type NexusHubSnapshot } from './services/multiplayerClient';
 import {
   checkExistingFirestoreBranchWallet,
+  loadPublishedGamesFromFirestore,
   signOutFirebase,
   syncBalanceSnapshotToFirestore,
 } from './services/firebaseBridge';
@@ -51,10 +52,67 @@ const CATEGORY_LIST: ('All' | GameCategory)[] = [
   'Strategy',
 ];
 
+const PATH_TO_VIEW: Record<string, AppView> = {
+  '/': 'home',
+  '/discover': 'discover',
+  '/categories': 'categories',
+  '/friends': 'friends',
+  '/my-games': 'my-games',
+  '/creator': 'creator',
+  '/wallet': 'wallet',
+  '/profile': 'profile',
+};
+
+const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
+  home: '/',
+  discover: '/discover',
+  categories: '/categories',
+  friends: '/friends',
+  'my-games': '/my-games',
+  creator: '/creator',
+  wallet: '/wallet',
+  profile: '/profile',
+};
+
+function parseBrowserRoute(): {
+  view: AppView;
+  slug: string | null;
+  roomCode: string | null;
+  mode: 'solo' | 'multiplayer';
+} {
+  if (typeof window === 'undefined') {
+    return { view: 'home', slug: null, roomCode: null, mode: 'solo' };
+  }
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  const roomParam = params.get('room')?.trim().toUpperCase() || null;
+  const gameQuery = params.get('game')?.trim() || null;
+  const modeParam = params.get('mode') === 'multiplayer' || Boolean(roomParam) ? 'multiplayer' : 'solo';
+
+  if (path.startsWith('/play/')) {
+    const slug = decodeURIComponent(path.slice('/play/'.length).split('/')[0] || '').trim();
+    if (slug) {
+      return { view: 'play', slug, roomCode: roomParam, mode: modeParam };
+    }
+  }
+  if (gameQuery) {
+    return { view: 'play', slug: gameQuery, roomCode: roomParam, mode: modeParam };
+  }
+
+  const mapped = PATH_TO_VIEW[path];
+  return {
+    view: mapped || 'home',
+    slug: null,
+    roomCode: roomParam,
+    mode: modeParam,
+  };
+}
+
 function NexusArcadeApp() {
   const { pushToast } = useToast();
+  const initialRoute = useMemo(() => parseBrowserRoute(), []);
 
-  const [view, setView] = useState<AppView>('home');
+  const [view, setView] = useState<AppView>(initialRoute.view);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [games, setGames] = useState<GameRecord[]>([]);
   const [myGames, setMyGames] = useState<GameRecord[]>([]);
@@ -68,9 +126,12 @@ function NexusArcadeApp() {
   const restoringFirebaseRef = useRef(false);
 
   const [activeGame, setActiveGame] = useState<GameRecord | null>(null);
+  const [targetGameSlug, setTargetGameSlug] = useState<string | null>(initialRoute.slug);
+  const [resolvingDirectGame, setResolvingDirectGame] = useState(Boolean(initialRoute.slug));
+  const [directGameError, setDirectGameError] = useState<string | null>(null);
   const [previousView, setPreviousView] = useState<AppView>('home');
-  const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(null);
-  const [pendingInitialMode, setPendingInitialMode] = useState<'solo' | 'multiplayer'>('solo');
+  const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(initialRoute.roomCode);
+  const [pendingInitialMode, setPendingInitialMode] = useState<'solo' | 'multiplayer'>(initialRoute.mode);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
   const [hub, setHub] = useState<NexusHubSnapshot>(() => multiplayerClient.getSnapshot());
 
@@ -104,9 +165,24 @@ function NexusArcadeApp() {
     setCatalogError(null);
     setLoadingGames(true);
     try {
-      const res = await apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games');
-      setGames(res.games || []);
-      setRecentIds(res.recentIds || []);
+      const [serverRes, firestoreCommunity] = await Promise.all([
+        apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games'),
+        loadPublishedGamesFromFirestore().catch(() => [] as GameRecord[]),
+      ]);
+      const baseGames = serverRes.games || [];
+      const seenIds = new Set(baseGames.map((g) => g.id));
+      const seenSlugs = new Set(baseGames.map((g) => g.slug));
+      const missingFromServer = firestoreCommunity.filter(
+        (g) => !seenIds.has(g.id) && !seenSlugs.has(g.slug)
+      );
+      if (missingFromServer.length > 0) {
+        void apiRequest('/api/games/sync-community', {
+          method: 'POST',
+          body: JSON.stringify({ games: missingFromServer }),
+        }).catch(() => {});
+      }
+      setGames([...baseGames, ...missingFromServer]);
+      setRecentIds(serverRes.recentIds || []);
     } catch (err) {
       setCatalogError(err instanceof Error ? err.message : 'Unable to load NEXUS game catalog.');
     } finally {
@@ -150,6 +226,66 @@ function NexusArcadeApp() {
         loadCatalog();
       });
   }, []);
+
+  async function resolveDirectGameBySlug(slug: string) {
+    setResolvingDirectGame(true);
+    setDirectGameError(null);
+    const localMatch = games.find((g) => g.slug === slug || g.id === slug);
+    if (localMatch) {
+      setActiveGame(localMatch);
+      setResolvingDirectGame(false);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ game: GameRecord }>(`/api/games/${encodeURIComponent(slug)}`);
+      if (res.game) {
+        setActiveGame(res.game);
+        setResolvingDirectGame(false);
+        return;
+      }
+    } catch (err) {
+      const firestoreGames = await loadPublishedGamesFromFirestore().catch(() => [] as GameRecord[]);
+      const fbMatch = firestoreGames.find((g) => g.slug === slug || g.id === slug);
+      if (fbMatch) {
+        void apiRequest('/api/games/sync-community', {
+          method: 'POST',
+          body: JSON.stringify({ games: [fbMatch] }),
+        }).catch(() => {});
+        setActiveGame(fbMatch);
+        setResolvingDirectGame(false);
+        return;
+      }
+      setDirectGameError(err instanceof Error ? err.message : 'Game could not be loaded.');
+    }
+    setResolvingDirectGame(false);
+  }
+
+  useEffect(() => {
+    if (view === 'play' && targetGameSlug) {
+      void resolveDirectGameBySlug(targetGameSlug);
+    } else if (view !== 'play') {
+      setResolvingDirectGame(false);
+      setDirectGameError(null);
+    }
+  }, [view, targetGameSlug, games.length]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const route = parseBrowserRoute();
+      setView(route.view);
+      setTargetGameSlug(route.slug);
+      setPendingInitialMode(route.mode);
+      setPendingRoomCode(route.roomCode);
+      if (route.view === 'play' && route.slug) {
+        const match = games.find((g) => g.slug === route.slug || g.id === route.slug);
+        if (match) setActiveGame(match);
+      } else {
+        setActiveGame(null);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [games]);
 
   useEffect(() => {
     multiplayerClient.connect(true);
@@ -306,15 +442,33 @@ function NexusArcadeApp() {
     setUser((prev) => (prev ? { ...prev, credits: nextCredits } : null));
   }
 
+  function syncUrlForPlay(slug: string, mode?: 'solo' | 'multiplayer', roomCode?: string | null) {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams();
+    if (mode === 'multiplayer') params.set('mode', 'multiplayer');
+    if (roomCode) params.set('room', roomCode);
+    const qs = params.toString();
+    const nextUrl = `/play/${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}`;
+    if (window.location.pathname + window.location.search !== nextUrl) {
+      window.history.pushState({ view: 'play', slug }, '', nextUrl);
+    }
+  }
+
   function handlePlayGame(
     game: GameRecord,
     options?: { mode?: 'solo' | 'multiplayer'; roomCode?: string }
   ) {
+    const nextMode = options?.mode || 'solo';
+    const nextCode = options?.roomCode || null;
     setPreviousView(view === 'play' ? previousView : view);
-    setPendingInitialMode(options?.mode || 'solo');
-    setPendingRoomCode(options?.roomCode || null);
+    setPendingInitialMode(nextMode);
+    setPendingRoomCode(nextCode);
+    setTargetGameSlug(game.slug);
+    setDirectGameError(null);
+    setResolvingDirectGame(false);
     setActiveGame(game);
     setView('play');
+    syncUrlForPlay(game.slug, nextMode, nextCode);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -450,6 +604,14 @@ function NexusArcadeApp() {
   function navigate(target: AppView) {
     arcadeAudio.playClick();
     setView(target);
+    if (target !== 'play') {
+      setTargetGameSlug(null);
+      setDirectGameError(null);
+      const nextPath = VIEW_TO_PATH[target];
+      if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+        window.history.pushState({ view: target }, '', nextPath);
+      }
+    }
     setMobileMenuOpen(false);
     setHeaderSearchOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -719,6 +881,40 @@ function NexusArcadeApp() {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 sm:px-6 py-6 sm:py-8">
+        {view === 'play' && resolvingDirectGame && !activeGame && (
+          <div className="py-16">
+            <NexusLoader label="Loading game..." />
+          </div>
+        )}
+
+        {view === 'play' && !resolvingDirectGame && !activeGame && (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-8 text-center space-y-4 max-w-lg mx-auto my-8">
+            <h2 className="font-display text-xl font-bold text-white">Unable to Launch Game</h2>
+            <p className="text-xs text-rose-200">
+              {directGameError || 'This game could not be found or is no longer published.'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-3">
+              {targetGameSlug && (
+                <button
+                  type="button"
+                  onClick={() => void resolveDirectGameBySlug(targetGameSlug)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('home')}
+                className="rounded-xl border border-white/15 bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
+              >
+                Back to Arcade
+              </button>
+            </div>
+          </div>
+        )}
+
         {view === 'play' && activeGame && (
           <GameDetailView
             game={activeGame}
@@ -728,7 +924,7 @@ function NexusArcadeApp() {
             pendingRoomCode={pendingRoomCode}
             onClearPendingRoomCode={() => setPendingRoomCode(null)}
             onOpenAuth={() => openAuth('login')}
-            onBack={() => setView(previousView)}
+            onBack={() => navigate(previousView === 'play' ? 'home' : previousView)}
             onSelectGame={(g) => handlePlayGame(g)}
             onToggleFavorite={handleToggleFavorite}
             onPlayRecorded={handlePlayRecorded}

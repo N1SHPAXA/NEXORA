@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, KeyRound, Eye, Compass } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { PlayableGameProps } from './GameProps';
 
 interface Cell {
@@ -10,7 +11,7 @@ interface Cell {
   left: boolean;
 }
 
-function generateMaze(size: number): Cell[][] {
+function generateMaze(size: number, rng: () => number = Math.random): Cell[][] {
   const grid: Cell[][] = Array.from({ length: size }, () =>
     Array.from({ length: size }, () => ({ top: true, right: true, bottom: true, left: true }))
   );
@@ -29,7 +30,7 @@ function generateMaze(size: number): Cell[][] {
     if (neighbors.length === 0) {
       stack.pop();
     } else {
-      const [nr, nc, w1, w2] = neighbors[Math.floor(Math.random() * neighbors.length)];
+      const [nr, nc, w1, w2] = neighbors[Math.floor(rng() * neighbors.length)];
       grid[r][c][w1] = false;
       grid[nr][nc][w2] = false;
       visited[nr][nc] = true;
@@ -39,11 +40,14 @@ function generateMaze(size: number): Cell[][] {
   return grid;
 }
 
-export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function MazeEscape({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const [level, setLevel] = useState(1);
   const size = Math.min(23, 9 + (level - 1) * 3);
-  const [maze, setMaze] = useState<Cell[][]>(() => generateMaze(9));
+  const [maze, setMaze] = useState<Cell[][]>(() =>
+    generateMaze(9, multiplayer ? createSeededRng(multiplayer.matchSeed + 9973) : Math.random)
+  );
   const [pos, setPos] = useState<[number, number]>([0, 0]);
+  const [oppPos, setOppPos] = useState<{ r: number; c: number; level: number; hasKey: boolean } | null>(null);
   const [visitedTrail, setVisitedTrail] = useState<Set<string>>(() => new Set(['0,0']));
   const [keyPos, setKeyPos] = useState<[number, number]>([4, 4]);
   const [hasKey, setHasKey] = useState(false);
@@ -66,8 +70,9 @@ export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps)
 
   const initLevel = useCallback((lvl: number) => {
     const sz = Math.min(23, 9 + (lvl - 1) * 3);
+    const rng = multiplayer ? createSeededRng(multiplayer.matchSeed + lvl * 9973) : Math.random;
     setLevel(lvl);
-    setMaze(generateMaze(sz));
+    setMaze(generateMaze(sz, rng));
     setPos([0, 0]);
     setVisitedTrail(new Set(['0,0']));
     setKeyPos([Math.floor(sz / 2), Math.floor(sz / 2)]);
@@ -77,7 +82,27 @@ export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps)
     setCleared(false);
     startedAtRef.current = Date.now();
     pauseStartedRef.current = null;
-  }, []);
+  }, [multiplayer?.matchSeed]);
+
+  useEffect(() => {
+    if (!multiplayer) {
+      setOppPos(null);
+      return;
+    }
+    const unsub = multiplayer.subscribeGameEvents((fromUserId, _slot, raw) => {
+      if (fromUserId === multiplayer.myUserId || !raw || typeof raw !== 'object') return;
+      const ev = raw as Record<string, unknown>;
+      if (ev.kind === 'maze_pos' && typeof ev.r === 'number' && typeof ev.c === 'number') {
+        setOppPos({
+          r: ev.r,
+          c: ev.c,
+          level: Number(ev.level || 1),
+          hasKey: Boolean(ev.hasKey),
+        });
+      }
+    });
+    return () => unsub();
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed, multiplayer?.myUserId]);
 
   useEffect(() => {
     if (cleared || paused) return;
@@ -116,6 +141,17 @@ export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps)
         keyCollected = true;
         setHasKey(true);
         arcadeAudio.playScore();
+        if (multiplayer) {
+          multiplayer.reportScore(120 * level, false);
+        }
+      }
+
+      if (multiplayer) {
+        multiplayer.sendGameEvent({ kind: 'maze_pos', r: nr, c: nc, level, hasKey: keyCollected });
+        multiplayer.sendGameEvent({
+          kind: 'progress',
+          detail: keyCollected ? 'Keycard Found · Heading to Exit' : `Exploring L${level}`,
+        });
       }
 
       if (keyCollected && nr === size - 1 && nc === size - 1) {
@@ -126,7 +162,7 @@ export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps)
         onScoreSubmit?.(pts, elapsedMs);
       }
     },
-    [cleared, paused, pos, maze, size, hasKey, keyPos, level, moves, onScoreSubmit]
+    [cleared, paused, pos, maze, size, hasKey, keyPos, level, moves, onScoreSubmit, multiplayer]
   );
 
   useEffect(() => {
@@ -223,6 +259,8 @@ export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps)
               const hidden = torchMode && dist > 3.6;
               const dim = torchMode && dist > 2.2 && !hidden;
               const isPlayer = pos[0] === r && pos[1] === c;
+              const isOpponent =
+                Boolean(oppPos) && oppPos!.level === level && oppPos!.r === r && oppPos!.c === c;
               const isKey = !hasKey && keyPos[0] === r && keyPos[1] === c;
               const isExit = r === size - 1 && c === size - 1;
               const isTrail = visitedTrail.has(`${r},${c}`);
@@ -254,8 +292,14 @@ export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps)
                           : 'bg-[#121C32]'
                   }`}
                 >
-                  {!hidden && isTrail && !isPlayer && !isKey && !isExit && (
+                  {!hidden && isTrail && !isPlayer && !isOpponent && !isKey && !isExit && (
                     <span className="h-[22%] w-[22%] rounded-full bg-sky-400/25" />
+                  )}
+                  {!hidden && isOpponent && !isPlayer && (
+                    <span
+                      title={multiplayer?.opponent?.username || 'Opponent'}
+                      className="h-[54%] w-[54%] rounded-full bg-amber-400/85 ring-2 ring-amber-200/60 shadow-[0_0_10px_rgba(251,191,36,0.75)]"
+                    />
                   )}
                   {!hidden && isPlayer && (
                     <span className="h-[64%] w-[64%] rounded-full bg-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.8)] ring-2 ring-white/50" />

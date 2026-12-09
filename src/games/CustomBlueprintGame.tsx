@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, ArrowUp, ArrowDown, ArrowLeft, ArrowRight } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { createSeededRng } from '../engine/multiplayerSdk';
 import type { BlueprintBgStyle, CustomGameBlueprint } from '../types';
 import type { PlayableGameProps } from './GameProps';
 
@@ -30,7 +31,7 @@ interface Particle {
   maxLife: number;
 }
 
-export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }: Props) {
+export function CustomBlueprintGame({ blueprint, onScoreSubmit, multiplayer, paused = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(blueprint.lives);
@@ -64,7 +65,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
     setScore(0);
     setLives(blueprint.lives);
     setStatus('playing');
-  }, [blueprint]);
+  }, [blueprint, multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -91,6 +92,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
   }, []);
 
   useEffect(() => {
+    const rng = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
     const mult = blueprint.specialRule === 'double_points' ? 2 : 1;
     const turboBoost = blueprint.specialRule === 'turbo' ? 1.38 : 1;
     const diffMult = blueprint.difficulty === 'hard' ? 1.35 : blueprint.difficulty === 'easy' ? 0.8 : 1;
@@ -120,7 +122,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
       over: false,
       fireCd: 0,
       particles: [] as Particle[],
-      orb: { x: 160 + Math.random() * (W - 320), y: 80 + Math.random() * (H - 160) },
+      orb: { x: 160 + rng() * (W - 320), y: 80 + rng() * (H - 160) },
       enemies: Array.from({ length: blueprint.enemyCount }, (_, i) => {
         const angle = (i / Math.max(1, blueprint.enemyCount)) * Math.PI * 2;
         return {
@@ -191,6 +193,13 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
       state.score += pts * mult;
       setScore(state.score);
       arcadeAudio.playScore();
+      if (multiplayer) {
+        multiplayer.reportScore(state.score, false);
+        multiplayer.sendGameEvent({
+          kind: 'progress',
+          detail: `${state.score}/${blueprint.targetScore} pts`,
+        });
+      }
       if (state.score >= blueprint.targetScore) {
         finish(true);
       }
@@ -237,8 +246,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
             spawnBurst(state.orb.x, state.orb.y, blueprint.accentColor, 12);
             addScore(25);
             state.orb = {
-              x: 45 + Math.random() * (W - 90),
-              y: 45 + Math.random() * (H - 90),
+              x: 45 + rng() * (W - 90),
+              y: 45 + rng() * (H - 90),
             };
           }
 
@@ -330,7 +339,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
             g.x -= eSpeed * 1.15 * dt;
             if (g.x < -46) {
               g.x = W + 90;
-              g.gapY = 85 + Math.random() * (H - 220);
+              g.gapY = 85 + rng() * (H - 220);
               g.scored = false;
             }
             if (!g.scored && g.x + 22 < state.px) {
@@ -381,7 +390,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
                 bul.y = -999;
                 spawnBurst(e.x, e.y, '#fb7185', 10);
                 e.y = 28;
-                e.x = 40 + Math.random() * (W - 80);
+                e.x = 40 + rng() * (W - 80);
                 addScore(25);
               }
             }
@@ -525,7 +534,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [blueprint, runSeed, onScoreSubmit]);
+  }, [blueprint, runSeed, onScoreSubmit, multiplayer]);
 
   const setHold = (k: string, down: boolean) => {
     keysRef.current[k] = down;

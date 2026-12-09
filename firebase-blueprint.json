@@ -251,6 +251,95 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublishedGame": {
+      "title": "PublishedGame",
+      "description": "Publicly playable community-created Workshop game persisted across deployments and devices.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "nexusUserId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "creatorName": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "controlsHint": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": ["Arcade", "Puzzle", "Racing & Driving", "Sports", "Action", "Strategy"]
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "blueprint": {
+          "type": "object",
+          "description": "Validated declarative CustomGameBlueprint map"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nexusUserId",
+        "gameId",
+        "slug",
+        "creatorName",
+        "title",
+        "description",
+        "instructions",
+        "controlsHint",
+        "category",
+        "thumbnailUrl",
+        "blueprint",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -273,6 +362,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },
       "description": "Isolated user PII document containing verified email and account linkage."
+    },
+    "/published_games/{gameId}": {
+      "schema": { "$ref": "#/entities/PublishedGame" },
+      "description": "Publicly readable Workshop games published by verified creators."
     }
   }
 }

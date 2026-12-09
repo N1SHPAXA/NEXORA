@@ -4,7 +4,6 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import 'dotenv/config';
-import { createServer as createViteServer } from 'vite';
 import { initializeApp as initFirebaseAdmin, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
 import { db } from './server/db.ts';
@@ -168,6 +167,42 @@ function resolveUserByFirebaseIdentity(
 
 const app = express();
 app.set('trust proxy', 1);
+
+const EXPLICIT_CORS_ORIGINS = new Set(
+  String(process.env.CORS_ALLOWED_ORIGIN || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+app.use('/api', (req, res, next) => {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (origin) {
+    let allow = false;
+    try {
+      const originUrl = new URL(origin);
+      const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+      if (originUrl.host.toLowerCase() === hostHeader || EXPLICIT_CORS_ORIGINS.has(origin.toLowerCase())) {
+        allow = true;
+      }
+    } catch {
+      allow = false;
+    }
+    if (allow) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Nepexo-Platform-Key');
+    }
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '512kb' }));
 
 // Handle malformed JSON & oversized JSON bodies consistently with JSON errors
@@ -181,6 +216,21 @@ app.use((err: unknown, _req: express.Request, res: express.Response, next: expre
     return;
   }
   next(err);
+});
+
+app.get('/api/health', (_req, res) => {
+  try {
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM games WHERE is_published = 1').get() as { cnt: number };
+    res.json({
+      ok: true,
+      status: 'healthy',
+      gamesCount: Number(countRow?.cnt ?? 0),
+      uptime: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  } catch {
+    res.status(500).json({ ok: false, status: 'degraded' });
+  }
 });
 
 app.use('/api', (req, res, next) => {
@@ -942,6 +992,71 @@ app.get('/api/games', (req: AuthedRequest, res) => {
   }
 
   res.json({ games, recentIds });
+});
+
+app.post('/api/games/sync-community', rateLimit('sync_community', 20, 60_000), (req: AuthedRequest, res) => {
+  const rawList = Array.isArray(req.body?.games) ? req.body.games.slice(0, 40) : [];
+  if (rawList.length === 0) {
+    res.json({ ok: true, synced: 0 });
+    return;
+  }
+
+  let synced = 0;
+  const insertSynced = db.prepare(
+    `INSERT OR IGNORE INTO games (
+       id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
+       category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
+       is_published, plays_count, likes_count, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 90, 1, 0, 0, ?, ?)`
+  );
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const g = item as Record<string, unknown>;
+    const id = sanitizeString(g.id, 64);
+    const slug = sanitizeString(g.slug, 80).toLowerCase();
+    const creatorId = sanitizeString(g.creator_id, 64);
+    const creatorName = moderateText(sanitizeString(g.creator_name, 32), 'strict').clean || 'Creator';
+    const titleMod = moderateText(sanitizeString(g.title, 60), 'strict');
+    if (!/^game_[a-zA-Z0-9_-]{4,48}$/.test(id) || !/^user-[a-z0-9-]{4,64}$/.test(slug)) continue;
+    if (!/^[a-zA-Z0-9_-]{3,64}$/.test(creatorId) || titleMod.clean.length < 3) continue;
+
+    const blueprint = validateGameBlueprint(g.blueprint);
+    const category = sanitizeCategory(g.category);
+    const thumbnailUrl = validateThumbnailUrl(g.thumbnail_url, blueprint);
+    const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
+    const desc = moderateText(sanitizeString(g.description, 400), 'strict').clean || `Custom ${category} game by ${creatorName}.`;
+    const customInst = moderateText(sanitizeString(g.instructions, 320), 'strict').clean || instructions;
+    const createdIso = typeof g.created_at === 'string' && !Number.isNaN(Date.parse(g.created_at))
+      ? g.created_at
+      : new Date().toISOString();
+    const updatedIso = typeof g.updated_at === 'string' && !Number.isNaN(Date.parse(g.updated_at))
+      ? g.updated_at
+      : createdIso;
+
+    try {
+      const r = insertSynced.run(
+        id,
+        slug,
+        creatorId,
+        creatorName,
+        titleMod.clean,
+        desc,
+        customInst,
+        sanitizeString(g.controls_hint, 160) || controls_hint,
+        category,
+        thumbnailUrl,
+        JSON.stringify(blueprint),
+        createdIso,
+        updatedIso
+      );
+      if (r.changes > 0) synced += 1;
+    } catch {
+      // Skip conflicting slug/id
+    }
+  }
+
+  res.json({ ok: true, synced });
 });
 
 app.get('/api/games/:id', (req: AuthedRequest, res) => {
@@ -2451,23 +2566,45 @@ async function start() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const shouldServeBuiltDist =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.SERVE_DIST === 'true' && fs.existsSync(distDir));
+
+  if (!shouldServeBuiltDist) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const srcAssetsDir = path.resolve(process.cwd(), 'src/assets');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
-      app.get('*', (_req, res) => {
-        res.sendFile(path.join(distDir, 'index.html'));
-      });
+      app.use(express.static(distDir, { index: 'index.html', maxAge: '1h' }));
     }
+    if (fs.existsSync(srcAssetsDir)) {
+      app.use('/src/assets', express.static(srcAssetsDir, { maxAge: '1d' }));
+    }
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/') || req.path === '/api') {
+        res.status(404).json({ error: 'API endpoint not found.' });
+        return;
+      }
+      if (/\.(js|css|map|png|jpe?g|webp|svg|ico|woff2?|json)$/i.test(req.path)) {
+        res.status(404).send('Asset not found');
+        return;
+      }
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(503).send('NEXUS frontend build (dist/index.html) not found. Run npm run build.');
+      }
+    });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`NEXUS Arcade platform running at http://0.0.0.0:${PORT}`);
   });

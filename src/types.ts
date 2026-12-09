@@ -180,6 +180,8 @@ export interface RoomStateSnapshot {
   players: RoomPlayer[];
   winnerUserId: string | null;
   reconnectToken?: string;
+  latestState?: unknown;
+  rematchVotes?: string[];
 }
 
 export interface FriendUser {

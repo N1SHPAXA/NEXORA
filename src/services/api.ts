@@ -13,6 +13,14 @@ export function onUnauthorizedResponse(handler: (() => void) | null) {
   unauthorizedHandler = handler;
 }
 
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return RAW_API_BASE ? `${RAW_API_BASE}${cleanPath}` : cleanPath;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {}
@@ -34,9 +42,10 @@ export async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${memoryToken}`;
   }
 
+  const targetUrl = resolveApiUrl(path);
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(targetUrl, {
       ...options,
       headers,
       credentials: 'include',
@@ -84,6 +93,9 @@ export async function apiRequest<T>(
     const trimmed = rawText.trim();
     if (trimmed && !trimmed.startsWith('<')) {
       throw new Error(`Request failed (${res.status}): ${trimmed.slice(0, 140)}`);
+    }
+    if (res.status === 404) {
+      throw new Error(`API route not found (${path} returned 404). Ensure the NEXUS backend server is running.`);
     }
     throw new Error(`Request failed (${res.status})`);
   }

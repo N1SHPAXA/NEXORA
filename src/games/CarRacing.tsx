@@ -75,10 +75,11 @@ function distToSegment(px: number, py: number, x1: number, y1: number, x2: numbe
   return Math.hypot(px - (x1 + t * (x2 - x1)), py - (y1 + t * (y2 - y1)));
 }
 
-export function CarRacing({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function CarRacing({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
+  const seededTrack = multiplayer ? Math.abs(multiplayer.matchSeed) % TRACKS.length : 0;
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
-  const [trackIdx, setTrackIdx] = useState(0);
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>(multiplayer ? 'playing' : 'menu');
+  const [trackIdx, setTrackIdx] = useState(seededTrack);
   const [lap, setLap] = useState(1);
   const [nitro, setNitro] = useState(100);
   const [position, setPosition] = useState(1);
@@ -146,6 +147,13 @@ export function CarRacing({ onScoreSubmit, paused = false }: PlayableGameProps) 
     setPhase('playing');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startRace(Math.abs(multiplayer.matchSeed) % TRACKS.length);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -381,6 +389,14 @@ export function CarRacing({ onScoreSubmit, paused = false }: PlayableGameProps) 
       const targetWp = wps[s.pWp];
       if (Math.hypot(s.px - targetWp[0], s.py - targetWp[1]) < 56) {
         s.pWp = (s.pWp + 1) % wps.length;
+        if (multiplayer) {
+          const racePts = (s.pLap - 1) * 350 + (s.pWp === 0 ? wps.length : s.pWp) * 50;
+          multiplayer.reportScore(racePts, false);
+          multiplayer.sendGameEvent({
+            kind: 'progress',
+            detail: `Lap ${s.pLap}/3 · P${rank}`,
+          });
+        }
         if (s.pWp === 1) {
           if (s.pLap >= 3) {
             const totalMs = Date.now() - s.startedAt;
@@ -418,7 +434,7 @@ export function CarRacing({ onScoreSubmit, paused = false }: PlayableGameProps) 
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, trackIdx, onScoreSubmit]);
+  }, [phase, trackIdx, onScoreSubmit, multiplayer]);
 
   const bindTouchHold = (key: 'up' | 'down' | 'left' | 'right' | 'boost') => ({
     onPointerDown: () => {

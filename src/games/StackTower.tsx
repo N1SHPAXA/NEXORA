@@ -34,9 +34,9 @@ interface FloatingBurst {
   maxLife: number;
 }
 
-export function StackTower({ onScoreSubmit, paused = false }: PlayableGameProps) {
+export function StackTower({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
+  const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>(multiplayer ? 'playing' : 'menu');
   const [score, setScore] = useState(0);
   const [best, setBest] = useState(() => {
     try {
@@ -82,6 +82,13 @@ export function StackTower({ onScoreSubmit, paused = false }: PlayableGameProps)
     setPhase('playing');
     arcadeAudio.playClick();
   }
+
+  useEffect(() => {
+    if (multiplayer) {
+      startGame();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   const dropBlock = useCallback(() => {
     if (phase !== 'playing' || pausedRef.current) return;
@@ -162,6 +169,13 @@ export function StackTower({ onScoreSubmit, paused = false }: PlayableGameProps)
     }
 
     setScore(s.score);
+    if (multiplayer) {
+      multiplayer.reportScore(s.score * 25, false);
+      multiplayer.sendGameEvent({
+        kind: 'progress',
+        detail: `${s.stack.length - 1} blocks`,
+      });
+    }
     const nextTop = s.stack[s.stack.length - 1];
     const nextY = nextTop.y - BLOCK_H;
     const nextHue = (act.hue + 14) % 360;
@@ -180,7 +194,7 @@ export function StackTower({ onScoreSubmit, paused = false }: PlayableGameProps)
     if (nextY < H * 0.45) {
       s.targetCamY = H * 0.45 - nextY;
     }
-  }, [phase, onScoreSubmit]);
+  }, [phase, onScoreSubmit, multiplayer]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
