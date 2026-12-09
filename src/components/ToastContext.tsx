@@ -74,7 +74,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 ? 'border-emerald-500/40 bg-[#0D1915] text-emerald-200'
                 : t.type === 'error'
                   ? 'border-red-500/40 bg-[#1B1012] text-red-200'
-                  : 'border-cyan-500/40 bg-[#120E24] text-slate-100'
+                  : 'border-violet-400/40 bg-[#101320] text-slate-100'
             }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -83,7 +83,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               ) : t.type === 'error' ? (
                 <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
               ) : (
-                <Info className="h-4 w-4 text-cyan-400 shrink-0" />
+                <Info className="h-4 w-4 text-violet-400 shrink-0" />
               )}
               <span className="truncate">{t.message}</span>
             </div>
@@ -95,7 +95,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                     t.onAction?.();
                     dismiss(t.id);
                   }}
-                  className="rounded bg-cyan-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-cyan-400"
+                  className="rounded bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-violet-500"
                 >
                   {t.actionLabel}
                 </button>

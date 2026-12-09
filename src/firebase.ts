@@ -1,19 +1,32 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const isPlaceholder =
   !firebaseConfig.projectId ||
   firebaseConfig.projectId === 'remixed-project-id' ||
-  !firebaseConfig.firestoreDatabaseId ||
+  !firebaseConfig.apiKey ||
   firebaseConfig.firestoreDatabaseId === 'remixed-firestore-database-id';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const app: FirebaseApp | null = isPlaceholder
+  ? null
+  : getApps().length
+    ? getApp()
+    : initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
+const hasNamedDb =
+  Boolean(firebaseConfig.firestoreDatabaseId) &&
+  firebaseConfig.firestoreDatabaseId !== '(default)' &&
+  firebaseConfig.firestoreDatabaseId !== 'remixed-firestore-database-id';
+
+export const db: Firestore | null = app
+  ? hasNamedDb
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app)
+  : null;
+export const auth: Auth | null = app ? getAuth(app) : null;
+export const googleProvider: GoogleAuthProvider | null = app ? new GoogleAuthProvider() : null;
 export const isFirebaseConfigured = !isPlaceholder;
 export { firebaseConfig };
 
@@ -51,13 +64,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -70,7 +83,7 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
-  if (isPlaceholder) return false;
+  if (isPlaceholder || !db) return false;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -84,6 +97,6 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !isPlaceholder) {
   void testConnection();
 }

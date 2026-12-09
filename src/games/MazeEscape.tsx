@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, KeyRound, Eye } from 'lucide-react';
+import { RotateCcw, KeyRound, Eye, Compass } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import type { PlayableGameProps } from './GameProps';
 
@@ -39,11 +39,12 @@ function generateMaze(size: number): Cell[][] {
   return grid;
 }
 
-export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
+export function MazeEscape({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const [level, setLevel] = useState(1);
   const size = Math.min(23, 9 + (level - 1) * 3);
   const [maze, setMaze] = useState<Cell[][]>(() => generateMaze(9));
   const [pos, setPos] = useState<[number, number]>([0, 0]);
+  const [visitedTrail, setVisitedTrail] = useState<Set<string>>(() => new Set(['0,0']));
   const [keyPos, setKeyPos] = useState<[number, number]>([4, 4]);
   const [hasKey, setHasKey] = useState(false);
   const [torchMode, setTorchMode] = useState(false);
@@ -51,31 +52,44 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [cleared, setCleared] = useState(false);
   const startedAtRef = useRef(Date.now());
+  const pauseStartedRef = useRef<number | null>(null);
+  const touchStartRef = useRef<[number, number] | null>(null);
+
+  useEffect(() => {
+    if (paused && pauseStartedRef.current === null) {
+      pauseStartedRef.current = Date.now();
+    } else if (!paused && pauseStartedRef.current !== null) {
+      startedAtRef.current += Date.now() - pauseStartedRef.current;
+      pauseStartedRef.current = null;
+    }
+  }, [paused]);
 
   const initLevel = useCallback((lvl: number) => {
     const sz = Math.min(23, 9 + (lvl - 1) * 3);
     setLevel(lvl);
     setMaze(generateMaze(sz));
     setPos([0, 0]);
+    setVisitedTrail(new Set(['0,0']));
     setKeyPos([Math.floor(sz / 2), Math.floor(sz / 2)]);
     setHasKey(false);
     setMoves(0);
     setElapsedSec(0);
     setCleared(false);
     startedAtRef.current = Date.now();
+    pauseStartedRef.current = null;
   }, []);
 
   useEffect(() => {
-    if (cleared) return;
+    if (cleared || paused) return;
     const id = window.setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
     }, 1000);
     return () => clearInterval(id);
-  }, [cleared, level]);
+  }, [cleared, level, paused]);
 
   const step = useCallback(
     (dr: number, dc: number) => {
-      if (cleared) return;
+      if (cleared || paused) return;
       const [r, c] = pos;
       const cell = maze[r]?.[c];
       if (!cell) return;
@@ -89,6 +103,11 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
       if (nr < 0 || nr >= size || nc < 0 || nc >= size) return;
 
       setPos([nr, nc]);
+      setVisitedTrail((prev) => {
+        const next = new Set(prev);
+        next.add(`${nr},${nc}`);
+        return next;
+      });
       setMoves((m) => m + 1);
       arcadeAudio.playMove();
 
@@ -107,11 +126,12 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
         onScoreSubmit?.(pts, elapsedMs);
       }
     },
-    [cleared, pos, maze, size, hasKey, keyPos, level, moves, onScoreSubmit]
+    [cleared, paused, pos, maze, size, hasKey, keyPos, level, moves, onScoreSubmit]
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (paused) return;
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
         step(-1, 0);
@@ -128,7 +148,17 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [step]);
+  }, [step, paused]);
+
+  const targetCell: [number, number] = hasKey ? [size - 1, size - 1] : keyPos;
+  const dirLabel = (() => {
+    const dr = targetCell[0] - pos[0];
+    const dc = targetCell[1] - pos[1];
+    if (dr === 0 && dc === 0) return 'Here';
+    const vert = dr < 0 ? 'N' : dr > 0 ? 'S' : '';
+    const horiz = dc < 0 ? 'W' : dc > 0 ? 'E' : '';
+    return `${vert}${horiz}`;
+  })();
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">
@@ -140,6 +170,10 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
           </span>
         </div>
         <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-cyan-300 font-mono" title="Objective compass">
+            <Compass className="h-3.5 w-3.5" />
+            {dirLabel}
+          </span>
           <span className="text-slate-300">{moves} moves · {elapsedSec}s</span>
           <button
             type="button"
@@ -161,9 +195,23 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
         </div>
       </div>
 
-      <div className="relative w-full max-w-[540px] aspect-square rounded-xl border border-white/10 bg-[#0B0F19] p-3 shadow-xl">
+      <div
+        onTouchStart={(e) => {
+          if (!paused && e.touches[0]) touchStartRef.current = [e.touches[0].clientX, e.touches[0].clientY];
+        }}
+        onTouchEnd={(e) => {
+          if (paused || !touchStartRef.current || !e.changedTouches[0]) return;
+          const dx = e.changedTouches[0].clientX - touchStartRef.current[0];
+          const dy = e.changedTouches[0].clientY - touchStartRef.current[1];
+          touchStartRef.current = null;
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return;
+          if (Math.abs(dx) > Math.abs(dy)) step(0, dx > 0 ? 1 : -1);
+          else step(dy > 0 ? 1 : -1, 0);
+        }}
+        className="relative w-full max-w-[540px] aspect-square rounded-xl border border-white/10 bg-[#0B0F19] p-3 shadow-xl touch-none"
+      >
         <div
-          className="grid w-full h-full"
+          className={`grid w-full h-full transition-opacity ${paused ? 'opacity-10' : 'opacity-100'}`}
           style={{
             gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))`,
             gridTemplateRows: `repeat(${size}, minmax(0, 1fr))`,
@@ -172,10 +220,12 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
           {maze.map((row, r) =>
             row.map((cell, c) => {
               const dist = Math.hypot(r - pos[0], c - pos[1]);
-              const hidden = torchMode && dist > 3.2;
+              const hidden = torchMode && dist > 3.6;
+              const dim = torchMode && dist > 2.2 && !hidden;
               const isPlayer = pos[0] === r && pos[1] === c;
               const isKey = !hasKey && keyPos[0] === r && keyPos[1] === c;
               const isExit = r === size - 1 && c === size - 1;
+              const isTrail = visitedTrail.has(`${r},${c}`);
 
               return (
                 <button
@@ -192,24 +242,35 @@ export function MazeEscape({ onScoreSubmit }: PlayableGameProps) {
                     borderBottomWidth: cell.bottom ? 2 : 0,
                     borderLeftWidth: cell.left ? 2 : 0,
                   }}
-                  className={`relative flex items-center justify-center border-slate-500/70 ${
+                  className={`relative flex items-center justify-center border-cyan-400/35 ${
                     hidden
-                      ? 'bg-[#05070D] border-transparent'
+                      ? 'bg-[#04060C] border-transparent'
                       : isExit
                         ? hasKey
                           ? 'bg-emerald-500/25'
                           : 'bg-red-500/15'
-                        : 'bg-[#131B2E]'
+                        : dim
+                          ? 'bg-[#0B1120] border-slate-700/60'
+                          : 'bg-[#121C32]'
                   }`}
                 >
+                  {!hidden && isTrail && !isPlayer && !isKey && !isExit && (
+                    <span className="h-[22%] w-[22%] rounded-full bg-sky-400/25" />
+                  )}
                   {!hidden && isPlayer && (
-                    <span className="h-[62%] w-[62%] rounded-full bg-sky-400 shadow" />
+                    <span className="h-[64%] w-[64%] rounded-full bg-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.8)] ring-2 ring-white/50" />
                   )}
                   {!hidden && isKey && !isPlayer && (
-                    <KeyRound className="h-[60%] w-[60%] text-amber-400" />
+                    <KeyRound className="h-[62%] w-[62%] text-amber-400 drop-shadow-[0_0_6px_rgba(251,191,36,0.75)]" />
                   )}
                   {!hidden && isExit && !isPlayer && (
-                    <span className={`h-[56%] w-[56%] rounded-sm ${hasKey ? 'bg-emerald-400' : 'bg-red-400/60'}`} />
+                    <span
+                      className={`h-[58%] w-[58%] rounded-sm ${
+                        hasKey
+                          ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.75)]'
+                          : 'bg-red-400/60'
+                      }`}
+                    />
                   )}
                 </button>
               );

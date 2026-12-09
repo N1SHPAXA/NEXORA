@@ -98,13 +98,22 @@ const LEVELS: LevelDef[] = [
   },
 ];
 
-export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
+function circleRectDist(cx: number, cy: number, rx: number, ry: number, rw: number, rh: number): number {
+  const nearestX = Math.max(rx, Math.min(cx, rx + rw));
+  const nearestY = Math.max(ry, Math.min(cy, ry + rh));
+  return Math.hypot(cx - nearestX, cy - nearestY);
+}
+
+export function CarParkingMaster({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [levelIdx, setLevelIdx] = useState(0);
   const [damage, setDamage] = useState(0);
   const [score, setScore] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [phase, setPhase] = useState<'playing' | 'parked' | 'crashed' | 'won'>('playing');
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   const keysRef = useRef<Record<string, boolean>>({});
   const stateRef = useRef({
@@ -117,6 +126,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
     hitCooldown: 0,
     parkProgress: 0,
     elapsed: 0,
+    lastUiSec: 0,
+    minSensorDist: 99,
     totalScore: 0,
   });
 
@@ -132,6 +143,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
       hitCooldown: 0,
       parkProgress: 0,
       elapsed: 0,
+      lastUiSec: 0,
+      minSensorDist: 99,
       totalScore: resetScore ? 0 : stateRef.current.totalScore,
     };
     setLevelIdx(idx);
@@ -163,17 +176,36 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
     let raf = 0;
     let last = performance.now();
 
-    function rectOverlap(
-      cx: number,
-      cy: number,
-      cw: number,
-      ch: number,
-      rx: number,
-      ry: number,
-      rw: number,
-      rh: number
-    ) {
-      return cx - cw / 2 < rx + rw && cx + cw / 2 > rx && cy - ch / 2 < ry + rh && cy + ch / 2 > ry;
+    function checkRotatedCarCollision(x: number, y: number, angle: number, obstacles: Obstacle[]) {
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const samples = [-15, 0, 15];
+      const radius = 14.5;
+      let hit = false;
+      let nearestClearance = 999;
+
+      for (const offset of samples) {
+        const cx = x + cos * offset;
+        const cy = y + sin * offset;
+        if (cx - radius < 26 || cx + radius > W - 26 || cy - radius < 26 || cy + radius > H - 26) {
+          hit = true;
+          nearestClearance = 0;
+          break;
+        }
+        const wallDist = Math.min(cx - 26, W - 26 - cx, cy - 26, H - 26 - cy) - radius;
+        if (wallDist < nearestClearance) nearestClearance = wallDist;
+
+        for (const obs of obstacles) {
+          const d = circleRectDist(cx, cy, obs.x, obs.y, obs.w, obs.h) - radius;
+          if (d < nearestClearance) nearestClearance = d;
+          if (d < 0) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) break;
+      }
+      return { hit, clearance: Math.max(0, nearestClearance) };
     }
 
     function step(now: number) {
@@ -182,9 +214,13 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
       const lvl = LEVELS[levelIdx];
       const st = stateRef.current;
 
-      if (phase === 'playing') {
+      if (phase === 'playing' && !pausedRef.current) {
         st.elapsed += dt;
-        setElapsed(Math.floor(st.elapsed));
+        const uiSec = Math.floor(st.elapsed);
+        if (uiSec !== st.lastUiSec) {
+          st.lastUiSec = uiSec;
+          setElapsed(uiSec);
+        }
         if (st.hitCooldown > 0) st.hitCooldown = Math.max(0, st.hitCooldown - dt);
 
         const k = keysRef.current;
@@ -213,19 +249,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
         st.x += Math.cos(st.angle) * st.speed * dt;
         st.y += Math.sin(st.angle) * st.speed * dt;
 
-        // Check arena walls & obstacles using car bounding radius
-        let hit = false;
-        if (st.x < 42 || st.x > W - 42 || st.y < 42 || st.y > H - 42) {
-          hit = true;
-        } else {
-          const carBox = 30;
-          for (const obs of lvl.obstacles) {
-            if (rectOverlap(st.x, st.y, carBox, carBox, obs.x, obs.y, obs.w, obs.h)) {
-              hit = true;
-              break;
-            }
-          }
-        }
+        const { hit, clearance } = checkRotatedCarCollision(st.x, st.y, st.angle, lvl.obstacles);
+        st.minSensorDist = clearance;
 
         if (hit) {
           st.x = prevX;
@@ -248,9 +273,14 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
         const bayCx = lvl.bay.x + lvl.bay.w / 2;
         const bayCy = lvl.bay.y + lvl.bay.h / 2;
         const dist = Math.hypot(st.x - bayCx, st.y - bayCy);
-        const angleDiff = Math.abs(Math.atan2(Math.sin(st.angle - lvl.bay.targetAngle), Math.cos(st.angle - lvl.bay.targetAngle)));
+        const angleDiff = Math.abs(
+          Math.atan2(Math.sin(st.angle - lvl.bay.targetAngle), Math.cos(st.angle - lvl.bay.targetAngle))
+        );
         const angleFlipDiff = Math.abs(
-          Math.atan2(Math.sin(st.angle - (lvl.bay.targetAngle + Math.PI)), Math.cos(st.angle - (lvl.bay.targetAngle + Math.PI)))
+          Math.atan2(
+            Math.sin(st.angle - (lvl.bay.targetAngle + Math.PI)),
+            Math.cos(st.angle - (lvl.bay.targetAngle + Math.PI))
+          )
         );
         const aligned = Math.min(angleDiff, angleFlipDiff) < 0.24;
 
@@ -274,8 +304,7 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
       }
 
       // Draw scene
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext('2d');
+      const ctx = canvasRef.current?.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#141923';
         ctx.fillRect(0, 0, W, H);
@@ -304,7 +333,7 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
         // Target Parking Bay
         const bay = lvl.bay;
         ctx.save();
-        ctx.fillStyle = st.parkProgress > 0.1 ? 'rgba(16,185,129,0.22)' : 'rgba(56,189,248,0.12)';
+        ctx.fillStyle = st.parkProgress > 0.1 ? 'rgba(16,185,129,0.24)' : 'rgba(56,189,248,0.12)';
         ctx.fillRect(bay.x, bay.y, bay.w, bay.h);
         ctx.strokeStyle = st.parkProgress > 0.1 ? '#34d399' : '#38bdf8';
         ctx.lineWidth = 3;
@@ -321,6 +350,10 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
         // Obstacles
         for (const obs of lvl.obstacles) {
           if (obs.kind === 'car') {
+            ctx.fillStyle = 'rgba(0,0,0,0.35)';
+            ctx.beginPath();
+            ctx.roundRect(obs.x + 3, obs.y + 4, obs.w, obs.h, 6);
+            ctx.fill();
             ctx.fillStyle = obs.color || '#ef4444';
             ctx.beginPath();
             ctx.roundRect(obs.x, obs.y, obs.w, obs.h, 6);
@@ -345,10 +378,46 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
           }
         }
 
-        // Player car
+        // Proximity parking sensor ring if very close to an obstacle
+        if (st.minSensorDist < 22) {
+          const danger = st.minSensorDist < 8 ? 'rgba(239,68,68,0.6)' : 'rgba(251,191,36,0.45)';
+          ctx.strokeStyle = danger;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(st.x, st.y, 35, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Player car with steerable front wheels & headlight beams
         ctx.save();
         ctx.translate(st.x, st.y);
         ctx.rotate(st.angle);
+
+        // Headlight beams
+        const beamGrad = ctx.createLinearGradient(25, 0, 105, 0);
+        beamGrad.addColorStop(0, 'rgba(254, 240, 138, 0.28)');
+        beamGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(26, -12);
+        ctx.lineTo(105, -28);
+        ctx.lineTo(105, 28);
+        ctx.lineTo(26, 12);
+        ctx.closePath();
+        ctx.fill();
+
+        // Steerable front tires
+        for (const wy of [-17, 17]) {
+          ctx.save();
+          ctx.translate(16, wy);
+          ctx.rotate(st.steer * 0.18);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(-5, -2.5, 10, 5);
+          ctx.restore();
+        }
+
         // Shadow
         ctx.fillStyle = 'rgba(0,0,0,0.4)';
         ctx.beginPath();
@@ -470,7 +539,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
             onPointerDown={() => setHold('a', true)}
             onPointerUp={() => setHold('a', false)}
             onPointerLeave={() => setHold('a', false)}
-            className="h-12 w-14 rounded-lg bg-slate-800 active:bg-cyan-500 active:text-slate-950 border border-white/10 flex items-center justify-center text-white"
+            onPointerCancel={() => setHold('a', false)}
+            className="h-12 w-14 rounded-lg bg-slate-800 active:bg-cyan-500 active:text-slate-950 border border-white/10 flex items-center justify-center text-white touch-none"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
@@ -480,7 +550,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
             onPointerDown={() => setHold('d', true)}
             onPointerUp={() => setHold('d', false)}
             onPointerLeave={() => setHold('d', false)}
-            className="h-12 w-14 rounded-lg bg-slate-800 active:bg-cyan-500 active:text-slate-950 border border-white/10 flex items-center justify-center text-white"
+            onPointerCancel={() => setHold('d', false)}
+            className="h-12 w-14 rounded-lg bg-slate-800 active:bg-cyan-500 active:text-slate-950 border border-white/10 flex items-center justify-center text-white touch-none"
           >
             <ArrowRight className="h-5 w-5" />
           </button>
@@ -495,7 +566,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
             onPointerDown={() => setHold('s', true)}
             onPointerUp={() => setHold('s', false)}
             onPointerLeave={() => setHold('s', false)}
-            className="h-12 px-4 rounded-lg bg-slate-800 active:bg-amber-400 active:text-slate-950 border border-white/10 flex items-center gap-1 text-xs font-semibold text-white"
+            onPointerCancel={() => setHold('s', false)}
+            className="h-12 px-4 rounded-lg bg-slate-800 active:bg-amber-400 active:text-slate-950 border border-white/10 flex items-center gap-1 text-xs font-semibold text-white touch-none"
           >
             <ArrowDown className="h-4 w-4" />
             REV
@@ -506,7 +578,8 @@ export function CarParkingMaster({ onScoreSubmit }: PlayableGameProps) {
             onPointerDown={() => setHold('w', true)}
             onPointerUp={() => setHold('w', false)}
             onPointerLeave={() => setHold('w', false)}
-            className="h-12 px-4 rounded-lg bg-emerald-600 active:bg-emerald-400 active:text-slate-950 border border-white/10 flex items-center gap-1 text-xs font-semibold text-white"
+            onPointerCancel={() => setHold('w', false)}
+            className="h-12 px-4 rounded-lg bg-emerald-600 active:bg-emerald-400 active:text-slate-950 border border-white/10 flex items-center gap-1 text-xs font-semibold text-white touch-none"
           >
             <ArrowUp className="h-4 w-4" />
             GAS

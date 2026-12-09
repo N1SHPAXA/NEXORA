@@ -37,6 +37,9 @@ export async function signInWithFirebaseGoogle(): Promise<{
   displayName: string;
   idToken: string;
 }> {
+  if (!auth || !googleProvider) {
+    throw new Error('Firebase authentication is not connected. Please sign in with email or username.');
+  }
   const cred = await signInWithPopup(auth, googleProvider);
   const idToken = await cred.user.getIdToken();
   return {
@@ -48,6 +51,7 @@ export async function signInWithFirebaseGoogle(): Promise<{
 }
 
 export async function signOutFirebase(): Promise<void> {
+  if (!auth) return;
   await signOut(auth);
 }
 
@@ -67,6 +71,30 @@ export interface FirestoreTokenEvent {
   referenceId: string;
 }
 
+export async function checkExistingFirestoreBranchWallet(): Promise<{
+  exists: boolean;
+  balanceNx: number;
+}> {
+  if (!auth || !db) return { exists: false, balanceNx: 0 };
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return { exists: false, balanceNx: 0 };
+
+  const uid = sanitizeId(fbUser.uid, 128);
+  try {
+    const snap = await getDoc(doc(db, 'wallets', uid));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<FirestoreWalletSnapshot>;
+      return {
+        exists: true,
+        balanceNx: Math.max(0, Math.round(Number(data.balanceNx ?? 0))),
+      };
+    }
+  } catch {
+    // Non-blocking: fall back to server claim ledger if Firestore rules restrict read
+  }
+  return { exists: false, balanceNx: 0 };
+}
+
 export async function syncWalletToFirestore(
   nexusUser: UserProfile,
   syncedPlatformsCount: number,
@@ -74,6 +102,7 @@ export async function syncWalletToFirestore(
   amountNx = nexusUser.credits,
   platformName = 'NEXUS Web'
 ): Promise<void> {
+  if (!auth || !db) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
 
@@ -147,11 +176,11 @@ export async function syncBalanceSnapshotToFirestore(
   nexusUser: UserProfile,
   syncedPlatformsCount = 0
 ): Promise<boolean> {
+  if (!auth || !db) return false;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return false;
 
   const uid = sanitizeId(fbUser.uid, 128);
-  const walletPath = `wallets/${uid}`;
   const walletRef = doc(db, 'wallets', uid);
 
   const safeBalance = Math.max(0, Math.min(1_000_000_000, Math.round(nexusUser.credits)));
@@ -195,7 +224,7 @@ export async function syncBalanceSnapshotToFirestore(
     });
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, walletPath);
+    console.warn('Firestore balance snapshot skipped:', error instanceof Error ? error.message : error);
     return false;
   }
 }
@@ -210,6 +239,7 @@ export async function mirrorPlatformToFirestore(params: {
   totalTransferredNx?: number;
   isNew?: boolean;
 }): Promise<void> {
+  if (!auth || !db) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
 
@@ -250,6 +280,7 @@ export async function mirrorVoucherToFirestore(params: {
   status: 'active' | 'redeemed' | 'cancelled';
   redeemedByUid?: string;
 }): Promise<void> {
+  if (!auth || !db) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return;
 
@@ -286,6 +317,9 @@ export async function loadFirestoreWalletOverview(): Promise<{
   wallet: FirestoreWalletSnapshot | null;
   events: FirestoreTokenEvent[];
 }> {
+  if (!auth || !db) {
+    return { wallet: null, events: [] };
+  }
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) {
     return { wallet: null, events: [] };

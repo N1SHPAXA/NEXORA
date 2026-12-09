@@ -8,7 +8,16 @@ const H = 480;
 
 type Difficulty = 'easy' | 'medium' | 'pro';
 
-export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
+interface Confetti {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  life: number;
+}
+
+export function FootballPenalty({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [phase, setPhase] = useState<'menu' | 'aiming' | 'kicking' | 'over'>('menu');
   const [difficulty, setDifficulty] = useState<Difficulty>('medium');
@@ -17,18 +26,26 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
   const [saves, setSaves] = useState(0);
   const [banner, setBanner] = useState('');
 
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const resolveTimerRef = useRef<number | null>(null);
+
   const stateRef = useRef({
     ballX: W / 2,
     ballY: H - 72,
     ballScale: 1,
+    ballSpin: 0,
     targetX: W / 2,
     targetY: 160,
     startX: W / 2,
     startY: H - 72,
+    hoverAim: null as [number, number] | null,
     t: 0,
     keeperX: W / 2,
     keeperTargetX: W / 2,
     keeperDiveDir: 0,
+    netRipple: 0,
+    confetti: [] as Confetti[],
     resolved: false,
     round: 1,
     goals: 0,
@@ -36,12 +53,39 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
     startedAt: 0,
   });
 
+  function clearResolveTimer() {
+    if (resolveTimerRef.current !== null) {
+      window.clearTimeout(resolveTimerRef.current);
+      resolveTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    return () => clearResolveTimer();
+  }, []);
+
+  function resetShot() {
+    const s = stateRef.current;
+    s.ballX = W / 2;
+    s.ballY = H - 72;
+    s.ballScale = 1;
+    s.ballSpin = 0;
+    s.t = 0;
+    s.keeperX = W / 2;
+    s.keeperTargetX = W / 2;
+    s.keeperDiveDir = 0;
+    s.netRipple = 0;
+    s.resolved = false;
+  }
+
   function startMatch(diff: Difficulty = difficulty) {
+    clearResolveTimer();
     setDifficulty(diff);
     const s = stateRef.current;
     s.round = 1;
     s.goals = 0;
     s.saves = 0;
+    s.confetti = [];
     s.startedAt = Date.now();
     resetShot();
     setRound(1);
@@ -52,29 +96,20 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
     arcadeAudio.playClick();
   }
 
-  function resetShot() {
-    const s = stateRef.current;
-    s.ballX = W / 2;
-    s.ballY = H - 72;
-    s.ballScale = 1;
-    s.t = 0;
-    s.keeperX = W / 2;
-    s.keeperTargetX = W / 2;
-    s.keeperDiveDir = 0;
-    s.resolved = false;
+  function getCanvasCoords(clientX: number, clientY: number): [number, number] | null {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const r = canvas.getBoundingClientRect();
+    return [((clientX - r.left) / r.width) * W, ((clientY - r.top) / r.height) * H];
   }
 
   function shootAt(clientX: number, clientY: number) {
-    if (phase !== 'aiming') return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const r = canvas.getBoundingClientRect();
-    const x = ((clientX - r.left) / r.width) * W;
-    const y = ((clientY - r.top) / r.height) * H;
+    if (pausedRef.current || phase !== 'aiming') return;
+    const pt = getCanvasCoords(clientX, clientY);
+    if (!pt) return;
 
-    // Clamp target near goal frame area
-    const tx = Math.max(150, Math.min(W - 150, x));
-    const ty = Math.max(85, Math.min(245, y));
+    const tx = Math.max(150, Math.min(W - 150, pt[0]));
+    const ty = Math.max(85, Math.min(245, pt[1]));
 
     const s = stateRef.current;
     s.startX = W / 2;
@@ -84,7 +119,6 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
     s.t = 0;
     s.resolved = false;
 
-    // Goalkeeper AI reaction
     const accuracy = difficulty === 'easy' ? 0.25 : difficulty === 'medium' ? 0.5 : 0.72;
     if (Math.random() < accuracy) {
       s.keeperTargetX = tx + (Math.random() - 0.5) * 48;
@@ -109,78 +143,122 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
       last = now;
       const s = stateRef.current;
 
-      if (phase === 'kicking') {
-        s.t = Math.min(1, s.t + dt * 1.85);
-        const ease = 1 - Math.pow(1 - s.t, 2);
-        const curve = Math.sin(s.t * Math.PI) * ((s.targetX - W / 2) * 0.14);
-        s.ballX = s.startX + (s.targetX - s.startX) * ease + curve;
-        s.ballY = s.startY + (s.targetY - s.startY) * ease;
-        s.ballScale = 1 - 0.42 * ease;
-
-        const keeperSpd = difficulty === 'easy' ? 230 : difficulty === 'medium' ? 350 : 470;
-        const kDiff = s.keeperTargetX - s.keeperX;
-        if (Math.abs(kDiff) > 3) {
-          s.keeperX += Math.sign(kDiff) * Math.min(Math.abs(kDiff), keeperSpd * dt);
+      if (!pausedRef.current) {
+        s.netRipple = Math.max(0, s.netRipple - dt * 2.2);
+        for (const c of s.confetti) {
+          c.x += c.vx * dt;
+          c.y += c.vy * dt;
+          c.vy += 280 * dt;
+          c.life -= dt;
         }
+        s.confetti = s.confetti.filter((c) => c.life > 0);
 
-        if (s.t >= 1 && !s.resolved) {
-          s.resolved = true;
-          const insideGoal = s.targetX >= 176 && s.targetX <= W - 176 && s.targetY >= 100 && s.targetY <= 235;
-          const keeperCaught = Math.abs(s.targetX - s.keeperX) < 36 && s.targetY > 125;
+        if (phase === 'kicking') {
+          s.t = Math.min(1, s.t + dt * 1.85);
+          const ease = 1 - Math.pow(1 - s.t, 2);
+          const curve = Math.sin(s.t * Math.PI) * ((s.targetX - W / 2) * 0.14);
+          s.ballX = s.startX + (s.targetX - s.startX) * ease + curve;
+          s.ballY = s.startY + (s.targetY - s.startY) * ease;
+          s.ballScale = 1 - 0.42 * ease;
+          s.ballSpin += dt * 11;
 
-          if (!insideGoal) {
-            setBanner('WIDE / OVER!');
-            s.saves += 1;
-            setSaves(s.saves);
-            arcadeAudio.playHit();
-          } else if (keeperCaught) {
-            setBanner('SAVED BY KEEPER!');
-            s.saves += 1;
-            setSaves(s.saves);
-            arcadeAudio.playBounce();
-          } else {
-            setBanner('GOAL!');
-            s.goals += 1;
-            setGoals(s.goals);
-            arcadeAudio.playScore();
+          const keeperSpd = difficulty === 'easy' ? 230 : difficulty === 'medium' ? 350 : 470;
+          const kDiff = s.keeperTargetX - s.keeperX;
+          if (Math.abs(kDiff) > 3) {
+            s.keeperX += Math.sign(kDiff) * Math.min(Math.abs(kDiff), keeperSpd * dt);
           }
 
-          window.setTimeout(() => {
-            if (s.round >= 5) {
-              setPhase('over');
-              if (s.goals >= 3) arcadeAudio.playWin();
-              else arcadeAudio.playGameOver();
-              onScoreSubmit?.(s.goals * 200, Date.now() - s.startedAt);
+          if (s.t >= 1 && !s.resolved) {
+            s.resolved = true;
+            const insideGoal = s.targetX >= 176 && s.targetX <= W - 176 && s.targetY >= 100 && s.targetY <= 235;
+            const keeperCaught = Math.abs(s.targetX - s.keeperX) < 36 && s.targetY > 125;
+
+            if (!insideGoal) {
+              setBanner('WIDE / OVER!');
+              s.saves += 1;
+              setSaves(s.saves);
+              arcadeAudio.playHit();
+            } else if (keeperCaught) {
+              setBanner('SAVED BY KEEPER!');
+              s.saves += 1;
+              setSaves(s.saves);
+              arcadeAudio.playBounce();
             } else {
-              s.round += 1;
-              setRound(s.round);
-              resetShot();
-              setBanner('');
-              setPhase('aiming');
+              setBanner('GOAL!');
+              s.goals += 1;
+              s.netRipple = 1;
+              const palette = ['#10B981', '#FBBF24', '#38BDF8', '#FFFFFF'];
+              for (let i = 0; i < 24; i++) {
+                s.confetti.push({
+                  x: s.targetX,
+                  y: s.targetY,
+                  vx: (Math.random() - 0.5) * 240,
+                  vy: -80 - Math.random() * 160,
+                  color: palette[i % palette.length],
+                  life: 0.9,
+                });
+              }
+              setGoals(s.goals);
+              arcadeAudio.playScore();
             }
-          }, 950);
+
+            clearResolveTimer();
+            resolveTimerRef.current = window.setTimeout(() => {
+              resolveTimerRef.current = null;
+              if (s.round >= 5) {
+                setPhase('over');
+                if (s.goals >= 3) arcadeAudio.playWin();
+                else arcadeAudio.playGameOver();
+                onScoreSubmit?.(s.goals * 200, Date.now() - s.startedAt);
+              } else {
+                s.round += 1;
+                setRound(s.round);
+                resetShot();
+                setBanner('');
+                setPhase('aiming');
+              }
+            }, 950);
+          }
         }
       }
 
       const ctx = canvasRef.current?.getContext('2d');
       if (ctx) {
-        // Stadium night sky
-        ctx.fillStyle = '#0B1324';
+        // Stadium night sky & floodlight beams
+        ctx.fillStyle = '#091122';
         ctx.fillRect(0, 0, W, 195);
+        for (const lx of [140, W - 140]) {
+          const beam = ctx.createRadialGradient(lx, 20, 8, lx, 160, 220);
+          beam.addColorStop(0, 'rgba(226, 232, 240, 0.22)');
+          beam.addColorStop(1, 'rgba(226, 232, 240, 0)');
+          ctx.fillStyle = beam;
+          ctx.fillRect(0, 0, W, 240);
+          ctx.fillStyle = '#F8FAFC';
+          ctx.fillRect(lx - 14, 14, 28, 7);
+        }
 
-        // Pitch turf
+        // Pitch turf & mowed grass stripes
         const pitch = ctx.createLinearGradient(0, 195, 0, H);
-        pitch.addColorStop(0, '#166534');
+        pitch.addColorStop(0, '#15803D');
         pitch.addColorStop(1, '#14532D');
         ctx.fillStyle = pitch;
         ctx.fillRect(0, 195, W, H - 195);
+        ctx.fillStyle = 'rgba(255,255,255,0.04)';
+        for (let y = 210; y < H; y += 44) {
+          ctx.fillRect(0, y, W, 22);
+        }
 
-        // Penalty box lines
-        ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+        // Penalty box lines & penalty spot
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
         ctx.lineWidth = 3;
         ctx.strokeRect(120, 235, W - 240, 210);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(W / 2, H - 72, 4, 0, Math.PI * 2);
+        ctx.fill();
 
-        // Goal net
+        // Goal net with ripple
+        const rip = Math.sin(now * 0.03) * s.netRipple * 8;
         ctx.fillStyle = 'rgba(255,255,255,0.08)';
         ctx.fillRect(174, 100, W - 348, 135);
         ctx.strokeStyle = 'rgba(255,255,255,0.22)';
@@ -188,13 +266,13 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
         for (let gx = 190; gx < W - 180; gx += 20) {
           ctx.beginPath();
           ctx.moveTo(gx, 100);
-          ctx.lineTo(gx, 235);
+          ctx.quadraticCurveTo(gx + rip, 168, gx, 235);
           ctx.stroke();
         }
         for (let gy = 118; gy < 235; gy += 18) {
           ctx.beginPath();
           ctx.moveTo(174, gy);
-          ctx.lineTo(W - 174, gy);
+          ctx.quadraticCurveTo(W / 2, gy + rip * 0.6, W - 174, gy);
           ctx.stroke();
         }
 
@@ -207,6 +285,21 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
         ctx.lineTo(W - 174, 100);
         ctx.lineTo(W - 174, 235);
         ctx.stroke();
+
+        // Hover aim reticle
+        if (phase === 'aiming' && s.hoverAim) {
+          const ax = Math.max(150, Math.min(W - 150, s.hoverAim[0]));
+          const ay = Math.max(85, Math.min(245, s.hoverAim[1]));
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(ax, ay, 14, 0, Math.PI * 2);
+          ctx.moveTo(ax - 20, ay);
+          ctx.lineTo(ax + 20, ay);
+          ctx.moveTo(ax, ay - 20);
+          ctx.lineTo(ax, ay + 20);
+          ctx.stroke();
+        }
 
         // Goalkeeper
         ctx.save();
@@ -222,7 +315,6 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
         ctx.beginPath();
         ctx.arc(0, -34, 11, 0, Math.PI * 2);
         ctx.fill();
-        // Gloves
         ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
         ctx.arc(-26, -12, 7, 0, Math.PI * 2);
@@ -230,18 +322,36 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
         ctx.fill();
         ctx.restore();
 
-        // Ball
+        // Confetti
+        for (const c of s.confetti) {
+          ctx.fillStyle = c.color;
+          ctx.fillRect(c.x - 3, c.y - 3, 6, 6);
+        }
+
+        // Ball shadow & soccer ball
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.beginPath();
+        ctx.ellipse(s.ballX, s.ballY + 18 * s.ballScale, 15 * s.ballScale, 6 * s.ballScale, 0, 0, Math.PI * 2);
+        ctx.fill();
+
         ctx.save();
         ctx.translate(s.ballX, s.ballY);
         ctx.scale(s.ballScale, s.ballScale);
+        ctx.rotate(s.ballSpin);
         ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
         ctx.arc(0, 0, 18, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#0F172A';
         ctx.beginPath();
-        ctx.arc(0, 0, 6, 0, Math.PI * 2);
+        ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
         ctx.fill();
+        for (let i = 0; i < 5; i++) {
+          const a = (i * Math.PI * 2) / 5;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * 12, Math.sin(a) * 12, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       }
 
@@ -264,7 +374,14 @@ export function FootballPenalty({ onScoreSubmit }: PlayableGameProps) {
           ref={canvasRef}
           width={W}
           height={H}
-          onClick={(e) => shootAt(e.clientX, e.clientY)}
+          onPointerMove={(e) => {
+            const pt = getCanvasCoords(e.clientX, e.clientY);
+            if (pt) stateRef.current.hoverAim = pt;
+          }}
+          onPointerLeave={() => {
+            stateRef.current.hoverAim = null;
+          }}
+          onPointerDown={(e) => shootAt(e.clientX, e.clientY)}
           className="w-full h-full block cursor-crosshair"
         />
 

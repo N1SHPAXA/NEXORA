@@ -50,7 +50,54 @@ export interface UserProfile {
   activity_visibility?: ActivityVisibility;
   allow_invites?: boolean;
   firebase_uid?: string | null;
+  branch_id?: string;
+  origin_platform?: string;
+  nepexo_first_login_claimed?: boolean;
   created_at: string;
+}
+
+export interface NepexoPlatformRecord {
+  id: string;
+  branch_id: string;
+  platform_name: string;
+  platform_slug: string;
+  platform_type: 'web' | 'game_engine' | 'mobile' | 'bot';
+  allowed_origin: string;
+  firebase_project_id: string | null;
+  api_key_prefix: string;
+  status: 'active' | 'revoked';
+  total_transferred_nx: number;
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NepexoBridgeVoucher {
+  id: string;
+  branch_id: string;
+  voucher_code: string;
+  amount_nx: number;
+  source_platform: string;
+  target_platform: string;
+  status: 'active' | 'redeemed' | 'cancelled';
+  redeemed_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NepexoOverviewResponse {
+  branchId: string;
+  platformSlug: string;
+  tokenSymbol: 'NEX';
+  firstLoginRewardAmount: number;
+  firstLoginClaimed: boolean;
+  claimInfo: {
+    first_platform: string;
+    reward_amount: number;
+    claimed_at: string;
+  } | null;
+  platforms: NepexoPlatformRecord[];
+  vouchers: NepexoBridgeVoucher[];
 }
 
 export interface GameRecord {

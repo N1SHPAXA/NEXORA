@@ -2,14 +2,20 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { X, Lock } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
-import { signInWithFirebaseGoogle } from '../services/firebaseBridge';
+import { checkExistingFirestoreBranchWallet, signInWithFirebaseGoogle } from '../services/firebaseBridge';
 import { isFirebaseConfigured } from '../firebase';
+import { NexusMark } from './NexusLogo';
 import type { UserProfile } from '../types';
+
+export interface AuthRewardInfo {
+  firstLoginReward?: boolean;
+  rewardGranted?: number;
+}
 
 interface Props {
   initialMode?: 'login' | 'signup';
   onClose: () => void;
-  onSuccess: (user: UserProfile) => void;
+  onSuccess: (user: UserProfile, rewardInfo?: AuthRewardInfo) => void;
 }
 
 export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) {
@@ -35,18 +41,35 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
+    const trimmedEmail = email.trim();
+    const trimmedUsername = username.trim();
+    if (!trimmedEmail || !password) {
+      setError('Please enter your credentials.');
+      return;
+    }
     setLoading(true);
     try {
       const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-      const body = mode === 'signup' ? { email, username, password } : { email, password };
+      const body =
+        mode === 'signup'
+          ? { email: trimmedEmail, username: trimmedUsername, password }
+          : { email: trimmedEmail, password };
 
-      const res = await apiRequest<{ token: string; user: UserProfile }>(endpoint, {
+      const res = await apiRequest<{
+        token: string;
+        user: UserProfile;
+        firstLoginReward?: boolean;
+        rewardGranted?: number;
+      }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
       });
       setAuthToken(res.token);
       arcadeAudio.playClick();
-      onSuccess(res.user);
+      onSuccess(res.user, {
+        firstLoginReward: res.firstLoginReward,
+        rewardGranted: res.rewardGranted,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
@@ -59,13 +82,25 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
     setLoading(true);
     try {
       const { idToken } = await signInWithFirebaseGoogle();
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/firebase', {
+      const walletCheck = await checkExistingFirestoreBranchWallet();
+      const res = await apiRequest<{
+        token: string;
+        user: UserProfile;
+        firstLoginReward?: boolean;
+        rewardGranted?: number;
+      }>('/api/auth/firebase', {
         method: 'POST',
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({
+          idToken,
+          hasExistingBranchWallet: walletCheck.exists,
+        }),
       });
       setAuthToken(res.token);
       arcadeAudio.playClick();
-      onSuccess(res.user);
+      onSuccess(res.user, {
+        firstLoginReward: res.firstLoginReward,
+        rewardGranted: res.rewardGranted,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google Firebase sign-in failed');
     } finally {
@@ -75,7 +110,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           arcadeAudio.playMenuClose();
@@ -86,24 +121,19 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
       <div
         role="dialog"
         aria-modal="true"
-        className="animate-modal-enter w-full max-w-md rounded-2xl border border-white/10 bg-[#121827] p-6 shadow-2xl"
+        className="animate-modal-enter w-full max-w-md rounded-2xl border border-violet-400/20 bg-[#101320] p-6 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)]"
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-4">
           <div className="flex items-center gap-3">
-            <img
-              src="/assets/aistudio/NEXUS_466b088c.jpeg"
-              alt="NEXUS"
-              referrerPolicy="no-referrer"
-              className="h-10 w-10 rounded-xl object-cover border border-white/15 shrink-0"
-            />
+            <NexusMark size="md" animated />
             <div>
               <h2 className="font-display text-xl font-bold text-white">
                 {mode === 'login' ? 'Sign in to NEXUS' : 'Create NEXUS Account'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
                 {mode === 'login'
-                  ? 'Add friends, play multiplayer, and track your NEX balance.'
-                  : 'New accounts receive 500 starter NEX to publish custom games.'}
+                  ? 'Sign in across the Nepexo branch and track your shared NEX balance.'
+                  : 'First-time Nepexo branch logins receive 351 NEX once (0 extra on sibling platforms).'}
               </p>
             </div>
           </div>
@@ -120,15 +150,17 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
           </button>
         </div>
 
-        <div className="mt-4 flex rounded-xl bg-slate-950 p-1 border border-white/5">
+        <div className="mt-4 flex rounded-xl bg-[#070910] p-1 border border-white/5">
           <button
             type="button"
             onClick={() => {
               setMode('login');
               setError('');
             }}
-            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
-              mode === 'login' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-all ${
+              mode === 'login'
+                ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             Sign In
@@ -139,8 +171,10 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               setMode('signup');
               setError('');
             }}
-            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
-              mode === 'signup' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-all ${
+              mode === 'signup'
+                ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             Create Account
@@ -164,7 +198,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={mode === 'login' ? 'player@example.com or username' : 'player@example.com'}
-              className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-xl border border-white/10 bg-[#070910] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
             />
           </div>
 
@@ -179,7 +213,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="ArcadeAce_01"
-                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                className="w-full rounded-xl border border-white/10 bg-[#070910] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
               />
             </div>
           )}
@@ -189,18 +223,18 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             <input
               type="password"
               required
-              minLength={8}
+              minLength={mode === 'signup' ? 8 : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 8 characters"
-              className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              placeholder={mode === 'signup' ? 'Minimum 8 characters' : 'Enter your password'}
+              className="w-full rounded-xl border border-white/10 bg-[#070910] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-60 transition-colors"
+            className="nexus-cta-primary w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 px-4 py-2.5 text-sm font-bold text-white shadow-[0_8px_22px_-6px_rgba(124,58,237,0.7)] disabled:opacity-60 transition-all"
           >
             <Lock className="h-4 w-4" />
             <span>
@@ -208,7 +242,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                 ? 'Verifying...'
                 : mode === 'login'
                   ? 'Sign In'
-                  : 'Create Account & Claim 500 NEX'}
+                  : 'Create Account & Claim 351 NEX'}
             </span>
           </button>
         </form>
@@ -226,7 +260,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
               type="button"
               disabled={loading}
               onClick={handleGoogleAuth}
-              className="mt-2 w-full flex items-center justify-center gap-2.5 rounded-xl border border-white/15 bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/5 disabled:opacity-60 transition-colors"
+              className="mt-2 w-full flex items-center justify-center gap-2.5 rounded-xl border border-white/15 bg-[#070910] px-4 py-2.5 text-sm font-semibold text-white hover:border-violet-400/40 hover:bg-white/5 disabled:opacity-60 transition-colors"
             >
               <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path

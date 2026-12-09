@@ -1,24 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
+  Gamepad2,
   Heart,
+  Loader2,
   LogOut,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   RotateCcw,
   Trophy,
   User,
   Users,
   Volume2,
   VolumeX,
-  Gamepad2,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import { multiplayerClient, type NexusHubSnapshot } from '../services/multiplayerClient';
 import { GameRegistry } from '../games/GameRegistry';
 import type { MultiplayerMatchContext } from '../games/GameProps';
+import { ErrorBoundary } from './ErrorBoundary';
 import { GameCard } from './GameCard';
 import { MultiplayerLobbyPanel } from './MultiplayerLobbyPanel';
 import { useToast } from './ToastContext';
@@ -55,12 +60,17 @@ export function GameDetailView({
 }: Props) {
   const { pushToast } = useToast();
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const instructionsRef = useRef<HTMLElement | null>(null);
   const recordedPlayForIdRef = useRef<string | null>(null);
   const finishedSoundKeyRef = useRef<string | null>(null);
 
   const [muted, setMuted] = useState(arcadeAudio.muted);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [runKey, setRunKey] = useState(0);
+  const [stageLoading, setStageLoading] = useState(true);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [playsCount, setPlaysCount] = useState(game.plays_count);
   const [playMode, setPlayMode] = useState<'solo' | 'multiplayer'>(initialMode);
   const [hub, setHub] = useState<NexusHubSnapshot>(() => multiplayerClient.getSnapshot());
@@ -74,9 +84,13 @@ export function GameDetailView({
   useEffect(() => {
     setPlaysCount(game.plays_count);
     setLatestScore(0);
+    setPaused(false);
+    setStageLoading(true);
+    const loadTimer = window.setTimeout(() => setStageLoading(false), 180);
     arcadeAudio.playGameLoad();
     multiplayerClient.updateActivity(game.id, game.title);
     return () => {
+      window.clearTimeout(loadTimer);
       multiplayerClient.updateActivity(null, null);
     };
   }, [game.id, game.title]);
@@ -118,13 +132,17 @@ export function GameDetailView({
 
   useEffect(() => {
     let active = true;
+    setLeaderboardError(null);
     apiRequest<{ game: GameRecord; leaderboard: LeaderboardEntry[] }>(`/api/games/${game.id}`)
       .then((res) => {
         if (!active) return;
         setLeaderboard(res.leaderboard || []);
         setPlaysCount(res.game.plays_count);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!active) return;
+        setLeaderboardError(err instanceof Error ? err.message : 'Unable to load leaderboard.');
+      });
 
     if (recordedPlayForIdRef.current !== game.id) {
       recordedPlayForIdRef.current = game.id;
@@ -152,10 +170,51 @@ export function GameDetailView({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'BUTTON' ||
+          target.tagName === 'A' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const isActivelyPlaying = playMode === 'solo' || activeRoom?.status === 'playing';
+      if (isActivelyPlaying && (e.key === ' ' || e.key.startsWith('Arrow'))) {
+        e.preventDefault();
+      }
+      if ((e.key === 'p' || e.key === 'P') && playMode === 'solo') {
+        e.preventDefault();
+        setPaused((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [playMode, activeRoom?.status]);
+
   function toggleMute() {
     const next = !muted;
     arcadeAudio.muted = next;
     setMuted(next);
+  }
+
+  function handleRestartWorkspaceGame() {
+    arcadeAudio.playClick();
+    setPaused(false);
+    setStageLoading(true);
+    setRunKey((k) => k + 1);
+    window.setTimeout(() => setStageLoading(false), 150);
+  }
+
+  function handleTogglePause() {
+    if (playMode === 'multiplayer' && activeRoom) return;
+    arcadeAudio.playClick();
+    setPaused((p) => !p);
   }
 
   async function toggleFullscreen() {
@@ -172,31 +231,43 @@ export function GameDetailView({
     }
   }
 
-  async function handleScoreSubmit(score: number, timeMs?: number) {
-    setLatestScore(score);
-    if (activeRoom && activeRoom.status === 'playing') {
-      multiplayerClient.reportScore(score, false);
-    }
-    if (!user || score <= 0) return;
-    try {
-      const res = await apiRequest<{
-        ok: boolean;
-        awardedNex: number;
-        credits: number;
-      }>(`/api/games/${game.id}/score`, {
-        method: 'POST',
-        body: JSON.stringify({ score, timeMs, claimReward: true }),
-      });
-      if (res.awardedNex > 0) {
-        onBalanceUpdate(res.credits);
-        pushToast(`+${res.awardedNex} NEX score milestone reward!`, 'success');
+  const activeRoomRef = useRef(activeRoom);
+  activeRoomRef.current = activeRoom;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const onBalanceUpdateRef = useRef(onBalanceUpdate);
+  onBalanceUpdateRef.current = onBalanceUpdate;
+  const pushToastRef = useRef(pushToast);
+  pushToastRef.current = pushToast;
+
+  const handleScoreSubmit = useCallback(
+    async (score: number, timeMs?: number) => {
+      setLatestScore(score);
+      if (activeRoomRef.current && activeRoomRef.current.status === 'playing') {
+        multiplayerClient.reportScore(score, false);
       }
-      const detail = await apiRequest<{ leaderboard: LeaderboardEntry[] }>(`/api/games/${game.id}`);
-      setLeaderboard(detail.leaderboard || []);
-    } catch {
-      // Non-blocking leaderboard sync
-    }
-  }
+      if (!userRef.current || score <= 0) return;
+      try {
+        const res = await apiRequest<{
+          ok: boolean;
+          awardedNex: number;
+          credits: number;
+        }>(`/api/games/${game.id}/score`, {
+          method: 'POST',
+          body: JSON.stringify({ score, timeMs, claimReward: true }),
+        });
+        if (res.awardedNex > 0) {
+          onBalanceUpdateRef.current(res.credits);
+          pushToastRef.current(`+${res.awardedNex} NEX score milestone reward!`, 'success');
+        }
+        const detail = await apiRequest<{ leaderboard: LeaderboardEntry[] }>(`/api/games/${game.id}`);
+        setLeaderboard(detail.leaderboard || []);
+      } catch {
+        // Non-blocking leaderboard sync
+      }
+    },
+    [game.id]
+  );
 
   const mpContext = useMemo<MultiplayerMatchContext | null>(() => {
     if (
@@ -317,6 +388,47 @@ export function GameDetailView({
             <Heart className={`h-4 w-4 ${game.favorited ? 'fill-rose-400 text-rose-400' : ''}`} />
             <span>{game.favorited ? 'Favorited' : 'Favorite'}</span>
           </button>
+
+          {playMode === 'solo' && (
+            <>
+              <button
+                type="button"
+                onClick={handleTogglePause}
+                aria-label={paused ? 'Resume game' : 'Pause game'}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                  paused
+                    ? 'border-amber-400/50 bg-amber-400/20 text-amber-200'
+                    : 'border-white/10 bg-[#121827] hover:bg-white/10 text-slate-200'
+                }`}
+              >
+                {paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                <span className="hidden sm:inline">{paused ? 'Resume' : 'Pause'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRestartWorkspaceGame}
+                aria-label="Restart game"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#121827] hover:bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span className="hidden sm:inline">Restart</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              arcadeAudio.playClick();
+              instructionsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            aria-label="Jump to instructions"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#121827] hover:bg-white/10 px-3 py-2 text-xs font-semibold text-slate-200"
+          >
+            <BookOpen className="h-4 w-4 text-emerald-400" />
+            <span className="hidden md:inline">Rules</span>
+          </button>
+
           <button
             type="button"
             onClick={toggleMute}
@@ -341,7 +453,7 @@ export function GameDetailView({
       {/* Playable Game Viewport or Multiplayer Lobby */}
       <div
         ref={stageRef}
-        className="rounded-2xl border border-white/10 bg-[#0B0F1A] p-3 sm:p-5 flex flex-col items-center justify-center shadow-2xl gap-4"
+        className="relative rounded-2xl border border-white/10 bg-[#0B0F1A] p-3 sm:p-5 flex flex-col items-center justify-center shadow-2xl gap-4 min-h-[380px]"
       >
         {playMode === 'multiplayer' &&
         (!activeRoom || activeRoom.status === 'waiting' || activeRoom.status === 'countdown') ? (
@@ -479,23 +591,81 @@ export function GameDetailView({
               </div>
             )}
 
-            <GameRegistry
-              key={
-                mpContext
-                  ? `${game.id}-${mpContext.roomCode}-${mpContext.matchSeed}`
-                  : game.id
-              }
-              game={game}
-              multiplayer={mpContext}
-              onScoreSubmit={handleScoreSubmit}
-            />
+            <ErrorBoundary
+              inline
+              resetKey={`${game.id}-${runKey}-${mpContext?.roomCode || 'solo'}`}
+              onReset={handleRestartWorkspaceGame}
+              onBackToLibrary={onBack}
+            >
+              <div className="relative w-full flex flex-col items-center">
+                <GameRegistry
+                  key={
+                    mpContext
+                      ? `${game.id}-${mpContext.roomCode}-${mpContext.matchSeed}`
+                      : `${game.id}-run-${runKey}`
+                  }
+                  game={game}
+                  multiplayer={mpContext}
+                  paused={playMode === 'solo' ? paused : false}
+                  onTogglePause={handleTogglePause}
+                  onScoreSubmit={handleScoreSubmit}
+                />
+
+                {playMode === 'solo' && paused && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center rounded-xl bg-[#070A13]/85 backdrop-blur-sm p-6 text-center">
+                    <h3 className="font-display text-2xl font-bold text-white">Game Paused</h3>
+                    <p className="mt-1 text-xs text-slate-300">
+                      Press P or click Resume to continue playing {game.title}.
+                    </p>
+                    <div className="mt-5 flex flex-wrap justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleTogglePause}
+                        className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950"
+                      >
+                        <Play className="h-4 w-4" />
+                        <span>Resume</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRestartWorkspaceGame}
+                        className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-slate-900 hover:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-white"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        <span>Restart</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onBack}
+                        className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-slate-900 hover:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200"
+                      >
+                        <ArrowLeft className="h-4 w-4" />
+                        <span>Library</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {stageLoading && (
+                  <div className="absolute inset-0 z-30 flex flex-col items-center justify-center rounded-xl bg-[#070A13]/92 text-center">
+                    <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />
+                    <span className="mt-2 text-xs font-semibold text-slate-300">
+                      Launching {game.title}...
+                    </span>
+                  </div>
+                )}
+              </div>
+            </ErrorBoundary>
           </>
         )}
       </div>
 
       {/* Instructions + Leaderboard */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="lg:col-span-2 rounded-2xl border border-white/10 bg-[#121827] p-5 space-y-4">
+        <section
+          ref={instructionsRef}
+          className="lg:col-span-2 rounded-2xl border border-white/10 bg-[#121827] p-5 space-y-4"
+        >
           <div className="flex items-center gap-2 text-white font-display font-bold text-lg">
             <Gamepad2 className="h-5 w-5 text-cyan-400" />
             <h2>How to Play</h2>
@@ -524,7 +694,9 @@ export function GameDetailView({
             <Trophy className="h-5 w-5 text-amber-400" />
             <h2>Top Scores</h2>
           </div>
-          {leaderboard.length === 0 ? (
+          {leaderboardError ? (
+            <p className="text-xs text-rose-300 py-4">{leaderboardError}</p>
+          ) : leaderboard.length === 0 ? (
             <p className="text-xs text-slate-400 py-4">
               {user
                 ? 'Be the first to set a high score on this title.'

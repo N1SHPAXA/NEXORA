@@ -1,3 +1,4 @@
+import { useCallback, useRef } from 'react';
 import type { GameRecord } from '../types';
 import type { PlayableGameProps } from './GameProps';
 import { NexusPingPong } from './NexusPingPong';
@@ -21,45 +22,76 @@ interface RegistryProps extends PlayableGameProps {
   game: GameRecord;
 }
 
-export function GameRegistry({ game, onScoreSubmit, multiplayer }: RegistryProps) {
-  const wrappedScoreSubmit = (score: number, timeMs?: number) => {
-    onScoreSubmit?.(score, timeMs);
-    if (multiplayer && game.slug !== 'nexus-chess' && game.slug !== 'nexus-ping-pong') {
-      multiplayer.reportScore(score, true);
+export function GameRegistry({
+  game,
+  onScoreSubmit,
+  multiplayer,
+  paused = false,
+  onTogglePause,
+}: RegistryProps) {
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
+  const slugRef = useRef(game.slug);
+  slugRef.current = game.slug;
+
+  const wrappedScoreSubmit = useCallback((score: number, timeMs?: number) => {
+    onScoreSubmitRef.current?.(score, timeMs);
+    if (
+      multiplayerRef.current &&
+      slugRef.current !== 'nexus-chess' &&
+      slugRef.current !== 'nexus-ping-pong'
+    ) {
+      multiplayerRef.current.reportScore(score, true);
     }
-  };
+  }, []);
 
   switch (game.slug) {
     case 'nexus-ping-pong':
-      return <NexusPingPong onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} />;
+      return (
+        <NexusPingPong
+          onScoreSubmit={wrappedScoreSubmit}
+          multiplayer={multiplayer}
+          paused={paused}
+          onTogglePause={onTogglePause}
+        />
+      );
     case 'nexus-chess':
-      return <NexusChess onScoreSubmit={wrappedScoreSubmit} multiplayer={multiplayer} />;
+      return (
+        <NexusChess
+          onScoreSubmit={wrappedScoreSubmit}
+          multiplayer={multiplayer}
+          paused={paused}
+          onTogglePause={onTogglePause}
+        />
+      );
     case 'truck-simulator':
-      return <TruckSimulator onScoreSubmit={wrappedScoreSubmit} />;
+      return <TruckSimulator onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'car-racing':
-      return <CarRacing onScoreSubmit={wrappedScoreSubmit} />;
+      return <CarRacing onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'stack-tower':
-      return <StackTower onScoreSubmit={wrappedScoreSubmit} />;
+      return <StackTower onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'game-2048':
-      return <Game2048 onScoreSubmit={wrappedScoreSubmit} />;
+      return <Game2048 onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'snake-arena':
-      return <SnakeArena onScoreSubmit={wrappedScoreSubmit} />;
+      return <SnakeArena onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'flappy-challenge':
-      return <FlappyChallenge onScoreSubmit={wrappedScoreSubmit} />;
+      return <FlappyChallenge onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'basketball-hoops':
-      return <BasketballHoops onScoreSubmit={wrappedScoreSubmit} />;
+      return <BasketballHoops onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'football-penalty':
-      return <FootballPenalty onScoreSubmit={wrappedScoreSubmit} />;
+      return <FootballPenalty onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'space-shooter':
-      return <SpaceShooter onScoreSubmit={wrappedScoreSubmit} />;
+      return <SpaceShooter onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'maze-escape':
-      return <MazeEscape onScoreSubmit={wrappedScoreSubmit} />;
+      return <MazeEscape onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'car-parking-master':
-      return <CarParkingMaster onScoreSubmit={wrappedScoreSubmit} />;
+      return <CarParkingMaster onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'memory-match':
-      return <MemoryMatch onScoreSubmit={wrappedScoreSubmit} />;
+      return <MemoryMatch onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     case 'bubble-shooter':
-      return <BubbleShooter onScoreSubmit={wrappedScoreSubmit} />;
+      return <BubbleShooter onScoreSubmit={wrappedScoreSubmit} paused={paused} onTogglePause={onTogglePause} />;
     default:
       if (game.blueprint) {
         return (
@@ -67,6 +99,8 @@ export function GameRegistry({ game, onScoreSubmit, multiplayer }: RegistryProps
             blueprint={game.blueprint}
             title={game.title}
             onScoreSubmit={wrappedScoreSubmit}
+            paused={paused}
+            onTogglePause={onTogglePause}
           />
         );
       }

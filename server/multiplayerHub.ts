@@ -132,6 +132,22 @@ export function sendToUser(userId: string, payload: unknown) {
   }
 }
 
+export function updateSessionUsername(userId: string, nextUsername: string) {
+  const set = userSockets.get(userId);
+  if (!set) return;
+  for (const ws of set) {
+    const meta = socketMeta.get(ws);
+    if (meta) meta.username = nextUsername;
+  }
+  for (const room of rooms.values()) {
+    const p = room.players.find((pl) => pl.userId === userId);
+    if (p) {
+      p.username = nextUsername;
+      broadcastRoom(room);
+    }
+  }
+}
+
 export function unlockAchievement(userId: string, code: string, title: string): boolean {
   if (!userId || userId.startsWith('guest_')) return false;
   const existing = db
@@ -575,13 +591,22 @@ export function setupMultiplayerHub(): WebSocketServer {
     }
 
     ws.on('message', (raw) => {
-      let msg: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        msg = JSON.parse(raw.toString());
+        parsed = JSON.parse(raw.toString());
       } catch {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Invalid WebSocket JSON payload.' }));
+        }
         return;
       }
-
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'error', message: 'WebSocket message must be a JSON object.' }));
+        }
+        return;
+      }
+      const msg = parsed as Record<string, unknown>;
       const type = String(msg.type || '');
 
       if (type === 'presence:activity') {

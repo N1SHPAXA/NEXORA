@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import type { PlayableGameProps } from './GameProps';
 
 const W = 720;
 const H = 480;
+const BEST_KEY = 'nexus_flappy_best';
 
 interface Gate {
   x: number;
@@ -17,25 +18,46 @@ interface Gate {
   starTaken: boolean;
 }
 
-export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
+interface TrailPuff {
+  x: number;
+  y: number;
+  r: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+export function FlappyChallenge({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
   const [score, setScore] = useState(0);
   const [level, setLevel] = useState(1);
-  const [best, setBest] = useState(0);
+  const [best, setBest] = useState(() => {
+    try {
+      return Number(localStorage.getItem(BEST_KEY) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   const stateRef = useRef({
     birdY: H / 2,
     vy: 0,
     gates: [] as Gate[],
+    puffs: [] as TrailPuff[],
     score: 0,
     level: 1,
     scroll: 0,
+    simTime: 0,
+    wingPhase: 0,
     startedAt: 0,
   });
 
   function spawnGate(x: number, lvl: number): Gate {
-    const gapH = Math.max(104, 154 - lvl * 7);
+    const gapH = Math.max(106, 156 - lvl * 7);
     const gapY = 95 + Math.random() * (H - 190 - gapH);
     return {
       x,
@@ -56,6 +78,9 @@ export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
     s.score = 0;
     s.level = 1;
     s.scroll = 0;
+    s.simTime = 0;
+    s.wingPhase = 0;
+    s.puffs = [];
     s.startedAt = Date.now();
     s.gates = [spawnGate(W + 120, 1), spawnGate(W + 380, 1), spawnGate(W + 640, 1)];
     setScore(0);
@@ -64,44 +89,210 @@ export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
     arcadeAudio.playClick();
   }
 
-  function flap() {
-    if (phase !== 'playing') return;
-    stateRef.current.vy = -340;
+  const flap = useCallback(() => {
+    if (phase !== 'playing' || pausedRef.current) return;
+    const s = stateRef.current;
+    s.vy = -340;
+    s.wingPhase = Math.PI;
+    for (let i = 0; i < 4; i++) {
+      s.puffs.push({
+        x: 148 - Math.random() * 6,
+        y: s.birdY + (Math.random() - 0.5) * 10,
+        r: 4 + Math.random() * 3,
+        life: 0.35,
+        maxLife: 0.35,
+        color: 'rgba(254, 243, 199, 0.85)',
+      });
+    }
     arcadeAudio.playFlip();
-  }
+  }, [phase]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.code === 'Space' || e.key === 'ArrowUp') && phase === 'playing') {
+      if ((e.code === 'Space' || e.key === 'ArrowUp') && phase === 'playing' && !pausedRef.current) {
         e.preventDefault();
         flap();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [phase, flap]);
 
   useEffect(() => {
     if (phase !== 'playing') return;
     let raf = 0;
     let last = performance.now();
 
+    const saveBest = (val: number) => {
+      setBest((b) => {
+        const nb = Math.max(b, val);
+        try {
+          localStorage.setItem(BEST_KEY, String(nb));
+        } catch {
+          // ignore
+        }
+        return nb;
+      });
+    };
+
+    const drawScene = () => {
+      const s = stateRef.current;
+      const ctx = canvasRef.current?.getContext('2d');
+      if (!ctx) return;
+
+      const birdX = 160;
+      const birdR = 15;
+
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#09152B');
+      sky.addColorStop(0.7, '#183459');
+      sky.addColorStop(1, '#1E3A5F');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, H);
+
+      // Stars
+      ctx.fillStyle = 'rgba(255,255,255,0.4)';
+      for (let i = 0; i < 20; i++) {
+        const sx = ((i * 113 - s.scroll * 0.08) % W + W) % W;
+        const sy = 25 + ((i * 59) % 180);
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+
+      // Parallax skyline
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+      for (let i = 0; i < 12; i++) {
+        const bx = ((i * 90 - s.scroll * 0.25) % (W + 120) + (W + 120)) % (W + 120) - 90;
+        const bh = 80 + (i % 4) * 38;
+        ctx.fillRect(bx, H - 24 - bh, 66, bh);
+      }
+
+      // Gates & spinning star coins
+      for (const g of s.gates) {
+        const currGapY = g.gapY + Math.sin(s.simTime * 2.5 + g.oscPhase) * g.oscAmp;
+        const pipeGrad = ctx.createLinearGradient(g.x, 0, g.x + 56, 0);
+        pipeGrad.addColorStop(0, '#047857');
+        pipeGrad.addColorStop(0.35, '#10B981');
+        pipeGrad.addColorStop(1, '#065F46');
+        ctx.fillStyle = pipeGrad;
+        ctx.fillRect(g.x, 0, 56, currGapY);
+        ctx.fillRect(g.x, currGapY + g.gapH, 56, H - 24 - (currGapY + g.gapH));
+
+        ctx.fillStyle = '#34D399';
+        ctx.beginPath();
+        ctx.roundRect(g.x - 4, currGapY - 14, 64, 14, 3);
+        ctx.roundRect(g.x - 4, currGapY + g.gapH, 64, 14, 3);
+        ctx.fill();
+
+        if (!g.starTaken) {
+          const sy = currGapY + g.gapH / 2 + g.starOffset;
+          const sx = g.x + 28;
+          const glow = ctx.createRadialGradient(sx, sy, 2, sx, sy, 20);
+          glow.addColorStop(0, 'rgba(251, 191, 36, 0.65)');
+          glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 20, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.scale(Math.max(0.35, Math.abs(Math.cos(s.simTime * 4))), 1);
+          ctx.fillStyle = '#FBBF24';
+          ctx.beginPath();
+          ctx.arc(0, 0, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#FEF3C7';
+          ctx.beginPath();
+          ctx.arc(-2, -2, 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Ground strip with scrolling stripes
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(0, H - 24, W, 24);
+      ctx.fillStyle = '#1E293B';
+      for (let gx = -((s.scroll * 1) % 32); gx < W; gx += 32) {
+        ctx.fillRect(gx, H - 24, 16, 6);
+      }
+
+      // Wing & star puffs
+      for (const p of s.puffs) {
+        ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Flyer
+      ctx.save();
+      ctx.translate(birdX, s.birdY);
+      ctx.rotate(Math.max(-0.5, Math.min(0.65, s.vy * 0.0014)));
+      // Body
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(0, 0, birdR, 0, Math.PI * 2);
+      ctx.fill();
+      // Beak
+      ctx.fillStyle = '#FB923C';
+      ctx.beginPath();
+      ctx.moveTo(12, -2);
+      ctx.lineTo(22, 2);
+      ctx.lineTo(12, 6);
+      ctx.closePath();
+      ctx.fill();
+      // Animated flapping wing
+      const wingY = Math.sin(s.simTime * 14 + s.wingPhase) * 4;
+      ctx.fillStyle = '#FEF3C7';
+      ctx.beginPath();
+      ctx.ellipse(-4, 2 + wingY * 0.4, 9, 5, -0.25 + wingY * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      // Eye
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(6, -5, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.arc(7.5, -5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
     const loop = (now: number) => {
       const dt = Math.min(0.032, (now - last) / 1000);
       last = now;
+
+      if (pausedRef.current) {
+        drawScene();
+        raf = requestAnimationFrame(loop);
+        return;
+      }
+
       const s = stateRef.current;
+      s.simTime += dt;
+      s.wingPhase = Math.max(0, s.wingPhase - dt * 8);
 
       const speed = 195 + (s.level - 1) * 22;
       s.scroll += speed * dt;
       s.vy += 920 * dt;
       s.birdY += s.vy * dt;
 
+      for (const p of s.puffs) {
+        p.x -= speed * 0.65 * dt;
+        p.life -= dt;
+      }
+      s.puffs = s.puffs.filter((p) => p.life > 0);
+
       const birdX = 160;
       const birdR = 15;
 
       if (s.birdY - birdR < 0 || s.birdY + birdR > H - 24) {
         setPhase('over');
-        setBest((b) => Math.max(b, s.score));
+        saveBest(s.score);
         arcadeAudio.playGameOver();
         onScoreSubmit?.(s.score * 20, Date.now() - s.startedAt);
         return;
@@ -109,25 +300,33 @@ export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
 
       for (const g of s.gates) {
         g.x -= speed * dt;
-        const currGapY = g.gapY + Math.sin(now * 0.0025 + g.oscPhase) * g.oscAmp;
+        const currGapY = g.gapY + Math.sin(s.simTime * 2.5 + g.oscPhase) * g.oscAmp;
 
-        // Check gate collision
         if (birdX + birdR > g.x && birdX - birdR < g.x + 56) {
           if (s.birdY - birdR < currGapY || s.birdY + birdR > currGapY + g.gapH) {
             setPhase('over');
-            setBest((b) => Math.max(b, s.score));
+            saveBest(s.score);
             arcadeAudio.playGameOver();
             onScoreSubmit?.(s.score * 20, Date.now() - s.startedAt);
             return;
           }
         }
 
-        // Check star coin
         const starY = currGapY + g.gapH / 2 + g.starOffset;
         if (!g.starTaken && Math.hypot(birdX - (g.x + 28), s.birdY - starY) < 26) {
           g.starTaken = true;
           s.score += 3;
           setScore(s.score);
+          for (let i = 0; i < 10; i++) {
+            s.puffs.push({
+              x: g.x + 28 + (Math.random() - 0.5) * 14,
+              y: starY + (Math.random() - 0.5) * 14,
+              r: 3.5,
+              life: 0.45,
+              maxLife: 0.45,
+              color: '#FBBF24',
+            });
+          }
           arcadeAudio.playCombo(2);
         }
 
@@ -150,64 +349,7 @@ export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
         s.gates.push(spawnGate(lastX + 260, s.level));
       }
 
-      const ctx = canvasRef.current?.getContext('2d');
-      if (ctx) {
-        const sky = ctx.createLinearGradient(0, 0, 0, H);
-        sky.addColorStop(0, '#0C1933');
-        sky.addColorStop(1, '#1E3A5F');
-        ctx.fillStyle = sky;
-        ctx.fillRect(0, 0, W, H);
-
-        // Parallax skyline
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
-        for (let i = 0; i < 12; i++) {
-          const bx = ((i * 90 - s.scroll * 0.25) % (W + 120) + (W + 120)) % (W + 120) - 90;
-          const bh = 80 + (i % 4) * 38;
-          ctx.fillRect(bx, H - 24 - bh, 66, bh);
-        }
-
-        // Gates & stars
-        for (const g of s.gates) {
-          const currGapY = g.gapY + Math.sin(now * 0.0025 + g.oscPhase) * g.oscAmp;
-          ctx.fillStyle = '#10B981';
-          ctx.fillRect(g.x, 0, 56, currGapY);
-          ctx.fillRect(g.x, currGapY + g.gapH, 56, H - 24 - (currGapY + g.gapH));
-
-          ctx.fillStyle = '#34D399';
-          ctx.fillRect(g.x - 4, currGapY - 14, 64, 14);
-          ctx.fillRect(g.x - 4, currGapY + g.gapH, 64, 14);
-
-          if (!g.starTaken) {
-            ctx.fillStyle = '#FBBF24';
-            ctx.beginPath();
-            ctx.arc(g.x + 28, currGapY + g.gapH / 2 + g.starOffset, 9, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        // Ground strip
-        ctx.fillStyle = '#0F172A';
-        ctx.fillRect(0, H - 24, W, 24);
-
-        // Flyer
-        ctx.save();
-        ctx.translate(birdX, s.birdY);
-        ctx.rotate(Math.max(-0.5, Math.min(0.65, s.vy * 0.0014)));
-        ctx.fillStyle = '#F59E0B';
-        ctx.beginPath();
-        ctx.arc(0, 0, birdR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#FEF3C7';
-        ctx.beginPath();
-        ctx.ellipse(-4, 2, 8, 5, -0.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#0F172A';
-        ctx.beginPath();
-        ctx.arc(6, -4, 3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
+      drawScene();
       raf = requestAnimationFrame(loop);
     };
 
@@ -230,7 +372,7 @@ export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
           ref={canvasRef}
           width={W}
           height={H}
-          onClick={flap}
+          onPointerDown={flap}
           className="w-full h-full block cursor-pointer touch-manipulation"
         />
 
@@ -238,7 +380,7 @@ export function FlappyChallenge({ onScoreSubmit }: PlayableGameProps) {
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D18]/88 p-6 text-center">
             <h3 className="font-display text-2xl font-bold text-white">Flappy Challenge</h3>
             <p className="mt-1 text-xs text-slate-300 max-w-sm">
-              Click, tap, or press Space to pulse upward. Moving gates unlock at Stage 3!
+              Click, tap, or press Space to pulse upward. Collect bonus gold stars and survive moving gates starting Stage 3!
             </p>
             <button
               type="button"

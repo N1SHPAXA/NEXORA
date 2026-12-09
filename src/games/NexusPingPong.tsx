@@ -7,6 +7,16 @@ type Difficulty = 'easy' | 'medium' | 'hard';
 type Mode = 'ai' | 'local2p' | 'online';
 type Phase = 'menu' | 'playing' | 'over';
 
+interface Spark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
 const W = 800;
 const H = 480;
 const PADDLE_W = 14;
@@ -14,7 +24,7 @@ const PADDLE_H = 88;
 const BALL_R = 9;
 const WIN_SCORE = 7;
 
-export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps) {
+export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: PlayableGameProps) {
   const isUniversalMp = Boolean(multiplayer);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [phase, setPhase] = useState<Phase>(isUniversalMp ? 'playing' : 'menu');
@@ -26,12 +36,16 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
 
   const slotRef = useRef<1 | 2>(multiplayer?.mySlot ?? 1);
   slotRef.current = multiplayer?.mySlot ?? 1;
+  const pausedRef = useRef(paused);
+  pausedRef.current = !isUniversalMp && paused;
 
   const stateRef = useRef({
     p1Y: H / 2 - PADDLE_H / 2,
     p2Y: H / 2 - PADDLE_H / 2,
     p1Vel: 0,
     p2Vel: 0,
+    p1Flash: 0,
+    p2Flash: 0,
     ballX: W / 2,
     ballY: H / 2,
     vx: 360,
@@ -41,31 +55,54 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
     right: 0,
     rally: 0,
     bestRally: 0,
+    trail: [] as Array<{ x: number; y: number }>,
+    sparks: [] as Spark[],
     keys: new Set<string>(),
     pointerY: null as number | null,
     startedAt: Date.now(),
   });
 
+  function spawnSparks(x: number, y: number, dirX: number, color: string, count = 12) {
+    const s = stateRef.current;
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.random() - 0.5) * 1.9 + (dirX > 0 ? 0 : Math.PI);
+      const spd = 90 + Math.random() * 210;
+      s.sparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: 0.32 + Math.random() * 0.18,
+        maxLife: 0.5,
+        color,
+      });
+    }
+  }
+
   function resetBall(dir: 1 | -1) {
     const s = stateRef.current;
     s.ballX = W / 2;
     s.ballY = H / 2;
-    const speed = 360;
-    const angle = (Math.random() - 0.5) * 0.7;
+    const speed = 370;
+    const angle = (Math.random() - 0.5) * 0.68;
     s.vx = Math.cos(angle) * speed * dir;
     s.vy = Math.sin(angle) * speed;
     s.spin = 0;
     s.rally = 0;
+    s.trail = [];
   }
 
   function startMatch(selectedMode: Mode = mode) {
     const s = stateRef.current;
     s.p1Y = H / 2 - PADDLE_H / 2;
     s.p2Y = H / 2 - PADDLE_H / 2;
+    s.p1Flash = 0;
+    s.p2Flash = 0;
     s.left = 0;
     s.right = 0;
     s.rally = 0;
     s.bestRally = 0;
+    s.sparks = [];
     s.startedAt = Date.now();
     resetBall(Math.random() < 0.5 ? 1 : -1);
     setScores({ left: 0, right: 0 });
@@ -80,6 +117,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
     if (isUniversalMp && multiplayer) {
       startMatch('online');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUniversalMp, multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   // Subscribe to Universal Multiplayer Ping Pong frames
@@ -97,6 +135,8 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
           if (typeof ev.ballX === 'number') {
             s.ballX = ev.ballX;
             s.ballY = Number(ev.ballY ?? s.ballY);
+            if (typeof ev.vx === 'number') s.vx = ev.vx;
+            if (typeof ev.vy === 'number') s.vy = ev.vy;
             const prevL = s.left;
             const prevR = s.right;
             s.left = Number(ev.left ?? s.left);
@@ -108,15 +148,30 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
           }
         }
       } else if (ev.kind === 'pong_over') {
-        setWinner(String(ev.winner || 'Opponent'));
+        const s = stateRef.current;
+        if (typeof ev.left === 'number' && typeof ev.right === 'number') {
+          s.left = ev.left;
+          s.right = ev.right;
+          setScores({ left: s.left, right: s.right });
+        }
+        const bestR = typeof ev.bestRally === 'number' ? ev.bestRally : s.bestRally;
+        const winSlot = Number(ev.winnerSlot);
+        const iWon = winSlot === slotRef.current;
+        setWinner(iWon ? 'You' : multiplayer.opponent?.username || String(ev.winner || 'Opponent'));
         setPhase('over');
-        if (Number(ev.winnerSlot) === slotRef.current) arcadeAudio.playWin();
-        else arcadeAudio.playGameOver();
+        if (iWon) {
+          arcadeAudio.playWin();
+          onScoreSubmit?.((slotRef.current === 2 ? s.right : s.left) * 120 + bestR * 20 + 250, Date.now() - s.startedAt);
+        } else {
+          arcadeAudio.playGameOver();
+          onScoreSubmit?.((slotRef.current === 2 ? s.right : s.left) * 100 + bestR * 15, Date.now() - s.startedAt);
+        }
       } else if (ev.kind === 'pong_rematch') {
         startMatch('online');
       }
     });
     return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUniversalMp, multiplayer]);
 
   useEffect(() => {
@@ -129,11 +184,16 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
     const onKeyUp = (e: KeyboardEvent) => {
       stateRef.current.keys.delete(e.key.toLowerCase());
     };
+    const onBlur = () => {
+      stateRef.current.keys.clear();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [phase]);
 
@@ -143,14 +203,158 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
     let last = performance.now();
     let netSyncAccum = 0;
 
-    const aiSpeed = difficulty === 'easy' ? 235 : difficulty === 'medium' ? 355 : 490;
+    const aiSpeed = difficulty === 'easy' ? 245 : difficulty === 'medium' ? 375 : 510;
     const aiJitter = difficulty === 'easy' ? 28 : difficulty === 'medium' ? 10 : 0;
+
+    const drawFrame = () => {
+      const s = stateRef.current;
+      const ctx = canvasRef.current?.getContext('2d');
+      if (!ctx) return;
+
+      // Outer cabinet backdrop
+      ctx.fillStyle = '#071322';
+      ctx.fillRect(0, 0, W, H);
+
+      // Polished table surface gradient
+      const tableGrad = ctx.createLinearGradient(0, 12, 0, H - 12);
+      tableGrad.addColorStop(0, '#0F3051');
+      tableGrad.addColorStop(0.5, '#15426B');
+      tableGrad.addColorStop(1, '#0F2B47');
+      ctx.fillStyle = tableGrad;
+      ctx.beginPath();
+      ctx.roundRect(14, 12, W - 28, H - 24, 10);
+      ctx.fill();
+
+      // Specular light sheen across center
+      const sheen = ctx.createRadialGradient(W / 2, H / 2, 20, W / 2, H / 2, 340);
+      sheen.addColorStop(0, 'rgba(56, 189, 248, 0.12)');
+      sheen.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(14, 12, W - 28, H - 24);
+
+      // White table borders & center service line
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(14, 12, W - 28, H - 24, 10);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(147, 197, 253, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(14, H / 2);
+      ctx.lineTo(W - 14, H / 2);
+      ctx.stroke();
+
+      // Net line & posts
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(W / 2, 12);
+      ctx.lineTo(W / 2, H - 12);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillRect(W / 2 - 5, 6, 10, 10);
+      ctx.fillRect(W / 2 - 5, H - 16, 10, 10);
+
+      // Ball trail
+      for (let i = 0; i < s.trail.length; i++) {
+        const t = s.trail[i];
+        const frac = (i + 1) / s.trail.length;
+        ctx.fillStyle = `rgba(56, 189, 248, ${frac * 0.28})`;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, BALL_R * frac * 0.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Sparks
+      for (const sp of s.sparks) {
+        const a = Math.max(0, sp.life / sp.maxLife);
+        ctx.fillStyle = sp.color;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Left paddle (with shadow + flash highlight)
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.roundRect(30, s.p1Y + 4, PADDLE_W, PADDLE_H, 6);
+      ctx.fill();
+
+      const p1Grad = ctx.createLinearGradient(28, s.p1Y, 28 + PADDLE_W, s.p1Y);
+      p1Grad.addColorStop(0, s.p1Flash > 0 ? '#E0F2FE' : '#0284C7');
+      p1Grad.addColorStop(1, s.p1Flash > 0 ? '#FFFFFF' : '#38BDF8');
+      ctx.fillStyle = p1Grad;
+      ctx.beginPath();
+      ctx.roundRect(28, s.p1Y, PADDLE_W, PADDLE_H, 6);
+      ctx.fill();
+
+      // Right paddle
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.roundRect(W - 28 - PADDLE_W + 2, s.p2Y + 4, PADDLE_W, PADDLE_H, 6);
+      ctx.fill();
+
+      const p2Grad = ctx.createLinearGradient(W - 28 - PADDLE_W, s.p2Y, W - 28, s.p2Y);
+      p2Grad.addColorStop(0, s.p2Flash > 0 ? '#FFFFFF' : '#F59E0B');
+      p2Grad.addColorStop(1, s.p2Flash > 0 ? '#FEF3C7' : '#D97706');
+      ctx.fillStyle = p2Grad;
+      ctx.beginPath();
+      ctx.roundRect(W - 28 - PADDLE_W, s.p2Y, PADDLE_W, PADDLE_H, 6);
+      ctx.fill();
+
+      // Ball shadow & radial glow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+      ctx.beginPath();
+      ctx.ellipse(s.ballX + 4, s.ballY + 6, BALL_R, BALL_R * 0.75, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const glow = ctx.createRadialGradient(s.ballX, s.ballY, 2, s.ballX, s.ballY, BALL_R + 10);
+      glow.addColorStop(0, 'rgba(255,255,255,0.55)');
+      glow.addColorStop(1, 'rgba(56,189,248,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(s.ballX, s.ballY, BALL_R + 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp ball sphere
+      const ballGrad = ctx.createRadialGradient(
+        s.ballX - 3,
+        s.ballY - 3,
+        1,
+        s.ballX,
+        s.ballY,
+        BALL_R
+      );
+      ballGrad.addColorStop(0, '#FFFFFF');
+      ballGrad.addColorStop(1, '#E2E8F0');
+      ctx.fillStyle = ballGrad;
+      ctx.beginPath();
+      ctx.arc(s.ballX, s.ballY, BALL_R, 0, Math.PI * 2);
+      ctx.fill();
+    };
 
     const loop = (now: number) => {
       const dt = Math.min(0.032, (now - last) / 1000);
       last = now;
+
+      if (pausedRef.current) {
+        drawFrame();
+        raf = requestAnimationFrame(loop);
+        return;
+      }
+
       const s = stateRef.current;
-      const paddleSpeed = 460;
+      const paddleSpeed = 480;
+
+      s.p1Flash = Math.max(0, s.p1Flash - dt * 5);
+      s.p2Flash = Math.max(0, s.p2Flash - dt * 5);
 
       const prevP1 = s.p1Y;
       const prevP2 = s.p2Y;
@@ -160,14 +364,14 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
 
       if (mode === 'online' && slotRef.current === 2) {
         if (s.pointerY !== null) {
-          s.p2Y += (s.pointerY - PADDLE_H / 2 - s.p2Y) * Math.min(1, dt * 16);
+          s.p2Y += (s.pointerY - PADDLE_H / 2 - s.p2Y) * Math.min(1, dt * 18);
         } else {
           if (moveUp1) s.p2Y -= paddleSpeed * dt;
           if (moveDown1) s.p2Y += paddleSpeed * dt;
         }
       } else {
         if (s.pointerY !== null && mode !== 'local2p') {
-          s.p1Y += (s.pointerY - PADDLE_H / 2 - s.p1Y) * Math.min(1, dt * 16);
+          s.p1Y += (s.pointerY - PADDLE_H / 2 - s.p1Y) * Math.min(1, dt * 18);
         } else {
           if (moveUp1) s.p1Y -= paddleSpeed * dt;
           if (moveDown1) s.p1Y += paddleSpeed * dt;
@@ -181,15 +385,23 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
         const targetCenter = s.vx > 0 ? s.ballY + Math.sin(now * 0.004) * aiJitter : H / 2;
         const p2Center = s.p2Y + PADDLE_H / 2;
         const diff = targetCenter - p2Center;
-        if (Math.abs(diff) > 6) {
+        if (Math.abs(diff) > 5) {
           s.p2Y += Math.sign(diff) * Math.min(Math.abs(diff), aiSpeed * dt);
         }
       }
 
-      s.p1Y = Math.max(12, Math.min(H - PADDLE_H - 12, s.p1Y));
-      s.p2Y = Math.max(12, Math.min(H - PADDLE_H - 12, s.p2Y));
+      s.p1Y = Math.max(16, Math.min(H - PADDLE_H - 16, s.p1Y));
+      s.p2Y = Math.max(16, Math.min(H - PADDLE_H - 16, s.p2Y));
       s.p1Vel = (s.p1Y - prevP1) / Math.max(0.001, dt);
       s.p2Vel = (s.p2Y - prevP2) / Math.max(0.001, dt);
+
+      // Update sparks
+      for (const sp of s.sparks) {
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.life -= dt;
+      }
+      s.sparks = s.sparks.filter((sp) => sp.life > 0);
 
       const isAuthority = mode !== 'online' || slotRef.current === 1;
       if (isAuthority) {
@@ -197,13 +409,15 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
         s.ballX += s.vx * dt;
         s.ballY += s.vy * dt;
 
-        if (s.ballY - BALL_R < 10) {
-          s.ballY = 10 + BALL_R;
+        if (s.ballY - BALL_R < 12) {
+          s.ballY = 12 + BALL_R;
           s.vy = Math.abs(s.vy);
+          spawnSparks(s.ballX, 12, 0, '#93C5FD', 6);
           arcadeAudio.playPongWall();
-        } else if (s.ballY + BALL_R > H - 10) {
-          s.ballY = H - 10 - BALL_R;
+        } else if (s.ballY + BALL_R > H - 12) {
+          s.ballY = H - 12 - BALL_R;
           s.vy = -Math.abs(s.vy);
+          spawnSparks(s.ballX, H - 12, 0, '#93C5FD', 6);
           arcadeAudio.playPongWall();
         }
 
@@ -217,16 +431,18 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
         ) {
           s.ballX = p1X + PADDLE_W + BALL_R;
           const rel = (s.ballY - (s.p1Y + PADDLE_H / 2)) / (PADDLE_H / 2);
-          const speed = Math.min(780, Math.hypot(s.vx, s.vy) * 1.05 + 12);
+          const speed = Math.min(800, Math.hypot(s.vx, s.vy) * 1.05 + 14);
           const angle = rel * 0.85;
           s.vx = Math.cos(angle) * speed;
           s.vy = Math.sin(angle) * speed + s.p1Vel * 0.22;
           s.spin = Math.max(-1.4, Math.min(1.4, s.p1Vel * 0.003));
+          s.p1Flash = 1;
           s.rally += 1;
           if (s.rally > s.bestRally) {
             s.bestRally = s.rally;
             setRallyBest(s.bestRally);
           }
+          spawnSparks(s.ballX, s.ballY, 1, '#38BDF8', 12);
           arcadeAudio.playPongPaddle(s.spin);
         }
 
@@ -240,16 +456,18 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
         ) {
           s.ballX = p2X - BALL_R;
           const rel = (s.ballY - (s.p2Y + PADDLE_H / 2)) / (PADDLE_H / 2);
-          const speed = Math.min(780, Math.hypot(s.vx, s.vy) * 1.05 + 12);
+          const speed = Math.min(800, Math.hypot(s.vx, s.vy) * 1.05 + 14);
           const angle = rel * 0.85;
           s.vx = -Math.cos(angle) * speed;
           s.vy = Math.sin(angle) * speed + s.p2Vel * 0.22;
           s.spin = Math.max(-1.4, Math.min(1.4, s.p2Vel * 0.003));
+          s.p2Flash = 1;
           s.rally += 1;
           if (s.rally > s.bestRally) {
             s.bestRally = s.rally;
             setRallyBest(s.bestRally);
           }
+          spawnSparks(s.ballX, s.ballY, -1, '#F59E0B', 12);
           arcadeAudio.playPongPaddle(s.spin);
         }
 
@@ -269,7 +487,14 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
             arcadeAudio.playGameOver();
             onScoreSubmit?.(s.left * 100 + s.bestRally * 15, Date.now() - s.startedAt);
             if (mode === 'online' && multiplayer) {
-              multiplayer.sendGameEvent({ kind: 'pong_over', winner: winName, winnerSlot: 2 });
+              multiplayer.sendGameEvent({
+                kind: 'pong_over',
+                winner: winName,
+                winnerSlot: 2,
+                left: s.left,
+                right: s.right,
+                bestRally: s.bestRally,
+              });
               multiplayer.reportMatchResult('loss');
             }
             return;
@@ -287,18 +512,32 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
             const bonus = difficulty === 'hard' ? 400 : difficulty === 'medium' ? 250 : 150;
             onScoreSubmit?.(s.left * 120 + s.bestRally * 20 + bonus, Date.now() - s.startedAt);
             if (mode === 'online' && multiplayer) {
-              multiplayer.sendGameEvent({ kind: 'pong_over', winner: 'Player 1', winnerSlot: 1 });
+              multiplayer.sendGameEvent({
+                kind: 'pong_over',
+                winner: 'Player 1',
+                winnerSlot: 1,
+                left: s.left,
+                right: s.right,
+                bestRally: s.bestRally,
+              });
               multiplayer.reportMatchResult('win');
             }
             return;
           }
           resetBall(-1);
         }
+      } else {
+        // Subtle velocity prediction between P1 sync frames in online slot 2
+        s.ballX += s.vx * dt;
+        s.ballY += s.vy * dt;
       }
+
+      s.trail.push({ x: s.ballX, y: s.ballY });
+      if (s.trail.length > 10) s.trail.shift();
 
       if (mode === 'online' && multiplayer) {
         netSyncAccum += dt;
-        if (netSyncAccum >= 0.028) {
+        if (netSyncAccum >= 0.025) {
           netSyncAccum = 0;
           multiplayer.sendGameEvent(
             slotRef.current === 1
@@ -307,6 +546,8 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
                   pY: s.p1Y,
                   ballX: s.ballX,
                   ballY: s.ballY,
+                  vx: s.vx,
+                  vy: s.vy,
                   left: s.left,
                   right: s.right,
                 }
@@ -318,53 +559,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
         }
       }
 
-      const ctx = canvasRef.current?.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#0E2439';
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.fillStyle = '#133654';
-        ctx.fillRect(14, 10, W - 28, H - 20);
-        ctx.strokeStyle = '#93C5FD';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(14, 10, W - 28, H - 20);
-
-        ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
-        ctx.setLineDash([10, 10]);
-        ctx.beginPath();
-        ctx.moveTo(W / 2, 10);
-        ctx.lineTo(W / 2, H - 10);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.strokeStyle = 'rgba(147, 197, 253, 0.18)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(14, H / 2);
-        ctx.lineTo(W - 14, H / 2);
-        ctx.stroke();
-
-        ctx.fillStyle = '#38BDF8';
-        ctx.beginPath();
-        ctx.roundRect(28, s.p1Y, PADDLE_W, PADDLE_H, 6);
-        ctx.fill();
-
-        ctx.fillStyle = '#F59E0B';
-        ctx.beginPath();
-        ctx.roundRect(W - 28 - PADDLE_W, s.p2Y, PADDLE_W, PADDLE_H, 6);
-        ctx.fill();
-
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-        ctx.beginPath();
-        ctx.arc(s.ballX, s.ballY, BALL_R + 5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(s.ballX, s.ballY, BALL_R, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
+      drawFrame();
       raf = requestAnimationFrame(loop);
     };
 
@@ -373,9 +568,11 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
   }, [phase, difficulty, mode, multiplayer, onScoreSubmit]);
 
   function handlePointerMove(clientY: number) {
+    if (pausedRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    if (!rect.height) return;
     const scaledY = ((clientY - rect.top) / rect.height) * H;
     stateRef.current.pointerY = scaledY;
   }
@@ -413,20 +610,14 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
         )}
       </div>
 
-      <div className="relative w-full max-w-[800px] aspect-[5/3] rounded-xl overflow-hidden border border-white/10 bg-[#0E2439] shadow-xl">
+      <div className="relative w-full max-w-[800px] aspect-[5/3] rounded-xl overflow-hidden border border-white/10 bg-[#071322] shadow-xl">
         <canvas
           ref={canvasRef}
           width={W}
           height={H}
-          onMouseMove={(e) => handlePointerMove(e.clientY)}
-          onMouseLeave={() => {
+          onPointerMove={(e) => handlePointerMove(e.clientY)}
+          onPointerLeave={() => {
             stateRef.current.pointerY = null;
-          }}
-          onTouchMove={(e) => {
-            if (e.touches[0]) handlePointerMove(e.touches[0].clientY);
-          }}
-          onTouchStart={(e) => {
-            if (e.touches[0]) handlePointerMove(e.touches[0].clientY);
           }}
           className="h-full w-full block touch-none cursor-none"
         />
@@ -435,7 +626,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer }: PlayableGameProps)
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D18]/90 p-6 text-center">
             <h3 className="font-display text-2xl font-bold text-white">NEXUS Ping Pong</h3>
             <p className="mt-1 text-xs text-slate-400 max-w-md">
-              Slice across the ball for spin. First to 7 points wins. Use the Multiplayer panel above to play online with friends or public matchmaking.
+              Move your mouse or use W/S & Arrow keys. Slice across the ball for curved spin shots! First to 7 points wins.
             </p>
 
             <div className="mt-4 flex flex-wrap justify-center gap-2">

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import type { PlayableGameProps } from './GameProps';
@@ -6,6 +6,7 @@ import type { PlayableGameProps } from './GameProps';
 const W = 560;
 const H = 560;
 const BLOCK_H = 28;
+const BEST_KEY = 'nexus_stack_best';
 
 interface StackBlock {
   x: number;
@@ -25,16 +26,34 @@ interface FallingPiece {
   hue: number;
 }
 
-export function StackTower({ onScoreSubmit }: PlayableGameProps) {
+interface FloatingBurst {
+  x: number;
+  y: number;
+  text: string;
+  life: number;
+  maxLife: number;
+}
+
+export function StackTower({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
   const [score, setScore] = useState(0);
-  const [best, setBest] = useState(0);
+  const [best, setBest] = useState(() => {
+    try {
+      return Number(localStorage.getItem(BEST_KEY) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [combo, setCombo] = useState(0);
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   const stateRef = useRef({
     stack: [] as StackBlock[],
     falling: [] as FallingPiece[],
+    bursts: [] as FloatingBurst[],
     active: { x: 160, w: 220, y: 0, dir: 1, speed: 240, hue: 210 },
     camY: 0,
     targetCamY: 0,
@@ -50,6 +69,7 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
     const baseX = (W - baseW) / 2;
     s.stack = [{ x: baseX, w: baseW, y: H - 64, hue: 205 }];
     s.falling = [];
+    s.bursts = [];
     s.active = { x: 40, w: baseW, y: H - 64 - BLOCK_H, dir: 1, speed: 235, hue: 218 };
     s.camY = 0;
     s.targetCamY = 0;
@@ -63,8 +83,8 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
     arcadeAudio.playClick();
   }
 
-  function dropBlock() {
-    if (phase !== 'playing') return;
+  const dropBlock = useCallback(() => {
+    if (phase !== 'playing' || pausedRef.current) return;
     const s = stateRef.current;
     const top = s.stack[s.stack.length - 1];
     const act = s.active;
@@ -77,10 +97,17 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
       s.flash = 1;
       let newW = act.w;
       if (s.combo >= 4) {
-        newW = Math.min(230, act.w + 10);
+        newW = Math.min(240, act.w + 10);
       }
       s.stack.push({ x: act.x, w: newW, y: act.y, hue: act.hue });
       s.score += 1 + Math.floor(s.combo / 2);
+      s.bursts.push({
+        x: act.x + newW / 2,
+        y: act.y - 8,
+        text: s.combo > 1 ? `PERFECT x${s.combo}!` : 'PERFECT!',
+        life: 0.75,
+        maxLife: 0.75,
+      });
       setCombo(s.combo);
       arcadeAudio.playCombo(s.combo);
     } else {
@@ -91,25 +118,31 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
       const overlapW = overlapRight - overlapLeft;
 
       if (overlapW <= 4) {
-        // Missed completely
         s.falling.push({
           x: act.x,
           y: act.y,
           w: act.w,
           vy: 0,
-          vx: diff > 0 ? 40 : -40,
+          vx: diff > 0 ? 45 : -45,
           rot: 0,
-          vrot: diff > 0 ? 2 : -2,
+          vrot: diff > 0 ? 2.2 : -2.2,
           hue: act.hue,
         });
         setPhase('over');
-        setBest((b) => Math.max(b, s.score));
+        setBest((b) => {
+          const nb = Math.max(b, s.score);
+          try {
+            localStorage.setItem(BEST_KEY, String(nb));
+          } catch {
+            // ignore
+          }
+          return nb;
+        });
         arcadeAudio.playGameOver();
         onScoreSubmit?.(s.score * 25, Date.now() - s.startedAt);
         return;
       }
 
-      // Slice overhanging part
       const cutX = diff > 0 ? overlapRight : act.x;
       const cutW = act.w - overlapW;
       s.falling.push({
@@ -132,7 +165,7 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
     const nextTop = s.stack[s.stack.length - 1];
     const nextY = nextTop.y - BLOCK_H;
     const nextHue = (act.hue + 14) % 360;
-    const nextSpeed = Math.min(480, 235 + s.stack.length * 7);
+    const nextSpeed = Math.min(490, 235 + s.stack.length * 7);
     const startLeft = s.stack.length % 2 === 0;
 
     s.active = {
@@ -147,89 +180,134 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
     if (nextY < H * 0.45) {
       s.targetCamY = H * 0.45 - nextY;
     }
-  }
+  }, [phase, onScoreSubmit]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && phase === 'playing') {
+      if (e.code === 'Space' && phase === 'playing' && !pausedRef.current) {
         e.preventDefault();
         dropBlock();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [phase, dropBlock]);
 
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
+
+    const drawSlab = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, hue: number, bright = false) => {
+      // Base bevel face
+      ctx.fillStyle = `hsl(${hue}, ${bright ? 84 : 76}%, ${bright ? 58 : 52}%)`;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, BLOCK_H - 2, 4);
+      ctx.fill();
+      // Top lit rim
+      ctx.fillStyle = `hsl(${hue}, 90%, ${bright ? 76 : 68}%)`;
+      ctx.fillRect(x + 2, y + 1, Math.max(0, w - 4), 6);
+      // Bottom shadow rim
+      ctx.fillStyle = `hsl(${hue}, 68%, 34%)`;
+      ctx.fillRect(x + 2, y + BLOCK_H - 7, Math.max(0, w - 4), 4);
+    };
 
     const loop = (now: number) => {
       const dt = Math.min(0.032, (now - last) / 1000);
       last = now;
       const s = stateRef.current;
 
-      if (phase === 'playing') {
-        s.active.x += s.active.dir * s.active.speed * dt;
-        if (s.active.x <= 12) {
-          s.active.x = 12;
-          s.active.dir = 1;
-        } else if (s.active.x + s.active.w >= W - 12) {
-          s.active.x = W - 12 - s.active.w;
-          s.active.dir = -1;
+      if (!pausedRef.current) {
+        if (phase === 'playing') {
+          s.active.x += s.active.dir * s.active.speed * dt;
+          if (s.active.x <= 12) {
+            s.active.x = 12;
+            s.active.dir = 1;
+          } else if (s.active.x + s.active.w >= W - 12) {
+            s.active.x = W - 12 - s.active.w;
+            s.active.dir = -1;
+          }
         }
-      }
 
-      s.camY += (s.targetCamY - s.camY) * Math.min(1, dt * 8);
-      s.flash = Math.max(0, s.flash - dt * 3);
+        s.camY += (s.targetCamY - s.camY) * Math.min(1, dt * 8);
+        s.flash = Math.max(0, s.flash - dt * 3);
 
-      for (const f of s.falling) {
-        f.vy += 680 * dt;
-        f.x += f.vx * dt;
-        f.y += f.vy * dt;
-        f.rot += f.vrot * dt;
+        for (const f of s.falling) {
+          f.vy += 680 * dt;
+          f.x += f.vx * dt;
+          f.y += f.vy * dt;
+          f.rot += f.vrot * dt;
+        }
+        s.falling = s.falling.filter((f) => f.y - s.camY < H + 120);
+
+        for (const b of s.bursts) {
+          b.y -= 28 * dt;
+          b.life -= dt;
+        }
+        s.bursts = s.bursts.filter((b) => b.life > 0);
       }
-      s.falling = s.falling.filter((f) => f.y - s.camY < H + 120);
 
       const ctx = canvasRef.current?.getContext('2d');
       if (ctx) {
         const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-        bgGrad.addColorStop(0, '#0B1120');
+        bgGrad.addColorStop(0, '#090E1C');
         bgGrad.addColorStop(1, '#1E1B4B');
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, W, H);
+
+        // Subtle atmospheric stars
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        for (let i = 0; i < 24; i++) {
+          const sx = (i * 137 + 40) % W;
+          const sy = ((i * 97 + s.camY * 0.2) % H + H) % H;
+          ctx.fillRect(sx, sy, 2, 2);
+        }
 
         ctx.save();
         ctx.translate(0, s.camY);
 
         for (const b of s.stack) {
-          ctx.fillStyle = `hsl(${b.hue}, 78%, 55%)`;
-          ctx.fillRect(b.x, b.y, b.w, BLOCK_H - 2);
-          ctx.fillStyle = `hsl(${b.hue}, 82%, 68%)`;
-          ctx.fillRect(b.x, b.y, b.w, 6);
+          drawSlab(ctx, b.x, b.y, b.w, b.hue);
         }
 
         if (phase === 'playing') {
+          const top = s.stack[s.stack.length - 1];
+          // Subtle alignment guide ticks
+          if (top) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(top.x, top.y - 60);
+            ctx.lineTo(top.x, top.y);
+            ctx.moveTo(top.x + top.w, top.y - 60);
+            ctx.lineTo(top.x + top.w, top.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
           const a = s.active;
-          ctx.fillStyle = `hsl(${a.hue}, 82%, 58%)`;
-          ctx.fillRect(a.x, a.y, a.w, BLOCK_H - 2);
-          ctx.fillStyle = `hsl(${a.hue}, 88%, 72%)`;
-          ctx.fillRect(a.x, a.y, a.w, 6);
+          drawSlab(ctx, a.x, a.y, a.w, a.hue, true);
         }
 
         for (const f of s.falling) {
           ctx.save();
           ctx.translate(f.x + f.w / 2, f.y + BLOCK_H / 2);
           ctx.rotate(f.rot);
-          ctx.fillStyle = `hsl(${f.hue}, 70%, 48%)`;
-          ctx.fillRect(-f.w / 2, -BLOCK_H / 2, f.w, BLOCK_H - 2);
+          drawSlab(ctx, -f.w / 2, -BLOCK_H / 2, f.w, f.hue);
           ctx.restore();
+        }
+
+        for (const b of s.bursts) {
+          const alpha = Math.max(0, b.life / b.maxLife);
+          ctx.fillStyle = `rgba(253, 224, 71, ${alpha})`;
+          ctx.font = 'bold 14px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(b.text, b.x, b.y);
         }
 
         ctx.restore();
 
         if (s.flash > 0) {
-          ctx.fillStyle = `rgba(255, 255, 255, ${s.flash * 0.14})`;
+          ctx.fillStyle = `rgba(255, 255, 255, ${s.flash * 0.16})`;
           ctx.fillRect(0, 0, W, H);
         }
       }
@@ -265,7 +343,7 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
           ref={canvasRef}
           width={W}
           height={H}
-          onClick={dropBlock}
+          onPointerDown={dropBlock}
           className="w-full h-full block cursor-pointer touch-manipulation"
         />
 
@@ -273,7 +351,7 @@ export function StackTower({ onScoreSubmit }: PlayableGameProps) {
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D18]/88 p-6 text-center">
             <h3 className="font-display text-2xl font-bold text-white">Stack Tower</h3>
             <p className="mt-1 text-xs text-slate-300 max-w-xs">
-              Click, tap, or press Spacebar to drop each slab cleanly onto the tower.
+              Click, tap, or press Spacebar to drop each slab cleanly onto the tower. Chain perfect drops to widen your slab!
             </p>
             <button
               type="button"

@@ -20,12 +20,31 @@ const BG_PALETTES: Record<BlueprintBgStyle, [string, string]> = {
   ocean: ['#061926', '#0c2d42'],
 };
 
-export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export function CustomBlueprintGame({ blueprint, onScoreSubmit, paused = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(blueprint.lives);
   const [status, setStatus] = useState<'playing' | 'won' | 'lost'>('playing');
   const [runSeed, setRunSeed] = useState(1);
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  useEffect(() => {
+    if (paused) {
+      pointerRef.current.active = false;
+      keysRef.current = {};
+    }
+  }, [paused]);
 
   const keysRef = useRef<Record<string, boolean>>({});
   const pointerRef = useRef<{ active: boolean; x: number; y: number }>({
@@ -57,11 +76,17 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
     const up = (e: KeyboardEvent) => {
       keysRef.current[e.key.toLowerCase()] = false;
     };
+    const onBlur = () => {
+      keysRef.current = {};
+      pointerRef.current.active = false;
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -94,6 +119,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
       score: 0,
       over: false,
       fireCd: 0,
+      particles: [] as Particle[],
       orb: { x: 160 + Math.random() * (W - 320), y: 80 + Math.random() * (H - 160) },
       enemies: Array.from({ length: blueprint.enemyCount }, (_, i) => {
         const angle = (i / Math.max(1, blueprint.enemyCount)) * Math.PI * 2;
@@ -107,7 +133,6 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
         };
       }),
       bullets: [] as { x: number; y: number; vy: number }[],
-      // brick_breaker state
       ball: { x: W / 2, y: H - 58, vx: eSpeed * 1.15, vy: -eSpeed * 1.25 },
       bricks: Array.from({ length: 4 * 9 }, (_, i) => ({
         x: 42 + (i % 9) * 72,
@@ -116,7 +141,6 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
         h: 18,
         alive: true,
       })),
-      // sky_runner pipes/gates
       gates: Array.from({ length: 4 }, (_, i) => ({
         x: W + i * 210,
         gapY: 110 + ((i * 95) % 210),
@@ -127,6 +151,22 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
 
     let raf = 0;
     let last = performance.now();
+
+    function spawnBurst(x: number, y: number, color: string, count = 12) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = 60 + Math.random() * 140;
+        state.particles.push({
+          x,
+          y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          color,
+          life: 0.4,
+          maxLife: 0.4,
+        });
+      }
+    }
 
     function finish(won: boolean) {
       if (state.over) return;
@@ -141,6 +181,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
       if (state.shieldTime > 0 || state.over) return;
       state.lives -= 1;
       state.shieldTime = 1.4;
+      spawnBurst(state.px, state.py, '#fb7185', 14);
       setLives(state.lives);
       arcadeAudio.playHit();
       if (state.lives <= 0) finish(false);
@@ -160,8 +201,15 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
       last = now;
       const k = keysRef.current;
 
-      if (!state.over) {
+      if (!state.over && !pausedRef.current) {
         if (state.shieldTime > 0) state.shieldTime = Math.max(0, state.shieldTime - dt);
+
+        state.particles = state.particles.filter((p) => {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.life -= dt;
+          return p.life > 0;
+        });
 
         if (blueprint.template === 'dodge_arena') {
           let mx = (k['d'] || k['arrowright'] ? 1 : 0) - (k['a'] || k['arrowleft'] ? 1 : 0);
@@ -186,6 +234,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
           }
 
           if (Math.hypot(state.px - state.orb.x, state.py - state.orb.y) < 28) {
+            spawnBurst(state.orb.x, state.orb.y, blueprint.accentColor, 12);
             addScore(25);
             state.orb = {
               x: 45 + Math.random() * (W - 90),
@@ -241,6 +290,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
             ) {
               b.alive = false;
               state.ball.vy *= -1;
+              spawnBurst(b.x + b.w / 2, b.y + b.h / 2, blueprint.accentColor, 10);
               addScore(20);
               break;
             }
@@ -329,6 +379,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
             for (const bul of state.bullets) {
               if (Math.hypot(bul.x - e.x, bul.y - e.y) < 19) {
                 bul.y = -999;
+                spawnBurst(e.x, e.y, '#fb7185', 10);
                 e.y = 28;
                 e.x = 40 + Math.random() * (W - 80);
                 addScore(25);
@@ -347,6 +398,22 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, W, H);
 
+        // Subtle arena grid
+        ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+        ctx.lineWidth = 1;
+        for (let gx = 40; gx < W; gx += 40) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, H);
+          ctx.stroke();
+        }
+        for (let gy = 40; gy < H; gy += 40) {
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(W, gy);
+          ctx.stroke();
+        }
+
         // Obstacles
         ctx.fillStyle = 'rgba(255,255,255,0.14)';
         ctx.strokeStyle = blueprint.accentColor;
@@ -357,6 +424,14 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
         }
 
         if (blueprint.template === 'dodge_arena') {
+          const glow = ctx.createRadialGradient(state.orb.x, state.orb.y, 2, state.orb.x, state.orb.y, 24);
+          glow.addColorStop(0, blueprint.accentColor);
+          glow.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(state.orb.x, state.orb.y, 24, 0, Math.PI * 2);
+          ctx.fill();
+
           ctx.fillStyle = blueprint.accentColor;
           ctx.beginPath();
           ctx.arc(state.orb.x, state.orb.y, 11, 0, Math.PI * 2);
@@ -375,6 +450,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
             ctx.beginPath();
             ctx.roundRect(b.x, b.y, b.w, b.h, 4);
             ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,0.25)';
+            ctx.fillRect(b.x + 2, b.y + 1, b.w - 4, 4);
           }
           ctx.fillStyle = '#fff';
           ctx.beginPath();
@@ -402,6 +479,16 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
             ctx.fill();
           }
         }
+
+        // Particles
+        for (const p of state.particles) {
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
 
         // Player entity
         ctx.save();
@@ -471,7 +558,9 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
           width={W}
           height={H}
           onPointerDown={(e) => {
+            if (pausedRef.current) return;
             const rect = e.currentTarget.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
             pointerRef.current = {
               active: true,
               x: ((e.clientX - rect.left) / rect.width) * W,
@@ -479,12 +568,16 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
             };
           }}
           onPointerMove={(e) => {
-            if (!pointerRef.current.active && e.buttons === 0) return;
+            if (pausedRef.current || (!pointerRef.current.active && e.buttons === 0)) return;
             const rect = e.currentTarget.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
             pointerRef.current.x = ((e.clientX - rect.left) / rect.width) * W;
             pointerRef.current.y = ((e.clientY - rect.top) / rect.height) * H;
           }}
           onPointerUp={() => {
+            pointerRef.current.active = false;
+          }}
+          onPointerCancel={() => {
             pointerRef.current.active = false;
           }}
           className="w-full h-full block touch-none"
@@ -512,7 +605,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
           type="button"
           onPointerDown={() => setHold('a', true)}
           onPointerUp={() => setHold('a', false)}
-          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white"
+          onPointerCancel={() => setHold('a', false)}
+          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white touch-none"
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
@@ -520,7 +614,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
           type="button"
           onPointerDown={() => setHold('w', true)}
           onPointerUp={() => setHold('w', false)}
-          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white"
+          onPointerCancel={() => setHold('w', false)}
+          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white touch-none"
         >
           <ArrowUp className="h-5 w-5" />
         </button>
@@ -528,7 +623,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
           type="button"
           onPointerDown={() => setHold('s', true)}
           onPointerUp={() => setHold('s', false)}
-          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white"
+          onPointerCancel={() => setHold('s', false)}
+          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white touch-none"
         >
           <ArrowDown className="h-5 w-5" />
         </button>
@@ -536,7 +632,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit }: Props) {
           type="button"
           onPointerDown={() => setHold('d', true)}
           onPointerUp={() => setHold('d', false)}
-          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white"
+          onPointerCancel={() => setHold('d', false)}
+          className="h-11 w-12 rounded-lg bg-slate-800 border border-white/10 flex items-center justify-center text-white touch-none"
         >
           <ArrowRight className="h-5 w-5" />
         </button>

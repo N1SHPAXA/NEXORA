@@ -8,18 +8,30 @@ const H = 480;
 const GRAVITY = 880;
 const BALL_R = 16;
 
-export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
+interface CourtBurst {
+  x: number;
+  y: number;
+  text: string;
+  life: number;
+  maxLife: number;
+}
+
+export function BasketballHoops({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
   const [timeLeft, setTimeLeft] = useState(60);
 
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
   const stateRef = useRef({
     bx: 170,
     by: 340,
     vx: 0,
     vy: 0,
+    spinAngle: 0,
     flying: false,
     scoredThisShot: false,
     touchedRim: false,
@@ -31,7 +43,10 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
     score: 0,
     streak: 0,
     timeLeft: 60,
+    lastUiSec: 60,
     swishAnim: 0,
+    bursts: [] as CourtBurst[],
+    flames: [] as Array<{ x: number; y: number; r: number; life: number }>,
     startedAt: 0,
   });
 
@@ -41,6 +56,7 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
     s.by = 320 + Math.random() * 55;
     s.vx = 0;
     s.vy = 0;
+    s.spinAngle = 0;
     s.flying = false;
     s.scoredThisShot = false;
     s.touchedRim = false;
@@ -53,9 +69,12 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
     s.score = 0;
     s.streak = 0;
     s.timeLeft = 60;
+    s.lastUiSec = 60;
     s.hoopX = 610;
     s.hoopY = 205;
     s.swishAnim = 0;
+    s.bursts = [];
+    s.flames = [];
     s.startedAt = Date.now();
     resetBall();
     setScore(0);
@@ -73,14 +92,14 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
   }
 
   function onPointerDown(clientX: number, clientY: number) {
-    if (phase !== 'playing' || stateRef.current.flying) return;
+    if (pausedRef.current || phase !== 'playing' || stateRef.current.flying) return;
     const pt = getCanvasCoords(clientX, clientY);
     stateRef.current.dragStart = pt;
     stateRef.current.dragCurr = pt;
   }
 
   function onPointerMove(clientX: number, clientY: number) {
-    if (!stateRef.current.dragStart) return;
+    if (pausedRef.current || !stateRef.current.dragStart) return;
     stateRef.current.dragCurr = getCanvasCoords(clientX, clientY);
   }
 
@@ -91,7 +110,7 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
     const dy = s.dragStart[1] - s.dragCurr[1];
     s.dragStart = null;
     s.dragCurr = null;
-    if (Math.hypot(dx, dy) < 16) return;
+    if (pausedRef.current || Math.hypot(dx, dy) < 16) return;
 
     s.vx = Math.max(-900, Math.min(950, dx * 4.6));
     s.vy = Math.max(-1050, Math.min(200, dy * 4.6));
@@ -104,13 +123,146 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
     let raf = 0;
     let last = performance.now();
 
+    const drawCourt = () => {
+      const s = stateRef.current;
+      const ctx = canvasRef.current?.getContext('2d');
+      if (!ctx) return;
+
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#0B1222');
+      bg.addColorStop(1, '#1A2438');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+
+      // Arena spotlights
+      const spot = ctx.createRadialGradient(s.hoopX, 40, 20, s.hoopX, 220, 320);
+      spot.addColorStop(0, 'rgba(251, 191, 36, 0.12)');
+      spot.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = spot;
+      ctx.fillRect(0, 0, W, H);
+
+      // Hardwood parquet floor
+      ctx.fillStyle = '#7C3AED';
+      ctx.fillStyle = '#78350F';
+      ctx.fillRect(0, H - 56, W, 56);
+      ctx.fillStyle = '#92400E';
+      for (let px = 0; px < W; px += 48) {
+        ctx.fillRect(px, H - 56, 22, 56);
+      }
+      ctx.fillStyle = '#B45309';
+      ctx.fillRect(0, H - 56, W, 5);
+
+      // Pole & glass backboard with red shooter box
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(s.hoopX + 46, s.hoopY - 25, 14, H - 56 - (s.hoopY - 25));
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+      ctx.fillRect(s.hoopX + 38, s.hoopY - 78, 11, 98);
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(s.hoopX + 38, s.hoopY - 78, 11, 98);
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(s.hoopX + 38, s.hoopY - 34, 4, 28);
+
+      // Net with swish wave
+      ctx.strokeStyle = s.swishAnim > 0 ? '#FBBF24' : 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 2;
+      const netShift = s.swishAnim * 9;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(s.hoopX + i * 13, s.hoopY);
+        ctx.lineTo(s.hoopX + i * 8 + netShift, s.hoopY + 46);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(s.hoopX - 24 + netShift * 0.4, s.hoopY + 20);
+      ctx.lineTo(s.hoopX + 24 + netShift * 0.4, s.hoopY + 20);
+      ctx.stroke();
+
+      // Rim
+      ctx.strokeStyle = '#F97316';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(s.hoopX - 32, s.hoopY);
+      ctx.lineTo(s.hoopX + 32, s.hoopY);
+      ctx.stroke();
+
+      // Trajectory preview
+      if (s.dragStart && s.dragCurr && !s.flying) {
+        const dx = s.dragStart[0] - s.dragCurr[0];
+        const dy = s.dragStart[1] - s.dragCurr[1];
+        const pvx = Math.max(-900, Math.min(950, dx * 4.6));
+        const pvy = Math.max(-1050, Math.min(200, dy * 4.6));
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+        for (let step = 1; step <= 11; step++) {
+          const t = step * 0.055;
+          const px = s.bx + pvx * t;
+          const py = s.by + pvy * t + 0.5 * GRAVITY * t * t;
+          ctx.beginPath();
+          ctx.arc(px, py, Math.max(2, 5 - step * 0.32), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Fireball flames
+      for (const fl of s.flames) {
+        ctx.fillStyle = `rgba(249, 115, 22, ${Math.max(0, fl.life * 2.2)})`;
+        ctx.beginPath();
+        ctx.arc(fl.x, fl.y, fl.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Basketball with spinning seams
+      ctx.save();
+      ctx.translate(s.bx, s.by);
+      ctx.rotate(s.spinAngle);
+      const ballGrad = ctx.createRadialGradient(-4, -4, 2, 0, 0, BALL_R);
+      ballGrad.addColorStop(0, s.streak >= 2 ? '#F87171' : '#FB923C');
+      ballGrad.addColorStop(1, s.streak >= 2 ? '#B91C1C' : '#C2410C');
+      ctx.fillStyle = ballGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, BALL_R, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#451A03';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, BALL_R, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-BALL_R, 0);
+      ctx.lineTo(BALL_R, 0);
+      ctx.moveTo(0, -BALL_R);
+      ctx.lineTo(0, BALL_R);
+      ctx.stroke();
+      ctx.restore();
+
+      // Floating shot bursts
+      for (const b of s.bursts) {
+        ctx.fillStyle = `rgba(251, 191, 36, ${Math.max(0, b.life / b.maxLife)})`;
+        ctx.font = 'bold 16px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(b.text, b.x, b.y);
+      }
+    };
+
     const loop = (now: number) => {
       const dt = Math.min(0.032, (now - last) / 1000);
       last = now;
+
+      if (pausedRef.current) {
+        drawCourt();
+        raf = requestAnimationFrame(loop);
+        return;
+      }
+
       const s = stateRef.current;
 
       s.timeLeft = Math.max(0, s.timeLeft - dt);
-      setTimeLeft(Math.ceil(s.timeLeft));
+      const uiSec = Math.ceil(s.timeLeft);
+      if (uiSec !== s.lastUiSec) {
+        s.lastUiSec = uiSec;
+        setTimeLeft(uiSec);
+      }
       if (s.timeLeft <= 0) {
         setPhase('over');
         arcadeAudio.playWin();
@@ -118,7 +270,6 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
         return;
       }
 
-      // Moving hoop at higher scores
       if (s.score >= 8) {
         s.hoopY += s.hoopDir * 52 * dt;
         if (s.hoopY < 140) {
@@ -131,19 +282,39 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
       }
 
       s.swishAnim = Math.max(0, s.swishAnim - dt * 2.5);
+      for (const b of s.bursts) {
+        b.y -= 32 * dt;
+        b.life -= dt;
+      }
+      s.bursts = s.bursts.filter((b) => b.life > 0);
+      for (const fl of s.flames) {
+        fl.life -= dt;
+        fl.r *= 0.96;
+      }
+      s.flames = s.flames.filter((fl) => fl.life > 0);
 
       if (s.flying) {
         const prevBy = s.by;
         s.vy += GRAVITY * dt;
         s.bx += s.vx * dt;
         s.by += s.vy * dt;
+        s.spinAngle += (s.vx * 0.012) * dt;
+
+        if (s.streak >= 2) {
+          s.flames.push({
+            x: s.bx + (Math.random() - 0.5) * 8,
+            y: s.by + (Math.random() - 0.5) * 8,
+            r: 8 + Math.random() * 5,
+            life: 0.28,
+          });
+        }
 
         // Backboard collision
         const boardX = s.hoopX + 38;
         if (
           s.bx + BALL_R > boardX &&
           s.bx - BALL_R < boardX + 10 &&
-          s.by > s.hoopY - 76 &&
+          s.by > s.hoopY - 78 &&
           s.by < s.hoopY + 20
         ) {
           s.bx = boardX - BALL_R;
@@ -152,7 +323,7 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
           arcadeAudio.playBounce();
         }
 
-        // Rim edges collision (left rim & right rim)
+        // Rim edges collision
         const rimLeftX = s.hoopX - 32;
         const rimRightX = s.hoopX + 32;
         for (const rx of [rimLeftX, rimRightX]) {
@@ -187,12 +358,18 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
           const pts = isSwish && s.streak >= 2 ? 4 : isSwish ? 3 : 2;
           s.score += pts;
           s.swishAnim = 1;
+          s.bursts.push({
+            x: s.hoopX,
+            y: s.hoopY - 26,
+            text: isSwish && s.streak >= 2 ? `+${pts} FIREBALL!` : isSwish ? '+3 SWISH!' : '+2',
+            life: 0.9,
+            maxLife: 0.9,
+          });
           setScore(s.score);
           setStreak(s.streak);
           arcadeAudio.playCombo(s.streak);
         }
 
-        // Reset after falling below court or leaving sides
         if (s.by > H + 40 || s.bx < -60 || s.bx > W + 60) {
           if (!s.scoredThisShot) {
             s.streak = 0;
@@ -202,82 +379,7 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
         }
       }
 
-      // Draw court
-      const ctx = canvasRef.current?.getContext('2d');
-      if (ctx) {
-        const bg = ctx.createLinearGradient(0, 0, 0, H);
-        bg.addColorStop(0, '#0E172A');
-        bg.addColorStop(1, '#1E293B');
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, W, H);
-
-        // Court floor
-        ctx.fillStyle = '#78350F';
-        ctx.fillRect(0, H - 56, W, 56);
-        ctx.fillStyle = '#92400E';
-        ctx.fillRect(0, H - 56, W, 6);
-
-        // Pole & backboard
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(s.hoopX + 46, s.hoopY - 25, 14, H - 56 - (s.hoopY - 25));
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.25)';
-        ctx.fillRect(s.hoopX + 38, s.hoopY - 76, 10, 96);
-        ctx.strokeStyle = '#E2E8F0';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(s.hoopX + 38, s.hoopY - 76, 10, 96);
-
-        // Net
-        ctx.strokeStyle = s.swishAnim > 0 ? '#FBBF24' : 'rgba(255,255,255,0.65)';
-        ctx.lineWidth = 2;
-        const netShift = s.swishAnim * 8;
-        for (let i = -2; i <= 2; i++) {
-          ctx.beginPath();
-          ctx.moveTo(s.hoopX + i * 13, s.hoopY);
-          ctx.lineTo(s.hoopX + i * 8 + netShift, s.hoopY + 46);
-          ctx.stroke();
-        }
-
-        // Rim
-        ctx.strokeStyle = '#F97316';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(s.hoopX - 32, s.hoopY);
-        ctx.lineTo(s.hoopX + 32, s.hoopY);
-        ctx.stroke();
-
-        // Trajectory preview while dragging
-        if (s.dragStart && s.dragCurr && !s.flying) {
-          const dx = s.dragStart[0] - s.dragCurr[0];
-          const dy = s.dragStart[1] - s.dragCurr[1];
-          const pvx = Math.max(-900, Math.min(950, dx * 4.6));
-          const pvy = Math.max(-1050, Math.min(200, dy * 4.6));
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.75)';
-          for (let step = 1; step <= 10; step++) {
-            const t = step * 0.055;
-            const px = s.bx + pvx * t;
-            const py = s.by + pvy * t + 0.5 * GRAVITY * t * t;
-            ctx.beginPath();
-            ctx.arc(px, py, Math.max(2, 5 - step * 0.35), 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        // Basketball
-        ctx.fillStyle = s.streak >= 2 ? '#EF4444' : '#F97316';
-        ctx.beginPath();
-        ctx.arc(s.bx, s.by, BALL_R, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#451A03';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(s.bx, s.by, BALL_R, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(s.bx - BALL_R, s.by);
-        ctx.lineTo(s.bx + BALL_R, s.by);
-        ctx.stroke();
-      }
-
+      drawCourt();
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -291,9 +393,21 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
         <span className="text-orange-400 font-semibold">
           {streak >= 2 ? `Fireball Streak x${streak}!` : `Swish Streak: ${streak}`}
         </span>
-        <span className={`font-mono font-bold ${timeLeft <= 10 ? 'text-red-400' : 'text-sky-400'}`}>
-          {timeLeft}s
-        </span>
+        <div className="flex items-center gap-3">
+          <span className={`font-mono font-bold ${timeLeft <= 10 ? 'text-red-400' : 'text-sky-400'}`}>
+            {timeLeft}s
+          </span>
+          {phase === 'playing' && (
+            <button
+              type="button"
+              onClick={startRun}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-white hover:bg-white/10"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Restart</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="relative w-full max-w-[760px] aspect-[760/480] rounded-xl overflow-hidden border border-white/10 shadow-xl">
@@ -301,12 +415,10 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
           ref={canvasRef}
           width={W}
           height={H}
-          onMouseDown={(e) => onPointerDown(e.clientX, e.clientY)}
-          onMouseMove={(e) => onPointerMove(e.clientX, e.clientY)}
-          onMouseUp={onPointerUp}
-          onTouchStart={(e) => e.touches[0] && onPointerDown(e.touches[0].clientX, e.touches[0].clientY)}
-          onTouchMove={(e) => e.touches[0] && onPointerMove(e.touches[0].clientX, e.touches[0].clientY)}
-          onTouchEnd={onPointerUp}
+          onPointerDown={(e) => onPointerDown(e.clientX, e.clientY)}
+          onPointerMove={(e) => onPointerMove(e.clientX, e.clientY)}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
           className="w-full h-full block touch-none cursor-crosshair"
         />
 
@@ -314,7 +426,7 @@ export function BasketballHoops({ onScoreSubmit }: PlayableGameProps) {
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090D18]/88 p-6 text-center">
             <h3 className="font-display text-2xl font-bold text-white">Basketball Hoops</h3>
             <p className="mt-1 text-xs text-slate-300 max-w-sm">
-              Drag back anywhere to aim your shot arc and release. Chain clean swishes for Fireball bonus points.
+              Drag back anywhere to aim your shot arc and release. Chain clean swishes for Fireball bonus points!
             </p>
             <button
               type="button"

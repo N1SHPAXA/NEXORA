@@ -68,9 +68,11 @@ export function FriendsView({
   const [blocked, setBlocked] = useState<BlockedItem[]>([]);
   const [recentOpponents, setRecentOpponents] = useState<RecentOpponentItem[]>([]);
   const [achievements, setAchievements] = useState<AchievementItem[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   async function loadFriendsData() {
     if (!user) return;
+    setLoadError(null);
     try {
       const res = await apiRequest<{
         friends: FriendUser[];
@@ -87,8 +89,8 @@ export function FriendsView({
       setRecentOpponents(res.recentOpponents || []);
       setAchievements(res.achievements || []);
       onFriendsCountChange?.((res.incomingRequests || []).length);
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load friends data.');
     }
   }
 
@@ -116,8 +118,9 @@ export function FriendsView({
           `/api/friends/search?q=${encodeURIComponent(q)}`
         );
         setSearchResults(res.results || []);
-      } catch {
+      } catch (err) {
         setSearchResults([]);
+        pushToast(err instanceof Error ? err.message : 'Player search failed', 'error');
       } finally {
         setSearching(false);
       }
@@ -169,8 +172,8 @@ export function FriendsView({
       await apiRequest(`/api/friends/request/${requestId}`, { method: 'DELETE' });
       pushToast('Request cancelled.', 'info');
       loadFriendsData();
-    } catch {
-      // ignore
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not cancel request', 'error');
     }
   }
 
@@ -180,8 +183,8 @@ export function FriendsView({
       await apiRequest(`/api/friends/${friendId}`, { method: 'DELETE' });
       pushToast(`Removed ${username} from friends.`, 'info');
       loadFriendsData();
-    } catch {
-      // ignore
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not remove friend', 'error');
     }
   }
 
@@ -195,8 +198,8 @@ export function FriendsView({
       pushToast(`Blocked ${username}.`, 'info');
       loadFriendsData();
       setSearchResults((prev) => prev.filter((r) => r.id !== targetUserId));
-    } catch {
-      // ignore
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not block user', 'error');
     }
   }
 
@@ -206,8 +209,8 @@ export function FriendsView({
       await apiRequest(`/api/friends/block/${targetId}`, { method: 'DELETE' });
       pushToast(`Unblocked ${username}.`, 'info');
       loadFriendsData();
-    } catch {
-      // ignore
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not unblock user', 'error');
     }
   }
 
@@ -250,6 +253,18 @@ export function FriendsView({
 
   return (
     <div className="animate-panel-enter space-y-6">
+      {loadError && (
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-200">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadFriendsData}
+            className="rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3 py-1.5 font-bold text-slate-950"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {/* Header & Username Search */}
       <div className="rounded-2xl border border-white/10 bg-[#121827] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">

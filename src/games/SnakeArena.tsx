@@ -8,28 +8,82 @@ const ROWS = 22;
 const CELL = 24;
 const W = COLS * CELL;
 const H = ROWS * CELL;
+const BEST_KEY = 'nexus_snake_best';
 
 type Pt = [number, number];
 
-export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
+interface EatParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+export function SnakeArena({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [phase, setPhase] = useState<'menu' | 'playing' | 'over'>('menu');
   const [score, setScore] = useState(0);
   const [level, setLevel] = useState(1);
-  const [best, setBest] = useState(0);
+  const [best, setBest] = useState(() => {
+    try {
+      return Number(localStorage.getItem(BEST_KEY) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const pausedRef = useRef(paused);
+  const pauseStartedRef = useRef<number | null>(null);
+  useEffect(() => {
+    const s = stateRef.current;
+    if (paused && !pausedRef.current) {
+      pauseStartedRef.current = Date.now();
+    } else if (!paused && pausedRef.current && pauseStartedRef.current !== null) {
+      const delta = Date.now() - pauseStartedRef.current;
+      s.startedAt += delta;
+      if (s.bonusFood) s.bonusFood.expiresAt += delta;
+      pauseStartedRef.current = null;
+    }
+    pausedRef.current = paused;
+  }, [paused]);
+
+  const touchStartRef = useRef<[number, number] | null>(null);
 
   const stateRef = useRef({
     snake: [[10, 11], [9, 11], [8, 11]] as Pt[],
+    prevSnake: [[10, 11], [9, 11], [8, 11]] as Pt[],
     dir: [1, 0] as Pt,
     nextDir: [1, 0] as Pt,
     food: [15, 11] as Pt,
     bonusFood: null as { pos: Pt; expiresAt: number } | null,
     obstacles: [] as Pt[],
+    particles: [] as EatParticle[],
     score: 0,
     level: 1,
     eaten: 0,
     startedAt: 0,
   });
+
+  function spawnParticles(gx: number, gy: number, color: string) {
+    const cx = gx * CELL + CELL / 2;
+    const cy = gy * CELL + CELL / 2;
+    for (let i = 0; i < 14; i++) {
+      const a = (Math.PI * 2 * i) / 14 + Math.random() * 0.3;
+      const spd = 50 + Math.random() * 110;
+      stateRef.current.particles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        life: 0.4,
+        maxLife: 0.4,
+        color,
+      });
+    }
+  }
 
   function randomFreeCell(snake: Pt[], obstacles: Pt[]): Pt {
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -61,9 +115,11 @@ export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
   function startRun() {
     const s = stateRef.current;
     s.snake = [[10, 11], [9, 11], [8, 11]];
+    s.prevSnake = [[10, 11], [9, 11], [8, 11]];
     s.dir = [1, 0];
     s.nextDir = [1, 0];
     s.obstacles = [];
+    s.particles = [];
     s.food = randomFreeCell(s.snake, s.obstacles);
     s.bonusFood = null;
     s.score = 0;
@@ -77,6 +133,7 @@ export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
   }
 
   function setDirection(dx: number, dy: number) {
+    if (pausedRef.current) return;
     const s = stateRef.current;
     if (s.dir[0] + dx === 0 && s.dir[1] + dy === 0) return;
     s.nextDir = [dx, dy];
@@ -84,7 +141,7 @@ export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (phase !== 'playing') return;
+      if (phase !== 'playing' || pausedRef.current) return;
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
         setDirection(0, -1);
@@ -114,68 +171,94 @@ export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
       last = now;
       const s = stateRef.current;
       const stepTime = Math.max(0.068, 0.14 - (s.level - 1) * 0.011);
-      accum += dt;
 
-      if (accum >= stepTime) {
-        accum -= stepTime;
-        s.dir = s.nextDir;
-        const head: Pt = [s.snake[0][0] + s.dir[0], s.snake[0][1] + s.dir[1]];
+      if (!pausedRef.current) {
+        accum += dt;
 
-        const hitWall = head[0] < 0 || head[0] >= COLS || head[1] < 0 || head[1] >= ROWS;
-        const hitSelf = s.snake.some((p) => p[0] === head[0] && p[1] === head[1]);
-        const hitObs = s.obstacles.some((p) => p[0] === head[0] && p[1] === head[1]);
-
-        if (hitWall || hitSelf || hitObs) {
-          setPhase('over');
-          setBest((b) => Math.max(b, s.score));
-          arcadeAudio.playGameOver();
-          onScoreSubmit?.(s.score, Date.now() - s.startedAt);
-          return;
+        for (const p of s.particles) {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.life -= dt;
         }
+        s.particles = s.particles.filter((p) => p.life > 0);
 
-        s.snake.unshift(head);
+        if (accum >= stepTime) {
+          accum -= stepTime;
+          s.prevSnake = s.snake.map((pt) => [pt[0], pt[1]]);
+          s.dir = s.nextDir;
+          const head: Pt = [s.snake[0][0] + s.dir[0], s.snake[0][1] + s.dir[1]];
 
-        if (head[0] === s.food[0] && head[1] === s.food[1]) {
-          s.eaten += 1;
-          s.score += 10 * s.level;
-          setScore(s.score);
-          arcadeAudio.playScore();
+          const hitWall = head[0] < 0 || head[0] >= COLS || head[1] < 0 || head[1] >= ROWS;
+          const hitSelf = s.snake.some((p) => p[0] === head[0] && p[1] === head[1]);
+          const hitObs = s.obstacles.some((p) => p[0] === head[0] && p[1] === head[1]);
 
-          if (s.eaten % 5 === 0) {
-            s.level += 1;
-            setLevel(s.level);
-            s.obstacles = buildObstacles(s.level);
-            arcadeAudio.playCombo(s.level);
+          if (hitWall || hitSelf || hitObs) {
+            setPhase('over');
+            setBest((b) => {
+              const nb = Math.max(b, s.score);
+              try {
+                localStorage.setItem(BEST_KEY, String(nb));
+              } catch {
+                // ignore
+              }
+              return nb;
+            });
+            arcadeAudio.playGameOver();
+            onScoreSubmit?.(s.score, Date.now() - s.startedAt);
+            return;
           }
 
-          s.food = randomFreeCell(s.snake, s.obstacles);
-          if (!s.bonusFood && Math.random() < 0.3) {
-            s.bonusFood = {
-              pos: randomFreeCell(s.snake, s.obstacles),
-              expiresAt: Date.now() + 6500,
-            };
-          }
-        } else if (
-          s.bonusFood &&
-          head[0] === s.bonusFood.pos[0] &&
-          head[1] === s.bonusFood.pos[1]
-        ) {
-          s.score += 50 * s.level;
-          setScore(s.score);
-          s.bonusFood = null;
-          arcadeAudio.playWin();
-        } else {
-          s.snake.pop();
-        }
+          s.snake.unshift(head);
 
-        if (s.bonusFood && Date.now() > s.bonusFood.expiresAt) {
-          s.bonusFood = null;
+          if (head[0] === s.food[0] && head[1] === s.food[1]) {
+            s.eaten += 1;
+            s.score += 10 * s.level;
+            setScore(s.score);
+            spawnParticles(head[0], head[1], '#10B981');
+            arcadeAudio.playScore();
+
+            if (s.eaten % 5 === 0) {
+              s.level += 1;
+              setLevel(s.level);
+              s.obstacles = buildObstacles(s.level);
+              arcadeAudio.playCombo(s.level);
+            }
+
+            s.food = randomFreeCell(s.snake, s.obstacles);
+            if (!s.bonusFood && Math.random() < 0.3) {
+              s.bonusFood = {
+                pos: randomFreeCell(s.snake, s.obstacles),
+                expiresAt: Date.now() + 6500,
+              };
+            }
+          } else if (
+            s.bonusFood &&
+            head[0] === s.bonusFood.pos[0] &&
+            head[1] === s.bonusFood.pos[1]
+          ) {
+            s.score += 50 * s.level;
+            setScore(s.score);
+            spawnParticles(head[0], head[1], '#F59E0B');
+            s.bonusFood = null;
+            arcadeAudio.playWin();
+          } else {
+            s.snake.pop();
+          }
+
+          if (s.bonusFood && Date.now() > s.bonusFood.expiresAt) {
+            s.bonusFood = null;
+          }
         }
       }
 
       const ctx = canvasRef.current?.getContext('2d');
       if (ctx) {
-        ctx.fillStyle = '#0D1322';
+        const interp = Math.min(1, accum / stepTime);
+
+        const bgGrad = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.7);
+        bgGrad.addColorStop(0, '#111A2E');
+        bgGrad.addColorStop(1, '#090E1A');
+        ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, W, H);
 
         // Subtle grid
@@ -194,41 +277,100 @@ export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
           ctx.stroke();
         }
 
-        // Obstacles
-        ctx.fillStyle = '#475569';
+        // Obstacles with bevel
         for (const [ox, oy] of s.obstacles) {
+          ctx.fillStyle = '#334155';
           ctx.beginPath();
           ctx.roundRect(ox * CELL + 2, oy * CELL + 2, CELL - 4, CELL - 4, 4);
           ctx.fill();
+          ctx.fillStyle = '#64748B';
+          ctx.fillRect(ox * CELL + 4, oy * CELL + 3, CELL - 8, 4);
         }
 
-        // Food
+        // Food with glowing aura
+        const fx = s.food[0] * CELL + CELL / 2;
+        const fy = s.food[1] * CELL + CELL / 2;
+        const pulse = 1 + Math.sin(now * 0.008) * 0.14;
+        const foodGlow = ctx.createRadialGradient(fx, fy, 2, fx, fy, CELL * 0.85);
+        foodGlow.addColorStop(0, 'rgba(16, 185, 129, 0.55)');
+        foodGlow.addColorStop(1, 'rgba(16, 185, 129, 0)');
+        ctx.fillStyle = foodGlow;
+        ctx.beginPath();
+        ctx.arc(fx, fy, CELL * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+
         ctx.fillStyle = '#10B981';
         ctx.beginPath();
-        ctx.arc(s.food[0] * CELL + CELL / 2, s.food[1] * CELL + CELL / 2, CELL * 0.36, 0, Math.PI * 2);
+        ctx.arc(fx, fy, CELL * 0.34 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#A7F3D0';
+        ctx.beginPath();
+        ctx.arc(fx - 2.5, fy - 2.5, CELL * 0.1, 0, Math.PI * 2);
         ctx.fill();
 
         // Bonus Food
         if (s.bonusFood) {
+          const bx = s.bonusFood.pos[0] * CELL + CELL / 2;
+          const by = s.bonusFood.pos[1] * CELL + CELL / 2;
+          const bGlow = ctx.createRadialGradient(bx, by, 2, bx, by, CELL * 0.95);
+          bGlow.addColorStop(0, 'rgba(245, 158, 11, 0.65)');
+          bGlow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+          ctx.fillStyle = bGlow;
+          ctx.beginPath();
+          ctx.arc(bx, by, CELL * 0.95, 0, Math.PI * 2);
+          ctx.fill();
           ctx.fillStyle = '#F59E0B';
           ctx.beginPath();
-          ctx.arc(
-            s.bonusFood.pos[0] * CELL + CELL / 2,
-            s.bonusFood.pos[1] * CELL + CELL / 2,
-            CELL * 0.42,
-            0,
-            Math.PI * 2
-          );
+          ctx.arc(bx, by, CELL * 0.4 * pulse, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        // Snake
-        s.snake.forEach(([sx, sy], idx) => {
-          ctx.fillStyle = idx === 0 ? '#38BDF8' : '#6366F1';
+        // Particles
+        for (const p of s.particles) {
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
           ctx.beginPath();
-          ctx.roundRect(sx * CELL + 2, sy * CELL + 2, CELL - 4, CELL - 4, idx === 0 ? 7 : 5);
+          ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2);
           ctx.fill();
-        });
+        }
+        ctx.globalAlpha = 1;
+
+        // Smoothly interpolated snake segments
+        for (let idx = s.snake.length - 1; idx >= 0; idx--) {
+          const [sx, sy] = s.snake[idx];
+          const prev = s.prevSnake[Math.min(idx, s.prevSnake.length - 1)] || [sx, sy];
+          const ix = prev[0] + (sx - prev[0]) * interp;
+          const iy = prev[1] + (sy - prev[1]) * interp;
+          const px = ix * CELL;
+          const py = iy * CELL;
+          const taper = idx === 0 ? 0 : Math.min(4, (idx / s.snake.length) * 4);
+
+          ctx.fillStyle = idx === 0 ? '#38BDF8' : `hsl(${228 - Math.min(40, idx * 2)}, 80%, ${62 - Math.min(18, idx)}%)`;
+          ctx.beginPath();
+          ctx.roundRect(
+            px + 2 + taper * 0.5,
+            py + 2 + taper * 0.5,
+            CELL - 4 - taper,
+            CELL - 4 - taper,
+            idx === 0 ? 8 : 5
+          );
+          ctx.fill();
+
+          if (idx === 0) {
+            // Directional eyes
+            const cx = px + CELL / 2;
+            const cy = py + CELL / 2;
+            const ex1 = cx + s.dir[0] * 4 - s.dir[1] * 4;
+            const ey1 = cy + s.dir[1] * 4 + s.dir[0] * 4;
+            const ex2 = cx + s.dir[0] * 4 + s.dir[1] * 4;
+            const ey2 = cy + s.dir[1] * 4 - s.dir[0] * 4;
+            ctx.fillStyle = '#0F172A';
+            ctx.beginPath();
+            ctx.arc(ex1, ey1, 2.4, 0, Math.PI * 2);
+            ctx.arc(ex2, ey2, 2.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       }
 
       raf = requestAnimationFrame(loop);
@@ -246,7 +388,23 @@ export function SnakeArena({ onScoreSubmit }: PlayableGameProps) {
         <span className="text-amber-400 font-semibold">Best: {best}</span>
       </div>
 
-      <div className="relative w-full max-w-[528px] aspect-square rounded-xl overflow-hidden border border-white/10 shadow-xl">
+      <div
+        onTouchStart={(e) => {
+          if (!paused && e.touches[0]) {
+            touchStartRef.current = [e.touches[0].clientX, e.touches[0].clientY];
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (paused || !touchStartRef.current || !e.changedTouches[0]) return;
+          const dx = e.changedTouches[0].clientX - touchStartRef.current[0];
+          const dy = e.changedTouches[0].clientY - touchStartRef.current[1];
+          touchStartRef.current = null;
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) return;
+          if (Math.abs(dx) > Math.abs(dy)) setDirection(dx > 0 ? 1 : -1, 0);
+          else setDirection(0, dy > 0 ? 1 : -1);
+        }}
+        className="relative w-full max-w-[528px] aspect-square rounded-xl overflow-hidden border border-white/10 shadow-xl touch-none"
+      >
         <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" />
 
         {phase === 'menu' && (

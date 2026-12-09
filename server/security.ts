@@ -11,12 +11,21 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
-  const [salt, key] = storedHash.split(':');
-  if (!salt || !key) return false;
-  const keyBuf = Buffer.from(key, 'hex');
-  const derived = crypto.scryptSync(password, salt, 64);
-  if (keyBuf.length !== derived.length) return false;
-  return crypto.timingSafeEqual(keyBuf, derived);
+  try {
+    if (typeof storedHash !== 'string' || typeof password !== 'string') return false;
+    const [salt, key] = storedHash.split(':');
+    if (!salt || !key || !/^[0-9a-f]+$/i.test(key)) return false;
+    const keyBuf = Buffer.from(key, 'hex');
+    const derived = crypto.scryptSync(password, salt, 64);
+    if (keyBuf.length !== derived.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derived);
+  } catch {
+    return false;
+  }
+}
+
+export function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
 export function generateSessionToken(userId: string): string {

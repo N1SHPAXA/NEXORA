@@ -50,6 +50,7 @@ export function MultiplayerLobbyPanel({
   const [createVisibility, setCreateVisibility] = useState<RoomVisibility>('private');
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
   const [friends, setFriends] = useState<FriendUser[]>([]);
   const [invitedIds, setInvitedIds] = useState<Record<string, boolean>>({});
   const [copiedCode, setCopiedCode] = useState(false);
@@ -60,13 +61,15 @@ export function MultiplayerLobbyPanel({
 
   async function refreshPublicRooms() {
     setLoadingRooms(true);
+    setRoomsError(null);
     try {
       const res = await apiRequest<{ rooms: PublicRoomSummary[] }>(
         `/api/multiplayer/public-rooms/${game.id}`
       );
       setPublicRooms(res.rooms || []);
-    } catch {
+    } catch (err) {
       setPublicRooms([]);
+      setRoomsError(err instanceof Error ? err.message : 'Unable to fetch open rooms.');
     } finally {
       setLoadingRooms(false);
     }
@@ -80,8 +83,9 @@ export function MultiplayerLobbyPanel({
     try {
       const res = await apiRequest<{ friends: FriendUser[] }>('/api/friends');
       setFriends((res.friends || []).filter((f) => f.online && f.allow_invites));
-    } catch {
+    } catch (err) {
       setFriends([]);
+      pushToast(err instanceof Error ? err.message : 'Could not load online friends.', 'error');
     }
   }
 
@@ -585,7 +589,9 @@ export function MultiplayerLobbyPanel({
           </button>
         </div>
 
-        {publicRooms.length === 0 ? (
+        {roomsError ? (
+          <p className="text-xs text-rose-300 py-2">{roomsError}</p>
+        ) : publicRooms.length === 0 ? (
           <p className="text-xs text-slate-500 py-2">
             No open public rooms right now. Create a Public Room or use Find Match above!
           </p>

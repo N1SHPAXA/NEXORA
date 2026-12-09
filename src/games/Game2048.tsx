@@ -6,26 +6,28 @@ import type { PlayableGameProps } from './GameProps';
 type Grid = number[][];
 type Dir = 'up' | 'down' | 'left' | 'right';
 
-const TILE_COLORS: Record<number, string> = {
-  0: 'bg-[#1B2336] text-transparent',
-  2: 'bg-[#E2E8F0] text-slate-900',
-  4: 'bg-[#CBD5E1] text-slate-900',
-  8: 'bg-[#FDBA74] text-slate-950',
-  16: 'bg-[#FB923C] text-white',
-  32: 'bg-[#F97316] text-white',
-  64: 'bg-[#EF4444] text-white',
-  128: 'bg-[#FACC15] text-slate-950',
-  256: 'bg-[#EAB308] text-slate-950',
-  512: 'bg-[#22C55E] text-white',
-  1024: 'bg-[#0EA5E9] text-white',
-  2048: 'bg-[#6366F1] text-white',
+const BEST_KEY = 'nexus_2048_best';
+
+const TILE_STYLES: Record<number, string> = {
+  0: 'bg-[#172033] text-transparent border border-white/[0.03]',
+  2: 'bg-slate-200 text-slate-900 shadow-inner border border-white/60',
+  4: 'bg-slate-300 text-slate-900 shadow-inner border border-white/60',
+  8: 'bg-gradient-to-br from-orange-300 to-orange-400 text-slate-950 shadow-md',
+  16: 'bg-gradient-to-br from-orange-400 to-orange-500 text-white shadow-md',
+  32: 'bg-gradient-to-br from-orange-500 to-red-500 text-white shadow-md',
+  64: 'bg-gradient-to-br from-red-500 to-rose-600 text-white shadow-lg',
+  128: 'bg-gradient-to-br from-yellow-300 to-amber-400 text-slate-950 shadow-lg shadow-amber-500/20',
+  256: 'bg-gradient-to-br from-amber-400 to-yellow-500 text-slate-950 shadow-lg shadow-amber-500/25',
+  512: 'bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-lg shadow-emerald-500/25',
+  1024: 'bg-gradient-to-br from-sky-400 to-blue-600 text-white shadow-lg shadow-sky-500/25',
+  2048: 'bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 text-white shadow-xl shadow-indigo-500/40',
 };
 
 function emptyGrid(size: number): Grid {
   return Array.from({ length: size }, () => Array(size).fill(0));
 }
 
-function addRandomTile(g: Grid): Grid {
+function addRandomTile(g: Grid): { grid: Grid; spawned: [number, number] | null } {
   const next = g.map((r) => [...r]);
   const empty: [number, number][] = [];
   for (let r = 0; r < next.length; r++) {
@@ -36,8 +38,14 @@ function addRandomTile(g: Grid): Grid {
   if (empty.length > 0) {
     const [r, c] = empty[Math.floor(Math.random() * empty.length)];
     next[r][c] = Math.random() < 0.9 ? 2 : 4;
+    return { grid: next, spawned: [r, c] };
   }
-  return next;
+  return { grid: next, spawned: null };
+}
+
+function initGrid(size: number): Grid {
+  const first = addRandomTile(emptyGrid(size)).grid;
+  return addRandomTile(first).grid;
 }
 
 function slideLine(line: number[]): { result: number[]; gained: number; changed: boolean } {
@@ -71,12 +79,20 @@ function hasMoves(g: Grid): boolean {
   return false;
 }
 
-export function Game2048({ onScoreSubmit }: PlayableGameProps) {
+export function Game2048({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const [size, setSize] = useState<4 | 5>(4);
-  const [grid, setGrid] = useState<Grid>(() => addRandomTile(addRandomTile(emptyGrid(4))));
+  const [grid, setGrid] = useState<Grid>(() => initGrid(4));
   const [prevSnapshot, setPrevSnapshot] = useState<{ grid: Grid; score: number } | null>(null);
   const [score, setScore] = useState(0);
-  const [best, setBest] = useState(0);
+  const [lastGain, setLastGain] = useState(0);
+  const [spawnKey, setSpawnKey] = useState<string | null>(null);
+  const [best, setBest] = useState(() => {
+    try {
+      return Number(localStorage.getItem(BEST_KEY) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [won, setWon] = useState(false);
   const [keepGoing, setKeepGoing] = useState(false);
   const [over, setOver] = useState(false);
@@ -86,9 +102,11 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
   const resetGame = useCallback(
     (newSize: 4 | 5 = size) => {
       setSize(newSize);
-      setGrid(addRandomTile(addRandomTile(emptyGrid(newSize))));
+      setGrid(initGrid(newSize));
       setPrevSnapshot(null);
       setScore(0);
+      setLastGain(0);
+      setSpawnKey(null);
       setWon(false);
       setKeepGoing(false);
       setOver(false);
@@ -100,9 +118,9 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
 
   const move = useCallback(
     (dir: Dir) => {
-      if (over || (won && !keepGoing)) return;
+      if (paused || over || (won && !keepGoing)) return;
       const n = grid.length;
-      let next = grid.map((r) => [...r]);
+      const next = grid.map((r) => [...r]);
       let anyChanged = false;
       let gainedTotal = 0;
 
@@ -129,30 +147,41 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
       if (!anyChanged) return;
 
       setPrevSnapshot({ grid, score });
-      next = addRandomTile(next);
+      const { grid: withTile, spawned } = addRandomTile(next);
       const newScore = score + gainedTotal;
-      setGrid(next);
+      setGrid(withTile);
       setScore(newScore);
-      setBest((b) => Math.max(b, newScore));
+      setLastGain(gainedTotal);
+      setSpawnKey(spawned ? `${spawned[0]}-${spawned[1]}-${Date.now()}` : null);
+      setBest((b) => {
+        const nb = Math.max(b, newScore);
+        try {
+          localStorage.setItem(BEST_KEY, String(nb));
+        } catch {
+          // ignore
+        }
+        return nb;
+      });
 
       if (gainedTotal > 0) arcadeAudio.playScore();
       else arcadeAudio.playMove();
 
-      if (!won && next.some((row) => row.some((v) => v >= 2048))) {
+      if (!won && withTile.some((row) => row.some((v) => v >= 2048))) {
         setWon(true);
         arcadeAudio.playWin();
         onScoreSubmit?.(newScore, Date.now() - startedAtRef.current);
-      } else if (!hasMoves(next)) {
+      } else if (!hasMoves(withTile)) {
         setOver(true);
         arcadeAudio.playGameOver();
         onScoreSubmit?.(newScore, Date.now() - startedAtRef.current);
       }
     },
-    [grid, score, over, won, keepGoing, onScoreSubmit]
+    [grid, score, over, won, keepGoing, paused, onScoreSubmit]
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (paused) return;
       const map: Record<string, Dir> = {
         ArrowUp: 'up',
         w: 'up',
@@ -175,13 +204,14 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [move]);
+  }, [move, paused]);
 
   return (
     <div className="flex flex-col items-center gap-4 w-full">
       <div className="flex flex-wrap items-center justify-between gap-3 w-full max-w-[480px] rounded-xl border border-white/10 bg-[#111827] px-4 py-2.5 text-xs tabular-nums">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           <span className="font-semibold text-white">Score: {score}</span>
+          {lastGain > 0 && <span className="text-emerald-400 font-semibold">+{lastGain}</span>}
           <span className="text-amber-400 font-semibold">Best: {best}</span>
         </div>
         <div className="flex items-center gap-2">
@@ -194,11 +224,12 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
           </button>
           <button
             type="button"
-            disabled={!prevSnapshot}
+            disabled={!prevSnapshot || paused}
             onClick={() => {
               if (!prevSnapshot) return;
               setGrid(prevSnapshot.grid);
               setScore(prevSnapshot.score);
+              setLastGain(0);
               setPrevSnapshot(null);
               setOver(false);
             }}
@@ -220,12 +251,12 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
 
       <div
         onTouchStart={(e) => {
-          if (e.touches[0]) {
+          if (!paused && e.touches[0]) {
             touchStartRef.current = [e.touches[0].clientX, e.touches[0].clientY];
           }
         }}
         onTouchEnd={(e) => {
-          if (!touchStartRef.current || !e.changedTouches[0]) return;
+          if (paused || !touchStartRef.current || !e.changedTouches[0]) return;
           const dx = e.changedTouches[0].clientX - touchStartRef.current[0];
           const dy = e.changedTouches[0].clientY - touchStartRef.current[1];
           touchStartRef.current = null;
@@ -233,23 +264,30 @@ export function Game2048({ onScoreSubmit }: PlayableGameProps) {
           if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'right' : 'left');
           else move(dy > 0 ? 'down' : 'up');
         }}
-        className="relative w-full max-w-[480px] aspect-square rounded-2xl border border-white/10 bg-[#0F172A] p-3 shadow-xl touch-none select-none"
+        className="relative w-full max-w-[480px] aspect-square rounded-2xl border border-white/10 bg-[#0D1322] p-3 shadow-2xl touch-none select-none"
       >
         <div
-          className={`grid gap-2.5 w-full h-full ${
+          className={`grid gap-2.5 w-full h-full transition-opacity ${paused ? 'opacity-10' : 'opacity-100'} ${
             size === 4 ? 'grid-cols-4 grid-rows-4' : 'grid-cols-5 grid-rows-5'
           }`}
         >
-          {grid.flat().map((val, idx) => (
-            <div
-              key={idx}
-              className={`flex items-center justify-center rounded-xl font-display font-bold tabular-nums transition-transform duration-150 ${
-                TILE_COLORS[val] || 'bg-fuchsia-600 text-white'
-              } ${size === 4 ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-2xl'}`}
-            >
-              {val > 0 ? val : ''}
-            </div>
-          ))}
+          {grid.map((row, r) =>
+            row.map((val, c) => {
+              const isNew = spawnKey?.startsWith(`${r}-${c}-`);
+              return (
+                <div
+                  key={`${r}-${c}`}
+                  className={`flex items-center justify-center rounded-xl font-display font-bold tabular-nums transition-all duration-150 ${
+                    isNew ? 'scale-105 ring-2 ring-cyan-400/50' : 'scale-100'
+                  } ${
+                    TILE_STYLES[val] || 'bg-gradient-to-br from-fuchsia-500 to-purple-700 text-white shadow-xl'
+                  } ${size === 4 ? 'text-2xl sm:text-3xl' : 'text-lg sm:text-2xl'}`}
+                >
+                  {val > 0 ? val : ''}
+                </div>
+              );
+            })
+          )}
         </div>
 
         {won && !keepGoing && (

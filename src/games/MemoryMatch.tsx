@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Sparkles } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import type { PlayableGameProps } from './GameProps';
 
 type DifficultyKey = 'easy' | 'medium' | 'hard' | 'expert';
+
+const BEST_KEY = 'nexus_memory_best';
 
 const DIFFICULTIES: Record<DifficultyKey, { label: string; cols: number; pairs: number; basePts: number }> = {
   easy: { label: 'Easy 4x3', cols: 4, pairs: 6, basePts: 100 },
@@ -53,7 +55,7 @@ function createDeck(pairs: number): CardItem[] {
   return deck;
 }
 
-export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
+export function MemoryMatch({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const [difficulty, setDifficulty] = useState<DifficultyKey>('medium');
   const [cards, setCards] = useState<CardItem[]>(() => createDeck(DIFFICULTIES.medium.pairs));
   const [flipped, setFlipped] = useState<number[]>([]);
@@ -61,13 +63,33 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
   const [moves, setMoves] = useState(0);
   const [streak, setStreak] = useState(0);
   const [score, setScore] = useState(0);
+  const [best, setBest] = useState(() => {
+    try {
+      return Number(localStorage.getItem(BEST_KEY) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [seconds, setSeconds] = useState(0);
   const [started, setStarted] = useState(false);
   const [won, setWon] = useState(false);
 
+  const flipTimerRef = useRef<number | null>(null);
   const cfg = DIFFICULTIES[difficulty];
 
+  function clearFlipTimer() {
+    if (flipTimerRef.current !== null) {
+      window.clearTimeout(flipTimerRef.current);
+      flipTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    return () => clearFlipTimer();
+  }, []);
+
   function startNewGame(diff: DifficultyKey = difficulty) {
+    clearFlipTimer();
     setDifficulty(diff);
     setCards(createDeck(DIFFICULTIES[diff].pairs));
     setFlipped([]);
@@ -81,13 +103,13 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
   }
 
   useEffect(() => {
-    if (!started || won) return;
+    if (!started || won || paused) return;
     const id = window.setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(id);
-  }, [started, won]);
+  }, [started, won, paused]);
 
   function handleCardClick(index: number) {
-    if (locked || won) return;
+    if (paused || locked || won) return;
     if (flipped.includes(index) || cards[index].matched) return;
     if (!started) setStarted(true);
 
@@ -108,7 +130,9 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
         setScore(nextScore);
         arcadeAudio.playCombo(nextStreak);
 
-        window.setTimeout(() => {
+        clearFlipTimer();
+        flipTimerRef.current = window.setTimeout(() => {
+          flipTimerRef.current = null;
           setCards((prev) => {
             const updated = prev.map((c, idx) =>
               idx === a || idx === b ? { ...c, matched: true } : c
@@ -117,6 +141,15 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
               const timeBonus = Math.max(0, cfg.pairs * 25 - seconds * 3);
               const finalScore = nextScore + timeBonus;
               setScore(finalScore);
+              setBest((prevBest) => {
+                const nb = Math.max(prevBest, finalScore);
+                try {
+                  localStorage.setItem(BEST_KEY, String(nb));
+                } catch {
+                  // ignore
+                }
+                return nb;
+              });
               setWon(true);
               arcadeAudio.playWin();
               onScoreSubmit?.(finalScore, seconds * 1000);
@@ -128,7 +161,9 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
         }, 320);
       } else {
         setStreak(0);
-        window.setTimeout(() => {
+        clearFlipTimer();
+        flipTimerRef.current = window.setTimeout(() => {
+          flipTimerRef.current = null;
           setFlipped([]);
           setLocked(false);
         }, 720);
@@ -157,14 +192,17 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={() => startNewGame(difficulty)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 text-xs font-semibold text-white"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Restart
-        </button>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-mono text-amber-300 tabular-nums">Best: {best}</span>
+          <button
+            type="button"
+            onClick={() => startNewGame(difficulty)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 text-xs font-semibold text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Restart
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-4 w-full gap-2 rounded-xl bg-slate-900/90 border border-white/10 p-3 text-center">
@@ -175,8 +213,8 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
           </div>
         </div>
         <div>
-          <div className="text-[11px] uppercase tracking-wide text-slate-400">Moves</div>
-          <div className="font-mono text-base font-bold text-cyan-300 tabular-nums">{moves}</div>
+          <div className="text-[11px] uppercase tracking-wide text-slate-400">Moves · Time</div>
+          <div className="font-mono text-base font-bold text-cyan-300 tabular-nums">{moves} · {seconds}s</div>
         </div>
         <div>
           <div className="text-[11px] uppercase tracking-wide text-slate-400">Streak</div>
@@ -190,11 +228,11 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
 
       <div className="relative w-full">
         <div
-          className="grid gap-2.5 w-full"
+          className={`grid gap-2.5 w-full transition-opacity ${paused ? 'opacity-10' : 'opacity-100'}`}
           style={{ gridTemplateColumns: `repeat(${cfg.cols}, minmax(0, 1fr))` }}
         >
           {cards.map((card, index) => {
-            const isOpen = flipped.includes(index) || card.matched;
+            const isOpen = !paused && (flipped.includes(index) || card.matched);
             return (
               <button
                 key={card.uid}
@@ -203,14 +241,14 @@ export function MemoryMatch({ onScoreSubmit }: PlayableGameProps) {
                 aria-label={isOpen ? `Card ${card.symbolId}` : `Hidden card ${index + 1}`}
                 className={`aspect-square rounded-xl border text-3xl sm:text-4xl flex items-center justify-center transition-all duration-200 ${
                   card.matched
-                    ? 'bg-emerald-500/15 border-emerald-400/50 scale-[0.97]'
+                    ? 'bg-emerald-500/15 border-emerald-400/50 scale-[0.97] shadow-[0_0_16px_rgba(16,185,129,0.16)]'
                     : isOpen
-                      ? 'bg-slate-800 border-cyan-400 shadow-lg shadow-cyan-500/10'
-                      : 'bg-gradient-to-br from-indigo-950 to-slate-900 border-white/10 hover:border-cyan-400/50 hover:-translate-y-0.5'
+                      ? 'bg-slate-800 border-cyan-400 shadow-lg shadow-cyan-500/20 scale-[1.03]'
+                      : 'bg-gradient-to-br from-indigo-950 via-slate-900 to-slate-950 border-white/10 hover:border-cyan-400/50 hover:-translate-y-0.5'
                 }`}
               >
                 {isOpen ? (
-                  <span style={{ filter: `drop-shadow(0 0 8px ${card.color}55)` }}>{card.glyph}</span>
+                  <span style={{ filter: `drop-shadow(0 0 10px ${card.color}70)` }}>{card.glyph}</span>
                 ) : (
                   <span className="text-lg font-display font-bold text-indigo-400/50">N</span>
                 )}

@@ -123,12 +123,16 @@ class NexusMultiplayerClient {
     };
 
     ws.onmessage = (ev) => {
-      let msg: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        msg = JSON.parse(ev.data);
+        parsed = JSON.parse(String(ev.data));
       } catch {
         return;
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const msg = parsed as Record<string, unknown>;
 
       const type = String(msg.type || '');
       if (type === 'session:ready') {
@@ -288,6 +292,21 @@ class NexusMultiplayerClient {
     this.snapshot.matchmaking = { searching: false, gameId: null, gameTitle: null, opponent: null };
     this.send({ type: 'room:leave' });
     this.emit();
+  }
+
+  public resetForAuthChange() {
+    if (this.snapshot.room) {
+      this.send({ type: 'room:leave' });
+    }
+    this.lastReconnectInfo = null;
+    this.snapshot.room = null;
+    this.snapshot.matchmaking = { searching: false, gameId: null, gameTitle: null, opponent: null };
+    this.snapshot.invites = [];
+    this.snapshot.lastError = null;
+    this.snapshot.sessionUserId = '';
+    this.snapshot.sessionUsername = '';
+    this.emit();
+    this.connect(true);
   }
 
   public inviteFriend(friendUserId: string) {

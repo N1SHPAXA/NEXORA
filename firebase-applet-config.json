@@ -1,12 +1,12 @@
 {
-  "projectId": "rare-replica-9drm3",
-  "appId": "1:111658997405:web:f7d01ef2f8e84ce3792674",
-  "apiKey": "AIzaSyAQcY3J6aY63UDEt_WBZVirn4F0lwfdEPQ",
-  "authDomain": "rare-replica-9drm3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-nexus-2c3d969e-893a-4f85-8a17-3be4dff52309",
-  "storageBucket": "rare-replica-9drm3.firebasestorage.app",
-  "messagingSenderId": "111658997405",
+  "projectId": "aqueous-chess-6bpf3",
+  "appId": "1:378090898289:web:f6491283aa1747e1082cd0",
+  "apiKey": "AIzaSyBh-2ZwhZP3H2tWPttuNJui7BA7Bo5ooZA",
+  "authDomain": "aqueous-chess-6bpf3.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "aqueous-chess-6bpf3.firebasestorage.app",
+  "messagingSenderId": "378090898289",
   "measurementId": "",
-  "oAuthClientId": "111658997405-ee17iaocunefkqm7vi0une7dmf0m4v40.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Check, Eye, KeyRound, LogOut, User as UserIcon } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
@@ -32,6 +32,15 @@ export function ProfileSettingsView({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setUsername(user?.username || '');
+    setBio(user?.bio || '');
+    setActivityVisibility(user?.activity_visibility || 'friends');
+    setAllowInvites(user?.allow_invites ?? true);
+    setCurrentPassword('');
+    setNewPassword('');
+  }, [user?.id, user?.username, user?.bio, user?.activity_visibility, user?.allow_invites]);
 
   if (!user) {
     return (
@@ -185,23 +194,29 @@ export function ProfileSettingsView({
             <KeyRound className="h-3.5 w-3.5" />
             <span>Change Password (Optional)</span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Current password"
-              className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
-            />
-            <input
-              type="password"
-              minLength={8}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="New password (min 8 chars)"
-              className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
-            />
-          </div>
+          {user.firebase_uid ? (
+            <p className="text-xs text-slate-400">
+              Your account is signed in with Google Firebase. Manage your password directly through your Google account settings.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Current password"
+                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+              />
+              <input
+                type="password"
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 8 chars)"
+                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+          )}
         </div>
 
         <button

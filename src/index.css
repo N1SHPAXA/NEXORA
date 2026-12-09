@@ -7,12 +7,17 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
+  html {
+    scroll-behavior: smooth;
+  }
+
   html, body {
     font-family: var(--font-sans);
-    background-color: #0B0F19;
+    background-color: #070910;
     background-image:
-      radial-gradient(ellipse 80% 45% at 50% -12%, rgba(34, 211, 238, 0.14), transparent 70%),
-      radial-gradient(ellipse 45% 40% at 8% 12%, rgba(59, 130, 246, 0.1), transparent 70%);
+      radial-gradient(ellipse 75% 42% at 50% -10%, rgba(124, 58, 237, 0.16), transparent 72%),
+      radial-gradient(ellipse 48% 36% at 10% 10%, rgba(59, 130, 246, 0.11), transparent 70%),
+      radial-gradient(ellipse 42% 32% at 92% 18%, rgba(168, 85, 247, 0.08), transparent 70%);
     color: #F3F5F9;
     overflow-x: hidden;
   }
@@ -28,16 +33,16 @@
 
   button, a, input, select, textarea {
     transition-property: color, background-color, border-color, opacity, transform, box-shadow;
-    transition-duration: 150ms;
+    transition-duration: 170ms;
     transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   button:not(:disabled):active {
-    transform: scale(0.98);
+    transform: scale(0.975);
   }
 
   :focus-visible {
-    outline: 2px solid #22D3EE;
+    outline: 2px solid #818CF8;
     outline-offset: 2px;
   }
 }
@@ -46,10 +51,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- Core Panel & Modal Entrances ---------- */
 @keyframes nexusPanelEnter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -60,7 +66,7 @@
 @keyframes nexusModalEnter {
   from {
     opacity: 0;
-    transform: scale(0.97) translateY(6px);
+    transform: scale(0.965) translateY(8px);
   }
   to {
     opacity: 1;
@@ -69,18 +75,274 @@
 }
 
 .animate-panel-enter {
-  animation: nexusPanelEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: nexusPanelEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-modal-enter {
-  animation: nexusModalEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: nexusModalEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* ---------- NEXUS Brand Logo Animations ---------- */
+@keyframes nexusLogoEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nexusEnergyTrace {
+  0% {
+    stroke-dashoffset: 180;
+    opacity: 0.35;
+  }
+  50% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -180;
+    opacity: 0.35;
+  }
+}
+
+@keyframes nexusOrbitalArc {
+  0% {
+    stroke-dashoffset: 130;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nexusWordmarkSweep {
+  0%, 58% {
+    background-position: 180% 50%;
+  }
+  100% {
+    background-position: -80% 50%;
+  }
+}
+
+@keyframes nexusLoaderPulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+.nexus-logo-enter {
+  animation: nexusLogoEnter 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.nexus-energy-stroke {
+  stroke-dasharray: 56 124;
+  animation: nexusEnergyTrace 3.6s linear infinite;
+}
+
+.nexus-orbital-ring {
+  stroke-dasharray: 42 88;
+  animation: nexusOrbitalArc 5.4s linear infinite;
+}
+
+.nexus-wordmark-sweep {
+  background-image: linear-gradient(
+    110deg,
+    #f8fafc 0%,
+    #f8fafc 38%,
+    #93c5fd 46%,
+    #c4b5fd 52%,
+    #f8fafc 60%,
+    #f8fafc 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: nexusWordmarkSweep 6.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.nexus-loader-pulse {
+  animation: nexusLoaderPulse 1.8s ease-in-out infinite;
+}
+
+/* ---------- Hero Atmosphere & Staggered Text ---------- */
+@keyframes nexusHeroAmbient {
+  0%, 100% {
+    opacity: 0.72;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: translate3d(-1.5%, 1%, 0) scale(1.04);
+  }
+}
+
+@keyframes nexusHeroLineIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes nexusParticleDrift {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.8);
+  }
+  20% {
+    opacity: 0.75;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(16px, -44px, 0) scale(1.1);
+  }
+}
+
+@keyframes nexusCtaSheen {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+  }
+}
+
+.nexus-hero-ambient {
+  animation: nexusHeroAmbient 12s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.nexus-hero-stagger-1 {
+  animation: nexusHeroLineIn 480ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+}
+
+.nexus-hero-stagger-2 {
+  animation: nexusHeroLineIn 520ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+}
+
+.nexus-hero-stagger-3 {
+  animation: nexusHeroLineIn 520ms cubic-bezier(0.16, 1, 0.3, 1) 200ms both;
+}
+
+.nexus-hero-stagger-4 {
+  animation: nexusHeroLineIn 520ms cubic-bezier(0.16, 1, 0.3, 1) 280ms both;
+}
+
+.nexus-particle {
+  animation: nexusParticleDrift var(--p-dur, 9s) ease-in-out var(--p-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.nexus-cta-primary {
+  position: relative;
+  overflow: hidden;
+}
+
+.nexus-cta-primary::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: translateX(-140%) skewX(-18deg);
+  pointer-events: none;
+}
+
+.nexus-cta-primary:hover::after {
+  animation: nexusCtaSheen 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ---------- Scroll Reveal & Staggered Cards ---------- */
+.nexus-reveal {
+  opacity: 0;
+  transform: translateY(16px);
+  transition:
+    opacity 460ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 460ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+
+.nexus-reveal.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.nexus-card-stagger {
+  opacity: 0;
+  transform: translateY(14px) scale(0.985);
+  transition:
+    opacity 420ms cubic-bezier(0.16, 1, 0.3, 1) var(--stagger-delay, 0ms),
+    transform 420ms cubic-bezier(0.16, 1, 0.3, 1) var(--stagger-delay, 0ms);
+}
+
+.is-visible .nexus-card-stagger,
+.nexus-card-stagger.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+/* ---------- Loading Skeleton Shimmer ---------- */
+@keyframes nexusSkeletonSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.nexus-skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.nexus-skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(139, 92, 246, 0.08) 45%,
+    rgba(59, 130, 246, 0.11) 55%,
+    transparent 100%
+  );
+  animation: nexusSkeletonSweep 1.6s ease-in-out infinite;
+}
+
+/* ---------- Accessibility: Reduced Motion ---------- */
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .nexus-reveal,
+  .nexus-card-stagger {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .nexus-wordmark-sweep {
+    color: #f8fafc;
+    background-image: none;
   }
 }
 
@@ -90,14 +352,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0B0F19;
+  background: #070910;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232E47;
+  background: #222842;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #33456B;
+  background: #3B426E;
 }

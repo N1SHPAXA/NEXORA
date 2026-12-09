@@ -17,12 +17,17 @@ interface Cell {
   kind: BubbleKind;
 }
 
-export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
+export function BubbleShooter({ onScoreSubmit, paused = false }: PlayableGameProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [score, setScore] = useState(0);
   const [stage, setStage] = useState(1);
   const [shotsLeft, setShotsLeft] = useState(0);
   const [phase, setPhase] = useState<'playing' | 'won' | 'lost'>('playing');
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
 
   const gameRef = useRef<{
     grid: (Cell | null)[][];
@@ -33,7 +38,8 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
     score: number;
     stage: number;
     shots: number;
-    particles: { x: number; y: number; vx: number; vy: number; color: string; life: number }[];
+    particles: { x: number; y: number; vx: number; vy: number; color: string; life: number; maxLife: number }[];
+    shockwaves: { x: number; y: number; r: number; color: string; life: number }[];
   } | null>(null);
 
   function randomBubble(stageNum: number): Cell {
@@ -75,6 +81,7 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
       stage: stageNum,
       shots: 0,
       particles: [],
+      shockwaves: [],
     };
     setStage(stageNum);
     setScore(keepScore);
@@ -84,6 +91,7 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
 
   useEffect(() => {
     initGame(1, 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function cellPos(r: number, c: number) {
@@ -128,6 +136,48 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
 
   useEffect(() => {
     let raf = 0;
+    let last = performance.now();
+
+    function dropFloatingClusters(g: NonNullable<typeof gameRef.current>) {
+      const anchored = new Set<string>();
+      const q: [number, number][] = [];
+      for (let c = 0; c < g.grid[0].length; c++) {
+        if (g.grid[0][c]) {
+          anchored.add(`0,${c}`);
+          q.push([0, c]);
+        }
+      }
+      while (q.length > 0) {
+        const [cr, cc] = q.shift()!;
+        for (const [nr, nc] of getNeighbors(cr, cc, g.grid)) {
+          const key = `${nr},${nc}`;
+          if (!anchored.has(key) && g.grid[nr][nc]) {
+            anchored.add(key);
+            q.push([nr, nc]);
+          }
+        }
+      }
+      let dropped = 0;
+      for (let r = 0; r < g.grid.length; r++) {
+        for (let c = 0; c < g.grid[r].length; c++) {
+          if (g.grid[r][c] && !anchored.has(`${r},${c}`)) {
+            const pos = cellPos(r, c);
+            g.particles.push({
+              x: pos.x,
+              y: pos.y,
+              vx: (Math.random() - 0.5) * 90,
+              vy: 140,
+              color: PALETTE[g.grid[r][c]!.colorIdx],
+              life: 0.55,
+              maxLife: 0.55,
+            });
+            g.grid[r][c] = null;
+            dropped++;
+          }
+        }
+      }
+      return dropped;
+    }
 
     function resolveImpact(
       g: NonNullable<typeof gameRef.current>,
@@ -161,6 +211,8 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
       let matched: [number, number][] = [];
       if (cell.kind === 'bomb') {
         matched = [[bestR, bestC], ...getNeighbors(bestR, bestC, g.grid)];
+        const bPos = cellPos(bestR, bestC);
+        g.shockwaves.push({ x: bPos.x, y: bPos.y, r: R, color: '#f97316', life: 0.35 });
       } else {
         let targetColor = cell.colorIdx;
         if (cell.kind === 'rainbow') {
@@ -171,7 +223,6 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
         }
         g.grid[bestR][bestC] = { colorIdx: targetColor, kind: 'normal' };
 
-        // BFS for matching >= 3
         const visited = new Set<string>();
         const queue: [number, number][] = [[bestR, bestC]];
         visited.add(`${bestR},${bestC}`);
@@ -196,60 +247,24 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
           const b = g.grid[mr][mc];
           if (b) {
             const pos = cellPos(mr, mc);
-            for (let k = 0; k < 6; k++) {
+            for (let k = 0; k < 7; k++) {
               g.particles.push({
                 x: pos.x,
                 y: pos.y,
-                vx: (Math.random() - 0.5) * 180,
-                vy: (Math.random() - 0.5) * 180,
+                vx: (Math.random() - 0.5) * 190,
+                vy: (Math.random() - 0.5) * 190,
                 color: PALETTE[b.colorIdx],
                 life: 0.45,
+                maxLife: 0.45,
               });
             }
+            g.shockwaves.push({ x: pos.x, y: pos.y, r: R * 0.6, color: PALETTE[b.colorIdx], life: 0.25 });
             g.grid[mr][mc] = null;
             popped++;
           }
         }
         g.grid[bestR][bestC] = null;
-
-        // Drop floating clusters disconnected from row 0
-        const anchored = new Set<string>();
-        const q: [number, number][] = [];
-        for (let c = 0; c < g.grid[0].length; c++) {
-          if (g.grid[0][c]) {
-            anchored.add(`0,${c}`);
-            q.push([0, c]);
-          }
-        }
-        while (q.length > 0) {
-          const [cr, cc] = q.shift()!;
-          for (const [nr, nc] of getNeighbors(cr, cc, g.grid)) {
-            const key = `${nr},${nc}`;
-            if (!anchored.has(key) && g.grid[nr][nc]) {
-              anchored.add(key);
-              q.push([nr, nc]);
-            }
-          }
-        }
-        let dropped = 0;
-        for (let r = 0; r < g.grid.length; r++) {
-          for (let c = 0; c < g.grid[r].length; c++) {
-            if (g.grid[r][c] && !anchored.has(`${r},${c}`)) {
-              const pos = cellPos(r, c);
-              g.particles.push({
-                x: pos.x,
-                y: pos.y,
-                vx: (Math.random() - 0.5) * 90,
-                vy: 140,
-                color: PALETTE[g.grid[r][c]!.colorIdx],
-                life: 0.55,
-              });
-              g.grid[r][c] = null;
-              dropped++;
-            }
-          }
-        }
-
+        const dropped = dropFloatingClusters(g);
         const gained = popped * 20 + dropped * 40;
         g.score += gained;
         setScore(g.score);
@@ -258,7 +273,6 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
         arcadeAudio.playBounce();
       }
 
-      // Check win
       const anyRemaining = g.grid.some((row) => row.some((c) => c !== null));
       if (!anyRemaining) {
         g.score += 300 * g.stage;
@@ -269,7 +283,6 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
         return;
       }
 
-      // Advance shot counter; every 7 shots push ceiling down 1 row
       g.shots += 1;
       setShotsLeft(g.shots % 7);
       if (g.shots % 7 === 0) {
@@ -289,72 +302,84 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
         for (let c = 0; c < g.grid[0].length; c++) {
           g.grid[0][c] = { colorIdx: Math.floor(Math.random() * colorCount), kind: 'normal' };
         }
+        dropFloatingClusters(g);
       }
 
       g.currentBubble = g.nextBubble;
       g.nextBubble = randomBubble(g.stage);
     }
 
-    function loop() {
+    function loop(now: number) {
+      const dt = Math.min(0.032, (now - last) / 1000);
+      last = now;
       const g = gameRef.current;
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext('2d');
+      const ctx = canvasRef.current?.getContext('2d');
+
       if (g && ctx) {
-        // Update projectile
-        if (g.projectile && phase === 'playing') {
-          const p = g.projectile;
-          const stepCount = 3;
-          const dt = (1 / 60) / stepCount;
-          let collided = false;
-          for (let s = 0; s < stepCount; s++) {
-            p.x += p.vx * dt;
-            p.y += p.vy * dt;
-            if (p.x <= R + 12) {
-              p.x = R + 12;
-              p.vx = Math.abs(p.vx);
-              arcadeAudio.playMove();
-            } else if (p.x >= W - R - 12) {
-              p.x = W - R - 12;
-              p.vx = -Math.abs(p.vx);
-              arcadeAudio.playMove();
-            }
-            if (p.y <= 34) {
-              collided = true;
-              break;
-            }
-            for (let r = 0; r < g.grid.length && !collided; r++) {
-              for (let c = 0; c < g.grid[r].length; c++) {
-                if (!g.grid[r][c]) continue;
-                const pos = cellPos(r, c);
-                if (Math.hypot(pos.x - p.x, pos.y - p.y) <= R * 1.88) {
-                  collided = true;
-                  break;
+        if (!pausedRef.current) {
+          if (g.projectile && phaseRef.current === 'playing') {
+            const p = g.projectile;
+            const stepCount = 4;
+            const subDt = dt / stepCount;
+            let collided = false;
+            for (let s = 0; s < stepCount; s++) {
+              p.x += p.vx * subDt;
+              p.y += p.vy * subDt;
+              if (p.x <= R + 12) {
+                p.x = R + 12;
+                p.vx = Math.abs(p.vx);
+                arcadeAudio.playMove();
+              } else if (p.x >= W - R - 12) {
+                p.x = W - R - 12;
+                p.vx = -Math.abs(p.vx);
+                arcadeAudio.playMove();
+              }
+              if (p.y <= 34) {
+                collided = true;
+                break;
+              }
+              for (let r = 0; r < g.grid.length && !collided; r++) {
+                for (let c = 0; c < g.grid[r].length; c++) {
+                  if (!g.grid[r][c]) continue;
+                  const pos = cellPos(r, c);
+                  if (Math.hypot(pos.x - p.x, pos.y - p.y) <= R * 1.88) {
+                    collided = true;
+                    break;
+                  }
                 }
               }
+              if (collided) break;
             }
-            if (collided) break;
+            if (collided) {
+              const proj = g.projectile;
+              g.projectile = null;
+              resolveImpact(g, proj.x, proj.y, proj.cell);
+            }
           }
-          if (collided) {
-            const proj = g.projectile;
-            g.projectile = null;
-            resolveImpact(g, proj.x, proj.y, proj.cell);
-          }
+
+          g.particles = g.particles.filter((pt) => {
+            pt.x += pt.vx * dt;
+            pt.y += pt.vy * dt;
+            pt.life -= dt;
+            return pt.life > 0;
+          });
+
+          g.shockwaves = g.shockwaves.filter((sw) => {
+            sw.r += 110 * dt;
+            sw.life -= dt;
+            return sw.life > 0;
+          });
         }
 
-        // Update particles
-        g.particles = g.particles.filter((pt) => {
-          pt.x += pt.vx * 0.016;
-          pt.y += pt.vy * 0.016;
-          pt.life -= 0.016;
-          return pt.life > 0;
-        });
-
-        // Render
-        ctx.fillStyle = '#0c1222';
+        // Render arena
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+        bgGrad.addColorStop(0, '#090F1E');
+        bgGrad.addColorStop(1, '#111A30');
+        ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, W, H);
 
         // Danger line
-        ctx.strokeStyle = 'rgba(244,63,94,0.35)';
+        ctx.strokeStyle = 'rgba(244,63,94,0.4)';
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
         ctx.moveTo(16, H - 106);
@@ -394,13 +419,13 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
             ctx.fillText('★', x, y + 1);
           } else {
             const col = PALETTE[cell.colorIdx];
-            ctx.fillStyle = col;
+            const sphereGrad = ctx.createRadialGradient(x - 6, y - 6, 2, x, y, R - 2);
+            sphereGrad.addColorStop(0, '#ffffff');
+            sphereGrad.addColorStop(0.28, col);
+            sphereGrad.addColorStop(1, '#090d18');
+            ctx.fillStyle = sphereGrad;
             ctx.beginPath();
             ctx.arc(x, y, R - 2, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = 'rgba(255,255,255,0.34)';
-            ctx.beginPath();
-            ctx.arc(x - 6, y - 6, 6, 0, Math.PI * 2);
             ctx.fill();
           }
           ctx.restore();
@@ -418,7 +443,7 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
         // Laser ricochet guide
         const originX = W / 2;
         const originY = H - 52;
-        if (phase === 'playing' && !g.projectile) {
+        if (phaseRef.current === 'playing' && !g.projectile) {
           ctx.save();
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
           ctx.lineWidth = 2;
@@ -446,7 +471,19 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
           ctx.restore();
         }
 
-        // Cannon & current/next bubble
+        // Cannon turret barrel
+        ctx.save();
+        ctx.translate(originX, originY);
+        ctx.rotate(g.aimAngle + Math.PI / 2);
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.roundRect(-10, -42, 20, 42, 6);
+        ctx.fill();
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+
         drawBubble(originX, originY, g.currentBubble);
         ctx.fillStyle = 'rgba(255,255,255,0.6)';
         ctx.font = '11px sans-serif';
@@ -458,8 +495,18 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
           drawBubble(g.projectile.x, g.projectile.y, g.projectile.cell);
         }
 
+        for (const sw of g.shockwaves) {
+          ctx.strokeStyle = sw.color;
+          ctx.globalAlpha = Math.max(0, sw.life * 2.5);
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+
         for (const pt of g.particles) {
-          ctx.globalAlpha = Math.max(0, pt.life * 2);
+          ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
           ctx.fillStyle = pt.color;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
@@ -472,13 +519,15 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit]);
+  }, [onScoreSubmit]);
 
   function updateAim(clientX: number, clientY: number) {
+    if (pausedRef.current) return;
     const canvas = canvasRef.current;
     const g = gameRef.current;
     if (!canvas || !g) return;
     const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     const x = ((clientX - rect.left) / rect.width) * W;
     const y = ((clientY - rect.top) / rect.height) * H;
     let angle = Math.atan2(y - (H - 52), x - W / 2);
@@ -487,6 +536,7 @@ export function BubbleShooter({ onScoreSubmit }: PlayableGameProps) {
   }
 
   function shoot() {
+    if (pausedRef.current) return;
     const g = gameRef.current;
     if (!g || g.projectile || phase !== 'playing') return;
     const speed = 780;

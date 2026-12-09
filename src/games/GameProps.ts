@@ -15,4 +15,6 @@ export interface MultiplayerMatchContext {
 export interface PlayableGameProps {
   onScoreSubmit?: (score: number, timeMs?: number) => void;
   multiplayer?: MultiplayerMatchContext | null;
+  paused?: boolean;
+  onTogglePause?: () => void;
 }

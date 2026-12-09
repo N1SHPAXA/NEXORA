@@ -16,12 +16,14 @@ import {
   areFriends,
   getUserPresence,
   sendToUser,
+  updateSessionUsername,
   unlockAchievement,
   getPublicRoomsForGame,
 } from './server/multiplayerHub.ts';
 import {
   hashPassword,
   verifyPassword,
+  isPlainObject,
   generateSessionToken,
   hashToken,
   rateLimit,
@@ -34,7 +36,24 @@ import type { CustomGameBlueprint, GameCategory } from './src/types.ts';
 
 seedDatabase();
 
+// Clean up expired sessions on startup and every hour
+try {
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+} catch {
+  // ignore
+}
+setInterval(() => {
+  try {
+    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+  } catch {
+    // ignore
+  }
+}, 60 * 60 * 1000).unref?.();
+
 const PUBLISH_COST_NEX = 500;
+const NEPEXO_BRANCH_ID = 'nepexo';
+const NEPEXO_FIRST_LOGIN_REWARD = 351;
+const DEFAULT_PLATFORM_SLUG = 'nexus-arcade';
 
 let firebasePublicConfig: Record<string, string> | null = null;
 let fbAdminAuth: AdminAuth | null = null;
@@ -78,7 +97,12 @@ async function verifyTrustedFirebaseToken(idToken: string) {
 
   const parts = idToken.split('.');
   if (parts.length !== 3) throw new Error('Malformed token');
-  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { aud?: unknown };
+  let payload: { aud?: unknown };
+  try {
+    payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { aud?: unknown };
+  } catch {
+    throw new Error('Invalid Firebase token payload');
+  }
   const aud = typeof payload.aud === 'string' ? payload.aud.trim().toLowerCase() : '';
   if (!/^[a-z0-9-]{4,64}$/.test(aud)) {
     throw new Error('Invalid Firebase project audience');
@@ -123,7 +147,7 @@ function resolveUserByFirebaseIdentity(
 
   if (email && emailVerified) {
     const cleanEmail = sanitizeString(email, 120).toLowerCase();
-    const byEmail = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail) as
+    const byEmail = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(cleanEmail) as
       | Record<string, unknown>
       | undefined;
     if (byEmail) {
@@ -146,6 +170,27 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '512kb' }));
 
+// Handle malformed JSON & oversized JSON bodies consistently with JSON errors
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err instanceof SyntaxError && 'body' in (err as object)) {
+    res.status(400).json({ error: 'Malformed JSON in request body.' });
+    return;
+  }
+  if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request payload exceeds the 512KB limit.' });
+    return;
+  }
+  next(err);
+});
+
+app.use('/api', (req, res, next) => {
+  if (['POST', 'PUT', 'PATCH'].includes(req.method) && req.body !== undefined && !isPlainObject(req.body)) {
+    res.status(400).json({ error: 'Request body must be a JSON object.' });
+    return;
+  }
+  next();
+});
+
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
@@ -164,15 +209,36 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   return out;
 }
 
-function setSessionCookie(res: express.Response, token: string) {
-  res.cookie('nexus_session', token, {
+function getSessionCookieOptions(req: express.Request): express.CookieOptions & { partitioned?: boolean } {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const isHttps = req.secure || forwardedProto === 'https';
+  if (isHttps) {
+    return {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      partitioned: true,
+      maxAge: 1000 * 60 * 60 * 24 * 7,
+      path: '/',
+    };
+  }
+  return {
     httpOnly: true,
-    secure: true,
-    sameSite: 'none',
-    partitioned: true,
+    secure: false,
+    sameSite: 'lax',
     maxAge: 1000 * 60 * 60 * 24 * 7,
     path: '/',
-  });
+  };
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string) {
+  res.cookie('nexus_session', token, getSessionCookieOptions(req));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response) {
+  const opts = getSessionCookieOptions(req);
+  delete opts.maxAge;
+  res.clearCookie('nexus_session', opts);
 }
 
 interface AuthedUser {
@@ -186,12 +252,110 @@ interface AuthedUser {
   activity_visibility: 'everyone' | 'friends' | 'nobody';
   allow_invites: boolean;
   firebase_uid?: string | null;
+  branch_id: string;
+  origin_platform: string;
+  nepexo_first_login_claimed: boolean;
   created_at: string;
 }
 
 interface AuthedRequest extends express.Request {
   user?: AuthedUser;
   sessionToken?: string;
+}
+
+function formatUserResponse(row: Record<string, unknown>, fallbackFbUid?: string | null): AuthedUser {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    email: String(row.email),
+    bio: String(row.bio || ''),
+    credits: Number(row.credits),
+    creator_earnings: Number(row.creator_earnings),
+    skill_rating: Number(row.skill_rating ?? 1000),
+    activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
+      ? String(row.activity_visibility)
+      : 'friends') as 'everyone' | 'friends' | 'nobody',
+    allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
+    firebase_uid: row.firebase_uid ? String(row.firebase_uid) : (fallbackFbUid ?? null),
+    branch_id: String(row.branch_id || NEPEXO_BRANCH_ID),
+    origin_platform: String(row.origin_platform || DEFAULT_PLATFORM_SLUG),
+    nepexo_first_login_claimed: Boolean(row.nepexo_first_login_claimed),
+    created_at: String(row.created_at),
+  };
+}
+
+function normalizePlatformSlug(raw: unknown, fallback = DEFAULT_PLATFORM_SLUG): string {
+  const clean = sanitizeString(raw, 48)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || fallback;
+}
+
+function hasNepexoBranchClaim(email: string, fbUid?: string | null): {
+  claimed: boolean;
+  claimRow?: { claim_key: string; first_platform: string; reward_amount: number; claimed_at: string };
+} {
+  const cleanEmail = email.trim().toLowerCase();
+  const keys = [`email:${cleanEmail}`];
+  if (fbUid && fbUid.trim()) {
+    keys.push(`fuid:${fbUid.trim()}`);
+  }
+  const byEmailKey = db
+    .prepare('SELECT claim_key, first_platform, reward_amount, claimed_at FROM nepexo_branch_claims WHERE claim_key = ? OR LOWER(email) = ? LIMIT 1')
+    .get(keys[0], cleanEmail) as
+    | { claim_key: string; first_platform: string; reward_amount: number; claimed_at: string }
+    | undefined;
+  if (byEmailKey) return { claimed: true, claimRow: byEmailKey };
+
+  if (keys[1]) {
+    const byFuid = db
+      .prepare('SELECT claim_key, first_platform, reward_amount, claimed_at FROM nepexo_branch_claims WHERE claim_key = ? OR firebase_uid = ? LIMIT 1')
+      .get(keys[1], fbUid!.trim()) as
+      | { claim_key: string; first_platform: string; reward_amount: number; claimed_at: string }
+      | undefined;
+    if (byFuid) return { claimed: true, claimRow: byFuid };
+  }
+  return { claimed: false };
+}
+
+function recordNepexoBranchClaim(params: {
+  userId: string;
+  email: string;
+  fbUid?: string | null;
+  platformSlug: string;
+  rewardAmount: number;
+  now: string;
+}) {
+  const cleanEmail = params.email.trim().toLowerCase();
+  db.prepare(
+    `INSERT OR IGNORE INTO nepexo_branch_claims (claim_key, branch_id, user_id, email, firebase_uid, first_platform, reward_amount, claimed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `email:${cleanEmail}`,
+    NEPEXO_BRANCH_ID,
+    params.userId,
+    cleanEmail,
+    params.fbUid || null,
+    params.platformSlug,
+    params.rewardAmount,
+    params.now
+  );
+  if (params.fbUid && params.fbUid.trim()) {
+    db.prepare(
+      `INSERT OR IGNORE INTO nepexo_branch_claims (claim_key, branch_id, user_id, email, firebase_uid, first_platform, reward_amount, claimed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `fuid:${params.fbUid.trim()}`,
+      NEPEXO_BRANCH_ID,
+      params.userId,
+      cleanEmail,
+      params.fbUid.trim(),
+      params.platformSlug,
+      params.rewardAmount,
+      params.now
+    );
+  }
 }
 
 function extractUser(req: AuthedRequest): { token: string; user: AuthedUser } | null {
@@ -216,27 +380,21 @@ function extractUser(req: AuthedRequest): { token: string; user: AuthedUser } | 
     )
     .get(tokenHash) as Record<string, unknown> | undefined;
 
-  if (!row || Number(row.expires_at) < Date.now()) {
+  if (!row) {
+    return null;
+  }
+  if (Number(row.expires_at) < Date.now()) {
+    try {
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    } catch {
+      // ignore
+    }
     return null;
   }
 
   return {
     token,
-    user: {
-      id: String(row.id),
-      username: String(row.username),
-      email: String(row.email),
-      bio: String(row.bio || ''),
-      credits: Number(row.credits),
-      creator_earnings: Number(row.creator_earnings),
-      skill_rating: Number(row.skill_rating ?? 1000),
-      activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
-        ? String(row.activity_visibility)
-        : 'friends') as 'everyone' | 'friends' | 'nobody',
-      allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
-      firebase_uid: row.firebase_uid ? String(row.firebase_uid) : null,
-      created_at: String(row.created_at),
-    },
+    user: formatUserResponse(row),
   };
 }
 
@@ -276,6 +434,8 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   const email = sanitizeString(req.body?.email, 120).toLowerCase();
   const username = sanitizeString(req.body?.username, 24);
   const password = String(req.body?.password || '');
+  const originPlatform = normalizePlatformSlug(req.body?.originPlatform, DEFAULT_PLATFORM_SLUG);
+  const alreadyClaimedHint = Boolean(req.body?.alreadyClaimedInBranch);
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -298,8 +458,8 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   }
 
   const existing = db
-    .prepare('SELECT id FROM users WHERE email = ? OR username = ?')
-    .get(email, username);
+    .prepare('SELECT id FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?')
+    .get(email, username.toLowerCase());
   if (existing) {
     res.status(409).json({ error: 'An account with that email or username already exists.' });
     return;
@@ -308,45 +468,78 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   const userId = `usr_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
   const pwHash = hashPassword(password);
-  const startingCredits = 500;
 
-  db.prepare(
-    `INSERT INTO users (id, username, email, password_hash, bio, credits, creator_earnings, avatar_config, privacy_level, chat_filter, age_mode, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?)`
-  ).run(userId, username, email, pwHash, 'NEXUS Arcade Player & Creator', startingCredits, now);
-
-  db.prepare(
-    `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
-     VALUES (?, ?, ?, 'signup_bonus', 'Welcome to NEXUS — Starter NEX Grant', NULL, ?, ?)`
-  ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, userId, startingCredits, startingCredits, now);
+  const priorBranchClaim = hasNepexoBranchClaim(email);
+  const firstLoginReward = !priorBranchClaim.claimed && !alreadyClaimedHint;
+  const startingCredits = firstLoginReward ? NEPEXO_FIRST_LOGIN_REWARD : 0;
 
   const rawToken = generateSessionToken(userId);
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
-    hashToken(rawToken),
-    userId,
-    Date.now() + 1000 * 60 * 60 * 24 * 7
-  );
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      `INSERT INTO users (
+         id, username, email, password_hash, bio, credits, creator_earnings,
+         avatar_config, privacy_level, chat_filter, age_mode,
+         branch_id, origin_platform, nepexo_first_login_claimed, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?, ?, 1, ?)`
+    ).run(userId, username, email, pwHash, 'NEXUS Arcade Player & Creator', startingCredits, NEPEXO_BRANCH_ID, originPlatform, now);
 
-  setSessionCookie(res, rawToken);
+    if (firstLoginReward) {
+      db.prepare(
+        `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+         VALUES (?, ?, ?, 'signup_bonus', ?, ?, ?, ?)`
+      ).run(
+        `tx_${crypto.randomUUID().slice(0, 12)}`,
+        userId,
+        startingCredits,
+        `Nepexo First-Login Reward (+${NEPEXO_FIRST_LOGIN_REWARD} NEX)`,
+        originPlatform,
+        startingCredits,
+        now
+      );
+      recordNepexoBranchClaim({
+        userId,
+        email,
+        platformSlug: originPlatform,
+        rewardAmount: NEPEXO_FIRST_LOGIN_REWARD,
+        now,
+      });
+    }
+
+    db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
+      hashToken(rawToken),
+      userId,
+      Date.now() + 1000 * 60 * 60 * 24 * 7
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('UNIQUE')) {
+      res.status(409).json({ error: 'An account with that email or username already exists.' });
+      return;
+    }
+    res.status(500).json({ error: 'Account registration failed. Please try again.' });
+    return;
+  }
+
+  const createdRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
+  setSessionCookie(req, res, rawToken);
   res.status(201).json({
     token: rawToken,
-    user: {
-      id: userId,
-      username,
-      email,
-      bio: 'NEXUS Arcade Player & Creator',
-      credits: startingCredits,
-      creator_earnings: 0,
-      skill_rating: 1000,
-      activity_visibility: 'friends',
-      allow_invites: true,
-      created_at: now,
-    },
+    user: formatUserResponse(createdRow),
+    firstLoginReward,
+    rewardGranted: startingCredits,
+    branchId: NEPEXO_BRANCH_ID,
   });
 });
 
 app.post('/api/auth/login', rateLimit('auth_login', 20, 60_000), (req, res) => {
-  const emailOrUser = sanitizeString(req.body?.email, 120).toLowerCase();
+  const emailOrUser = sanitizeString(req.body?.email ?? req.body?.identifier, 120).toLowerCase();
   const password = String(req.body?.password || '');
 
   if (!emailOrUser || !password) {
@@ -355,7 +548,7 @@ app.post('/api/auth/login', rateLimit('auth_login', 20, 60_000), (req, res) => {
   }
 
   const row = db
-    .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
+    .prepare('SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?')
     .get(emailOrUser, emailOrUser) as Record<string, unknown> | undefined;
 
   if (!row || !verifyPassword(password, String(row.password_hash))) {
@@ -371,29 +564,21 @@ app.post('/api/auth/login', rateLimit('auth_login', 20, 60_000), (req, res) => {
     Date.now() + 1000 * 60 * 60 * 24 * 7
   );
 
-  setSessionCookie(res, rawToken);
+  setSessionCookie(req, res, rawToken);
   res.json({
     token: rawToken,
-    user: {
-      id: userId,
-      username: String(row.username),
-      email: String(row.email),
-      bio: String(row.bio || ''),
-      credits: Number(row.credits),
-      creator_earnings: Number(row.creator_earnings),
-      skill_rating: Number(row.skill_rating ?? 1000),
-      activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
-        ? String(row.activity_visibility)
-        : 'friends') as 'everyone' | 'friends' | 'nobody',
-      allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
-      firebase_uid: row.firebase_uid ? String(row.firebase_uid) : null,
-      created_at: String(row.created_at),
-    },
+    user: formatUserResponse(row),
+    firstLoginReward: false,
+    rewardGranted: 0,
+    branchId: String(row.branch_id || NEPEXO_BRANCH_ID),
   });
 });
 
 app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (req: AuthedRequest, res) => {
   const idToken = String(req.body?.idToken || '').trim();
+  const hasExistingBranchWallet = Boolean(req.body?.hasExistingBranchWallet);
+  const originPlatform = normalizePlatformSlug(req.body?.originPlatform, DEFAULT_PLATFORM_SLUG);
+
   if (!idToken || idToken.length > 4096) {
     res.status(400).json({ error: 'Missing Firebase ID token.' });
     return;
@@ -420,6 +605,9 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
   const now = new Date().toISOString();
 
   let row: Record<string, unknown> | undefined;
+  let firstLoginReward = false;
+  let rewardGranted = 0;
+
   if (req.user) {
     const conflict = db
       .prepare('SELECT user_id FROM linked_firebase_identities WHERE project_id = ? AND firebase_uid = ? AND user_id != ?')
@@ -446,38 +634,100 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
       .replace(/[^a-zA-Z0-9_]/g, '_')
       .replace(/^_+|_+$/g, '') || 'NexusPlayer';
     let candidateName = baseName.length >= 3 ? baseName : `Nx_${baseName}`;
-    const nameTaken = db.prepare('SELECT id FROM users WHERE username = ?').get(candidateName);
+    const nameTaken = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(candidateName.toLowerCase());
     if (nameTaken) {
       candidateName = `${candidateName.slice(0, 14)}_${crypto.randomUUID().slice(0, 4)}`;
     }
-    const startingCredits = 500;
+
+    const priorBranchClaim = hasNepexoBranchClaim(email, fbUid);
+    const eligibleForReward = !priorBranchClaim.claimed && !hasExistingBranchWallet;
+    const startingCredits = eligibleForReward ? NEPEXO_FIRST_LOGIN_REWARD : 0;
     const randomSecret = hashPassword(crypto.randomUUID() + crypto.randomUUID());
 
-    db.prepare(
-      `INSERT INTO users (id, username, email, password_hash, bio, credits, creator_earnings, avatar_config, privacy_level, chat_filter, age_mode, firebase_uid, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?, ?)`
-    ).run(
-      userId,
-      candidateName,
-      email,
-      randomSecret,
-      'NEXUS Arcade Player & Creator',
-      startingCredits,
-      verifiedProjectId === firebasePublicConfig?.projectId ? fbUid : null,
-      now
-    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT INTO users (
+           id, username, email, password_hash, bio, credits, creator_earnings,
+           avatar_config, privacy_level, chat_filter, age_mode, firebase_uid,
+           branch_id, origin_platform, nepexo_first_login_claimed, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?, ?, ?, 1, ?)`
+      ).run(
+        userId,
+        candidateName,
+        email,
+        randomSecret,
+        'NEXUS Arcade Player & Creator',
+        startingCredits,
+        verifiedProjectId === firebasePublicConfig?.projectId ? fbUid : null,
+        NEPEXO_BRANCH_ID,
+        originPlatform,
+        now
+      );
 
-    db.prepare(
-      `INSERT INTO linked_firebase_identities (project_id, firebase_uid, user_id, email, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(verifiedProjectId, fbUid, userId, email, now);
+      db.prepare(
+        `INSERT INTO linked_firebase_identities (project_id, firebase_uid, user_id, email, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(verifiedProjectId, fbUid, userId, email, now);
 
-    db.prepare(
-      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
-       VALUES (?, ?, ?, 'signup_bonus', 'Welcome to NEXUS — Starter NEX Grant', NULL, ?, ?)`
-    ).run(`tx_${crypto.randomUUID().slice(0, 12)}`, userId, startingCredits, startingCredits, now);
+      if (eligibleForReward) {
+        db.prepare(
+          `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+           VALUES (?, ?, ?, 'signup_bonus', ?, ?, ?, ?)`
+        ).run(
+          `tx_${crypto.randomUUID().slice(0, 12)}`,
+          userId,
+          startingCredits,
+          `Nepexo First-Login Reward (+${NEPEXO_FIRST_LOGIN_REWARD} NEX)`,
+          originPlatform,
+          startingCredits,
+          now
+        );
+      }
 
-    row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
+      recordNepexoBranchClaim({
+        userId,
+        email,
+        fbUid,
+        platformSlug: priorBranchClaim.claimRow?.first_platform || originPlatform,
+        rewardAmount: eligibleForReward ? NEPEXO_FIRST_LOGIN_REWARD : 0,
+        now,
+      });
+
+      db.exec('COMMIT');
+      row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
+      firstLoginReward = eligibleForReward;
+      rewardGranted = startingCredits;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      row = resolveUserByFirebaseIdentity(verifiedProjectId, fbUid, email, Boolean(decoded.email_verified));
+      if (!row) {
+        const msg = err instanceof Error ? err.message : 'Firebase account creation failed.';
+        res.status(409).json({ error: msg.includes('UNIQUE') ? 'Account already exists with that email.' : msg });
+        return;
+      }
+    }
+  } else {
+    // Existing user across the Nepexo branch — no additional first-login tokens
+    const existingClaim = hasNepexoBranchClaim(email, fbUid);
+    if (!existingClaim.claimed) {
+      recordNepexoBranchClaim({
+        userId: String(row.id),
+        email,
+        fbUid,
+        platformSlug: String(row.origin_platform || originPlatform),
+        rewardAmount: 0,
+        now,
+      });
+    }
+    if (!row.nepexo_first_login_claimed) {
+      db.prepare('UPDATE users SET nepexo_first_login_claimed = 1 WHERE id = ?').run(String(row.id));
+      row.nepexo_first_login_claimed = 1;
+    }
   }
 
   const userId = String(row.id);
@@ -488,24 +738,13 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
     Date.now() + 1000 * 60 * 60 * 24 * 7
   );
 
-  setSessionCookie(res, rawToken);
+  setSessionCookie(req, res, rawToken);
   res.json({
     token: rawToken,
-    user: {
-      id: userId,
-      username: String(row.username),
-      email: String(row.email),
-      bio: String(row.bio || ''),
-      credits: Number(row.credits),
-      creator_earnings: Number(row.creator_earnings),
-      skill_rating: Number(row.skill_rating ?? 1000),
-      activity_visibility: (['everyone', 'friends', 'nobody'].includes(String(row.activity_visibility))
-        ? String(row.activity_visibility)
-        : 'friends') as 'everyone' | 'friends' | 'nobody',
-      allow_invites: row.allow_invites === undefined ? true : Boolean(row.allow_invites),
-      firebase_uid: row.firebase_uid ? String(row.firebase_uid) : fbUid,
-      created_at: String(row.created_at),
-    },
+    user: formatUserResponse(row, fbUid),
+    firstLoginReward,
+    rewardGranted,
+    branchId: String(row.branch_id || NEPEXO_BRANCH_ID),
   });
 });
 
@@ -513,11 +752,17 @@ app.post('/api/auth/logout', (req: AuthedRequest, res) => {
   if (req.sessionToken) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(req.sessionToken));
   }
-  res.clearCookie('nexus_session', { path: '/' });
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
 app.get('/api/auth/me', (req: AuthedRequest, res) => {
+  if (!req.user) {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies.nexus_session) {
+      clearSessionCookie(req, res);
+    }
+  }
   res.json({ user: req.user ?? null });
 });
 
@@ -538,7 +783,7 @@ app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), 
       res.status(400).json({ error: 'Username violates NEXUS guidelines.' });
       return;
     }
-    const taken = db.prepare('SELECT id FROM users WHERE username = ? AND id != ?').get(candidate, user.id);
+    const taken = db.prepare('SELECT id FROM users WHERE LOWER(username) = ? AND id != ?').get(candidate.toLowerCase(), user.id);
     if (taken) {
       res.status(409).json({ error: 'That username is already taken.' });
       return;
@@ -573,6 +818,11 @@ app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), 
   db.prepare(
     'UPDATE users SET username = ?, bio = ?, activity_visibility = ?, allow_invites = ? WHERE id = ?'
   ).run(updatedUsername, bio, activity_visibility, allow_invites ? 1 : 0, user.id);
+
+  if (updatedUsername !== user.username) {
+    db.prepare('UPDATE games SET creator_name = ? WHERE creator_id = ?').run(updatedUsername, user.id);
+    updateSessionUsername(user.id, updatedUsername);
+  }
 
   res.json({
     user: {
@@ -653,7 +903,7 @@ app.get('/api/games', (req: AuthedRequest, res) => {
   let rows: Array<Record<string, unknown>>;
   if (mine) {
     if (!req.user) {
-      res.json({ games: [], recentIds: [] });
+      res.status(401).json({ error: 'Authentication required to access your saved games.' });
       return;
     }
     rows = db
@@ -1319,6 +1569,557 @@ app.post('/api/wallet/daily-bonus', requireAuth, rateLimit('daily_bonus', 10, 60
   }
 });
 
+// ---------------- NEPEXO BRANCH ECOSYSTEM & CROSS-PLATFORM NEX ----------------
+
+const VALID_PLATFORM_TYPES = new Set(['web', 'game_engine', 'mobile', 'bot']);
+
+function formatPlatformRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    branch_id: String(row.branch_id || NEPEXO_BRANCH_ID),
+    platform_name: String(row.platform_name),
+    platform_slug: String(row.platform_slug),
+    platform_type: (VALID_PLATFORM_TYPES.has(String(row.platform_type))
+      ? String(row.platform_type)
+      : 'web') as 'web' | 'game_engine' | 'mobile' | 'bot',
+    allowed_origin: String(row.allowed_origin || '*'),
+    firebase_project_id: row.firebase_project_id ? String(row.firebase_project_id) : null,
+    api_key_prefix: String(row.api_key_prefix),
+    status: (row.status === 'revoked' ? 'revoked' : 'active') as 'active' | 'revoked',
+    total_transferred_nx: Number(row.total_transferred_nx || 0),
+    last_synced_at: row.last_synced_at ? String(row.last_synced_at) : null,
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+  };
+}
+
+function authenticateNepexoPlatform(req: express.Request): Record<string, unknown> | null {
+  const apiKey = String(req.headers['x-nepexo-platform-key'] || '').trim();
+  if (!apiKey || apiKey.length < 16 || apiKey.length > 160) return null;
+  const keyHash = hashToken(apiKey);
+  const row = db
+    .prepare("SELECT * FROM external_platforms WHERE api_key_hash = ? AND status = 'active' AND branch_id = ?")
+    .get(keyHash, NEPEXO_BRANCH_ID) as Record<string, unknown> | undefined;
+  return row || null;
+}
+
+app.get('/api/nepexo/overview', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const claimInfo = db
+    .prepare('SELECT first_platform, reward_amount, claimed_at FROM nepexo_branch_claims WHERE email = ? OR user_id = ? LIMIT 1')
+    .get(user.email.toLowerCase(), user.id) as
+    | { first_platform: string; reward_amount: number; claimed_at: string }
+    | undefined;
+
+  const platformRows = db
+    .prepare('SELECT * FROM external_platforms WHERE user_id = ? ORDER BY created_at DESC')
+    .all(user.id) as Array<Record<string, unknown>>;
+
+  const voucherRows = db
+    .prepare('SELECT * FROM token_bridges WHERE user_id = ? OR redeemed_by_user_id = ? ORDER BY created_at DESC LIMIT 30')
+    .all(user.id, user.id) as Array<Record<string, unknown>>;
+
+  res.json({
+    branchId: NEPEXO_BRANCH_ID,
+    platformSlug: DEFAULT_PLATFORM_SLUG,
+    tokenSymbol: 'NEX',
+    firstLoginRewardAmount: NEPEXO_FIRST_LOGIN_REWARD,
+    firstLoginClaimed: Boolean(user.nepexo_first_login_claimed || claimInfo),
+    claimInfo: claimInfo || null,
+    platforms: platformRows.map(formatPlatformRow),
+    vouchers: voucherRows.map((v) => ({
+      id: String(v.id),
+      branch_id: String(v.branch_id || NEPEXO_BRANCH_ID),
+      voucher_code: String(v.voucher_code),
+      amount_nx: Number(v.amount_nx),
+      source_platform: String(v.source_platform || DEFAULT_PLATFORM_SLUG),
+      target_platform: String(v.target_platform),
+      status: String(v.status) as 'active' | 'redeemed' | 'cancelled',
+      redeemed_by_user_id: v.redeemed_by_user_id ? String(v.redeemed_by_user_id) : null,
+      created_at: String(v.created_at),
+      updated_at: String(v.updated_at),
+    })),
+  });
+});
+
+app.post('/api/nepexo/platforms', requireAuth, rateLimit('nepexo_platform_create', 20, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const nameMod = moderateText(sanitizeString(req.body?.platformName, 64), 'strict');
+  if (nameMod.clean.length < 2) {
+    res.status(400).json({ error: 'Platform name must be at least 2 characters.' });
+    return;
+  }
+  const platformSlug = normalizePlatformSlug(req.body?.platformSlug || nameMod.clean, '');
+  if (!platformSlug || platformSlug === DEFAULT_PLATFORM_SLUG) {
+    res.status(400).json({ error: 'Please provide a unique platform slug (e.g. aqueous-chess).' });
+    return;
+  }
+  const existingSlug = db
+    .prepare('SELECT id FROM external_platforms WHERE user_id = ? AND platform_slug = ?')
+    .get(user.id, platformSlug);
+  if (existingSlug) {
+    res.status(409).json({ error: `Platform slug "${platformSlug}" is already linked to your account.` });
+    return;
+  }
+
+  const rawType = sanitizeString(req.body?.platformType, 24);
+  const platformType = VALID_PLATFORM_TYPES.has(rawType) ? rawType : 'web';
+  const allowedOrigin = sanitizeString(req.body?.allowedOrigin, 200) || '*';
+  const firebaseProjectId = sanitizeString(req.body?.firebaseProjectId, 64).toLowerCase() || null;
+  const authDomain = sanitizeString(req.body?.authDomain, 120).toLowerCase() || null;
+
+  if (firebaseProjectId && !/^[a-z0-9-]{4,64}$/.test(firebaseProjectId)) {
+    res.status(400).json({ error: 'Invalid Firebase project ID format.' });
+    return;
+  }
+
+  const rawApiKey = `nxp_${crypto.randomBytes(24).toString('hex')}`;
+  const keyHash = hashToken(rawApiKey);
+  const keyPrefix = `${rawApiKey.slice(0, 12)}...`;
+  const id = `plt_${crypto.randomUUID().slice(0, 12)}`;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO external_platforms (
+       id, user_id, branch_id, platform_name, platform_slug, platform_type,
+       allowed_origin, firebase_project_id, api_key_hash, api_key_prefix,
+       status, total_transferred_nx, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?)`
+  ).run(
+    id,
+    user.id,
+    NEPEXO_BRANCH_ID,
+    nameMod.clean,
+    platformSlug,
+    platformType,
+    allowedOrigin,
+    firebaseProjectId,
+    keyHash,
+    keyPrefix,
+    now,
+    now
+  );
+
+  if (firebaseProjectId) {
+    db.prepare(
+      `INSERT OR IGNORE INTO trusted_firebase_projects (id, owner_id, project_id, auth_domain, label, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'active', ?)`
+    ).run(
+      `fbp_${crypto.randomUUID().slice(0, 10)}`,
+      user.id,
+      firebaseProjectId,
+      authDomain || `${firebaseProjectId}.firebaseapp.com`,
+      nameMod.clean,
+      now
+    );
+  }
+
+  const created = db.prepare('SELECT * FROM external_platforms WHERE id = ?').get(id) as Record<string, unknown>;
+  res.status(201).json({
+    platform: formatPlatformRow(created),
+    apiKey: rawApiKey,
+  });
+});
+
+app.patch('/api/nepexo/platforms/:id', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const platformId = sanitizeString(req.params.id, 64);
+  const existing = db
+    .prepare('SELECT * FROM external_platforms WHERE id = ? AND user_id = ?')
+    .get(platformId, user.id) as Record<string, unknown> | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Connected platform not found.' });
+    return;
+  }
+
+  const nextStatus = req.body?.status === 'revoked' ? 'revoked' : 'active';
+  const now = new Date().toISOString();
+  db.prepare('UPDATE external_platforms SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(
+    nextStatus,
+    now,
+    platformId,
+    user.id
+  );
+  const updated = db.prepare('SELECT * FROM external_platforms WHERE id = ?').get(platformId) as Record<string, unknown>;
+  res.json({ platform: formatPlatformRow(updated) });
+});
+
+app.delete('/api/nepexo/platforms/:id', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const platformId = sanitizeString(req.params.id, 64);
+  const del = db.prepare('DELETE FROM external_platforms WHERE id = ? AND user_id = ?').run(platformId, user.id);
+  if (del.changes === 0) {
+    res.status(404).json({ error: 'Connected platform not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/nepexo/bridge/mint', requireAuth, rateLimit('nepexo_bridge_mint', 20, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const amountNx = Math.round(clampNum(req.body?.amountNx, 0, 1_000_000, 0));
+  const targetPlatform = normalizePlatformSlug(req.body?.targetPlatform, 'nepexo-partner');
+
+  if (amountNx < 1 || amountNx > 1_000_000) {
+    res.status(400).json({ error: 'Bridge transfer amount must be between 1 and 1,000,000 NEX.' });
+    return;
+  }
+
+  const bridgeId = `brg_${crypto.randomUUID().slice(0, 12)}`;
+  const voucherCode = `NEPEXO-NEX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const now = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const debit = db
+      .prepare('UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?')
+      .run(amountNx, user.id, amountNx);
+
+    if (debit.changes !== 1) {
+      db.exec('ROLLBACK');
+      res.status(400).json({ error: 'Insufficient NEX balance for this bridge transfer.' });
+      return;
+    }
+
+    const fresh = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
+
+    db.prepare(
+      `INSERT INTO token_bridges (
+         id, user_id, branch_id, voucher_code, amount_nx, source_platform, target_platform, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+    ).run(bridgeId, user.id, NEPEXO_BRANCH_ID, voucherCode, amountNx, DEFAULT_PLATFORM_SLUG, targetPlatform, now, now);
+
+    db.prepare(
+      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+       VALUES (?, ?, ?, 'bridge_mint', ?, ?, ?, ?)`
+    ).run(
+      `tx_${crypto.randomUUID().slice(0, 12)}`,
+      user.id,
+      -amountNx,
+      `Minted Nepexo NEX bridge voucher for ${targetPlatform}`,
+      bridgeId,
+      fresh.credits,
+      now
+    );
+
+    db.prepare(
+      `UPDATE external_platforms
+       SET total_transferred_nx = total_transferred_nx + ?, last_synced_at = ?, updated_at = ?
+       WHERE user_id = ? AND (platform_slug = ? OR LOWER(platform_name) = ?)`
+    ).run(amountNx, now, now, user.id, targetPlatform, targetPlatform.toLowerCase());
+
+    db.exec('COMMIT');
+
+    const voucher = db.prepare('SELECT * FROM token_bridges WHERE id = ?').get(bridgeId) as Record<string, unknown>;
+    res.status(201).json({
+      ok: true,
+      credits: fresh.credits,
+      voucher,
+    });
+  } catch {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    res.status(500).json({ error: 'Failed to mint NEX bridge voucher.' });
+  }
+});
+
+app.post('/api/nepexo/bridge/redeem', requireAuth, rateLimit('nepexo_bridge_redeem', 20, 60_000), (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const voucherCode = sanitizeString(req.body?.voucherCode, 48).toUpperCase();
+  if (!/^NEPEXO-NEX-[A-Z0-9-]+$/.test(voucherCode)) {
+    res.status(400).json({ error: 'Invalid Nepexo NEX bridge voucher format.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const voucher = db
+      .prepare('SELECT * FROM token_bridges WHERE voucher_code = ? AND branch_id = ?')
+      .get(voucherCode, NEPEXO_BRANCH_ID) as
+      | { id: string; amount_nx: number; source_platform: string; status: string }
+      | undefined;
+
+    if (!voucher) {
+      db.exec('ROLLBACK');
+      res.status(404).json({ error: 'Bridge voucher not found in the Nepexo branch.' });
+      return;
+    }
+    if (voucher.status !== 'active') {
+      db.exec('ROLLBACK');
+      res.status(409).json({ error: `This bridge voucher is already ${voucher.status}.` });
+      return;
+    }
+
+    const mark = db
+      .prepare("UPDATE token_bridges SET status = 'redeemed', redeemed_by_user_id = ?, updated_at = ? WHERE id = ? AND status = 'active'")
+      .run(user.id, now, voucher.id);
+
+    if (mark.changes !== 1) {
+      db.exec('ROLLBACK');
+      res.status(409).json({ error: 'Voucher could not be redeemed.' });
+      return;
+    }
+
+    db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(voucher.amount_nx, user.id);
+    const fresh = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
+
+    db.prepare(
+      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+       VALUES (?, ?, ?, 'bridge_redeem', ?, ?, ?, ?)`
+    ).run(
+      `tx_${crypto.randomUUID().slice(0, 12)}`,
+      user.id,
+      voucher.amount_nx,
+      `Redeemed Nepexo NEX bridge voucher (${voucherCode})`,
+      voucher.id,
+      fresh.credits,
+      now
+    );
+
+    db.exec('COMMIT');
+    res.json({
+      ok: true,
+      redeemedNx: voucher.amount_nx,
+      credits: fresh.credits,
+    });
+  } catch {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    res.status(500).json({ error: 'Could not redeem bridge voucher.' });
+  }
+});
+
+// Cross-platform Nepexo login endpoint called by connected sibling platforms using X-Nepexo-Platform-Key
+app.post('/api/nepexo/external-login', rateLimit('nepexo_ext_login', 60, 60_000), async (req, res) => {
+  const platform = authenticateNepexoPlatform(req);
+  if (!platform) {
+    res.status(401).json({ error: 'Invalid or revoked X-Nepexo-Platform-Key.' });
+    return;
+  }
+
+  let email = sanitizeString(req.body?.email, 120).toLowerCase();
+  const requestedUsername = sanitizeString(req.body?.username, 24);
+  const firebaseIdToken = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+  let fbUid: string | null = null;
+  let verifiedProjectId = '';
+
+  if (firebaseIdToken) {
+    try {
+      const verified = await verifyTrustedFirebaseToken(firebaseIdToken);
+      if (!verified.decoded.email || !verified.decoded.email_verified) {
+        res.status(403).json({ error: 'Verified email required on Firebase token.' });
+        return;
+      }
+      fbUid = sanitizeString(verified.decoded.uid, 128);
+      email = sanitizeString(verified.decoded.email, 120).toLowerCase();
+      verifiedProjectId = verified.projectId;
+    } catch {
+      res.status(401).json({ error: 'Invalid or untrusted Firebase token.' });
+      return;
+    }
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: 'A valid email is required for Nepexo cross-platform login.' });
+    return;
+  }
+
+  const platformSlug = String(platform.platform_slug);
+  const now = new Date().toISOString();
+
+  let row: Record<string, unknown> | undefined;
+  if (fbUid && verifiedProjectId) {
+    row = resolveUserByFirebaseIdentity(verifiedProjectId, fbUid, email, true);
+  }
+  if (!row) {
+    row = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email) as
+      | Record<string, unknown>
+      | undefined;
+  }
+
+  let firstLoginReward = false;
+  let rewardGranted = 0;
+
+  if (!row) {
+    const priorClaim = hasNepexoBranchClaim(email, fbUid);
+    firstLoginReward = !priorClaim.claimed;
+    rewardGranted = firstLoginReward ? NEPEXO_FIRST_LOGIN_REWARD : 0;
+
+    const userId = `usr_${crypto.randomUUID().slice(0, 12)}`;
+    const baseName = sanitizeString(requestedUsername || email.split('@')[0], 16)
+      .replace(/[^a-zA-Z0-9_]/g, '_')
+      .replace(/^_+|_+$/g, '') || 'NepexoUser';
+    let candidateName = baseName.length >= 3 ? baseName : `Nx_${baseName}`;
+    const taken = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(candidateName.toLowerCase());
+    if (taken) {
+      candidateName = `${candidateName.slice(0, 14)}_${crypto.randomUUID().slice(0, 4)}`;
+    }
+    const randomSecret = hashPassword(crypto.randomUUID() + crypto.randomUUID());
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT INTO users (
+           id, username, email, password_hash, bio, credits, creator_earnings,
+           avatar_config, privacy_level, chat_filter, age_mode, firebase_uid,
+           branch_id, origin_platform, nepexo_first_login_claimed, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?, ?, ?, 1, ?)`
+      ).run(
+        userId,
+        candidateName,
+        email,
+        randomSecret,
+        `Nepexo Network Player (${platformSlug})`,
+        rewardGranted,
+        fbUid && verifiedProjectId === firebasePublicConfig?.projectId ? fbUid : null,
+        NEPEXO_BRANCH_ID,
+        platformSlug,
+        now
+      );
+
+      if (fbUid && verifiedProjectId) {
+        db.prepare(
+          `INSERT OR IGNORE INTO linked_firebase_identities (project_id, firebase_uid, user_id, email, created_at)
+           VALUES (?, ?, ?, ?, ?)`
+        ).run(verifiedProjectId, fbUid, userId, email, now);
+      }
+
+      if (firstLoginReward) {
+        db.prepare(
+          `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
+           VALUES (?, ?, ?, 'signup_bonus', ?, ?, ?, ?)`
+        ).run(
+          `tx_${crypto.randomUUID().slice(0, 12)}`,
+          userId,
+          rewardGranted,
+          `Nepexo First-Login Reward via ${String(platform.platform_name)} (+${NEPEXO_FIRST_LOGIN_REWARD} NEX)`,
+          platformSlug,
+          rewardGranted,
+          now
+        );
+      }
+
+      recordNepexoBranchClaim({
+        userId,
+        email,
+        fbUid,
+        platformSlug: priorClaim.claimRow?.first_platform || platformSlug,
+        rewardAmount: rewardGranted,
+        now,
+      });
+
+      db.exec('COMMIT');
+      row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      row = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email) as Record<string, unknown> | undefined;
+      if (!row) {
+        res.status(500).json({ error: 'Nepexo cross-platform login failed.' });
+        return;
+      }
+      firstLoginReward = false;
+      rewardGranted = 0;
+    }
+  } else {
+    // Returning / sibling Nepexo platform login — enforce 0 additional tokens
+    const priorClaim = hasNepexoBranchClaim(email, fbUid);
+    if (!priorClaim.claimed) {
+      recordNepexoBranchClaim({
+        userId: String(row.id),
+        email,
+        fbUid,
+        platformSlug: String(row.origin_platform || platformSlug),
+        rewardAmount: 0,
+        now,
+      });
+    }
+    if (!row.nepexo_first_login_claimed) {
+      db.prepare('UPDATE users SET nepexo_first_login_claimed = 1 WHERE id = ?').run(String(row.id));
+      row.nepexo_first_login_claimed = 1;
+    }
+  }
+
+  db.prepare('UPDATE external_platforms SET last_synced_at = ?, updated_at = ? WHERE id = ?').run(
+    now,
+    now,
+    String(platform.id)
+  );
+
+  const formatted = formatUserResponse(row, fbUid);
+  res.json({
+    ok: true,
+    branchId: NEPEXO_BRANCH_ID,
+    platform: formatPlatformRow(platform),
+    user: formatted,
+    firstLoginReward,
+    rewardGranted,
+    message: firstLoginReward
+      ? `First-time Nepexo branch login! Granted +${NEPEXO_FIRST_LOGIN_REWARD} NEX.`
+      : 'Already logged into the Nepexo branch — 0 additional NEX granted.',
+  });
+});
+
+app.post('/api/nepexo/sync-balance', rateLimit('nepexo_sync_bal', 60, 60_000), (req: AuthedRequest, res) => {
+  const platform = authenticateNepexoPlatform(req);
+  let targetRow: Record<string, unknown> | undefined;
+
+  if (platform) {
+    const email = sanitizeString(req.body?.email, 120).toLowerCase();
+    const userId = sanitizeString(req.body?.userId, 64);
+    if (!email && !userId) {
+      res.status(400).json({ error: 'Provide email or userId to query shared Nepexo NEX balance.' });
+      return;
+    }
+    targetRow = (email
+      ? db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email)
+      : db.prepare('SELECT * FROM users WHERE id = ?').get(userId)) as Record<string, unknown> | undefined;
+
+    if (!targetRow) {
+      res.status(404).json({ error: 'Account not found in the Nepexo branch.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare('UPDATE external_platforms SET last_synced_at = ?, updated_at = ? WHERE id = ?').run(
+      now,
+      now,
+      String(platform.id)
+    );
+  } else if (req.user) {
+    targetRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id) as Record<string, unknown> | undefined;
+  } else {
+    res.status(401).json({ error: 'Authentication or valid X-Nepexo-Platform-Key required.' });
+    return;
+  }
+
+  if (!targetRow) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    branchId: NEPEXO_BRANCH_ID,
+    tokenSymbol: 'NEX',
+    userId: String(targetRow.id),
+    username: String(targetRow.username),
+    credits: Number(targetRow.credits),
+    creatorEarnings: Number(targetRow.creator_earnings),
+    firstLoginClaimed: Boolean(targetRow.nepexo_first_login_claimed),
+  });
+});
+
 // ---------------- UNIVERSAL FRIEND SYSTEM & MULTIPLAYER ROOMS ----------------
 
 app.get('/api/friends', requireAuth, (req: AuthedRequest, res) => {
@@ -1612,6 +2413,17 @@ app.delete('/api/friends/block/:targetId', requireAuth, (req: AuthedRequest, res
 app.get('/api/multiplayer/public-rooms/:gameId', (req, res) => {
   const gameId = sanitizeString(req.params.gameId, 64);
   res.json({ rooms: getPublicRoomsForGame(gameId) });
+});
+
+// Ensure unknown /api routes & API errors always return JSON instead of HTML
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error('NEXUS API error:', err);
+  const message = err instanceof Error && err.message ? err.message : 'Internal server error.';
+  res.status(500).json({ error: message });
 });
 
 // ---------------- SERVER & VITE BOOTSTRAP ----------------

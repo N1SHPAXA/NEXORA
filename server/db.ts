@@ -15,7 +15,7 @@ db.exec(`
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
     bio TEXT NOT NULL DEFAULT '',
-    credits INTEGER NOT NULL DEFAULT 500,
+    credits INTEGER NOT NULL DEFAULT 351,
     creator_earnings INTEGER NOT NULL DEFAULT 0,
     avatar_config TEXT NOT NULL DEFAULT '{}',
     privacy_level TEXT NOT NULL DEFAULT 'public',
@@ -26,6 +26,9 @@ db.exec(`
     activity_visibility TEXT NOT NULL DEFAULT 'friends',
     allow_invites INTEGER NOT NULL DEFAULT 1,
     skill_rating INTEGER NOT NULL DEFAULT 1000,
+    branch_id TEXT NOT NULL DEFAULT 'nepexo',
+    origin_platform TEXT NOT NULL DEFAULT 'nexus-arcade',
+    nepexo_first_login_claimed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
 
@@ -75,6 +78,51 @@ db.exec(`
     PRIMARY KEY (project_id, firebase_uid),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS nepexo_branch_claims (
+    claim_key TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL DEFAULT 'nepexo',
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    firebase_uid TEXT,
+    first_platform TEXT NOT NULL DEFAULT 'nexus-arcade',
+    reward_amount INTEGER NOT NULL DEFAULT 351,
+    claimed_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS external_platforms (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL DEFAULT 'nepexo',
+    platform_name TEXT NOT NULL,
+    platform_slug TEXT NOT NULL,
+    platform_type TEXT NOT NULL DEFAULT 'web',
+    allowed_origin TEXT NOT NULL DEFAULT '*',
+    firebase_project_id TEXT,
+    api_key_hash TEXT NOT NULL,
+    api_key_prefix TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    total_transferred_nx INTEGER NOT NULL DEFAULT 0,
+    last_synced_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS token_bridges (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL DEFAULT 'nepexo',
+    voucher_code TEXT NOT NULL UNIQUE,
+    amount_nx INTEGER NOT NULL,
+    source_platform TEXT NOT NULL DEFAULT 'nexus-arcade',
+    target_platform TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    redeemed_by_user_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing nexus.db
@@ -86,6 +134,9 @@ const userMigrations: Array<[string, string]> = [
   ['activity_visibility', "ALTER TABLE users ADD COLUMN activity_visibility TEXT NOT NULL DEFAULT 'friends'"],
   ['allow_invites', 'ALTER TABLE users ADD COLUMN allow_invites INTEGER NOT NULL DEFAULT 1'],
   ['skill_rating', 'ALTER TABLE users ADD COLUMN skill_rating INTEGER NOT NULL DEFAULT 1000'],
+  ['branch_id', "ALTER TABLE users ADD COLUMN branch_id TEXT NOT NULL DEFAULT 'nepexo'"],
+  ['origin_platform', "ALTER TABLE users ADD COLUMN origin_platform TEXT NOT NULL DEFAULT 'nexus-arcade'"],
+  ['nepexo_first_login_claimed', 'ALTER TABLE users ADD COLUMN nepexo_first_login_claimed INTEGER NOT NULL DEFAULT 0'],
 ];
 for (const [col, sql] of userMigrations) {
   if (!userColSet.has(col)) {
@@ -97,8 +148,67 @@ for (const [col, sql] of userMigrations) {
   }
 }
 
+const extPlatformCols = db.prepare('PRAGMA table_info(external_platforms)').all() as Array<{ name: string }>;
+const extPlatformColSet = new Set(extPlatformCols.map((c) => c.name));
+if (extPlatformCols.length > 0 && !extPlatformColSet.has('user_id')) {
+  const legacyPlatforms = db
+    .prepare('SELECT * FROM external_platforms')
+    .all() as Array<Record<string, unknown>>;
+  db.exec(`
+    PRAGMA foreign_keys = OFF;
+    DROP TABLE IF EXISTS external_platforms;
+    CREATE TABLE external_platforms (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      branch_id TEXT NOT NULL DEFAULT 'nepexo',
+      platform_name TEXT NOT NULL,
+      platform_slug TEXT NOT NULL,
+      platform_type TEXT NOT NULL DEFAULT 'web',
+      allowed_origin TEXT NOT NULL DEFAULT '*',
+      firebase_project_id TEXT,
+      api_key_hash TEXT NOT NULL,
+      api_key_prefix TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      total_transferred_nx INTEGER NOT NULL DEFAULT 0,
+      last_synced_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    PRAGMA foreign_keys = ON;
+  `);
+  const insertMigrated = db.prepare(
+    `INSERT OR IGNORE INTO external_platforms (
+       id, user_id, branch_id, platform_name, platform_slug, platform_type,
+       allowed_origin, api_key_hash, api_key_prefix, status, total_transferred_nx,
+       created_at, updated_at
+     ) VALUES (?, ?, 'nepexo', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const row of legacyPlatforms) {
+    const nameStr = String(row.name || 'Partner App');
+    const slugStr = nameStr.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || String(row.id);
+    const ts = String(row.created_at || new Date().toISOString());
+    insertMigrated.run(
+      String(row.id),
+      String(row.owner_id),
+      nameStr,
+      slugStr,
+      String(row.platform_type || 'web'),
+      String(row.allowed_origin || '*'),
+      String(row.api_key_hash || ''),
+      String(row.api_key_prefix || ''),
+      String(row.status || 'active'),
+      Number(row.total_transferred || 0),
+      ts,
+      ts
+    );
+  }
+}
+
 try {
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_nepexo_claims_email ON nepexo_branch_claims(email)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_ext_platforms_key_hash ON external_platforms(api_key_hash)');
 } catch {
   // ignore
 }

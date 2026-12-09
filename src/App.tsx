@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Compass,
@@ -9,6 +9,7 @@ import {
   Home,
   Menu,
   Play,
+  RefreshCw,
   Rocket,
   Search,
   Sparkles,
@@ -17,20 +18,26 @@ import {
   X,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { auth } from './firebase';
-import { apiRequest, setAuthToken } from './services/api';
+import { auth, isFirebaseConfigured } from './firebase';
+import { apiRequest, onUnauthorizedResponse, setAuthToken } from './services/api';
 import { arcadeAudio } from './engine/arcadeAudio';
 import { multiplayerClient, type NexusHubSnapshot } from './services/multiplayerClient';
-import { signOutFirebase, syncBalanceSnapshotToFirestore } from './services/firebaseBridge';
+import {
+  checkExistingFirestoreBranchWallet,
+  signOutFirebase,
+  syncBalanceSnapshotToFirestore,
+} from './services/firebaseBridge';
 import { ARCADE_HERO_IMAGE } from './components/GameThumbnail';
-import { GameCard } from './components/GameCard';
+import { GameCard, GameCardSkeleton } from './components/GameCard';
 import { GameDetailView } from './components/GameDetailView';
 import { GameCreatorView } from './components/GameCreatorView';
 import { FriendsView } from './components/FriendsView';
+import { NexusLoader, NexusLogo } from './components/NexusLogo';
+import { RevealSection } from './components/RevealSection';
 import { SoundMixerPopover } from './components/SoundMixerPopover';
 import { WalletView } from './components/WalletView';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
 import type { AppView, GameCategory, GameRecord, UserProfile } from './types';
 
@@ -53,6 +60,12 @@ function NexusArcadeApp() {
   const [myGames, setMyGames] = useState<GameRecord[]>([]);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [loadingGames, setLoadingGames] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const userRef = useRef<UserProfile | null>(null);
+  userRef.current = user;
+  const loggingOutRef = useRef(false);
+  const restoringFirebaseRef = useRef(false);
 
   const [activeGame, setActiveGame] = useState<GameRecord | null>(null);
   const [previousView, setPreviousView] = useState<AppView>('home');
@@ -68,6 +81,11 @@ function NexusArcadeApp() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
+  const headerSearchRef = useRef<HTMLInputElement | null>(null);
+  const headerSearchWrapRef = useRef<HTMLDivElement | null>(null);
+  const heroRef = useRef<HTMLElement | null>(null);
+  const heroRafRef = useRef<number | null>(null);
 
   async function refreshIncomingFriendCount(hasUser: boolean) {
     if (!hasUser) {
@@ -78,17 +96,19 @@ function NexusArcadeApp() {
       const res = await apiRequest<{ incomingRequests: unknown[] }>('/api/friends');
       setIncomingFriendCount((res.incomingRequests || []).length);
     } catch {
-      // ignore
+      setIncomingFriendCount(0);
     }
   }
 
   async function loadCatalog() {
+    setCatalogError(null);
+    setLoadingGames(true);
     try {
       const res = await apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games');
-      setGames(res.games);
+      setGames(res.games || []);
       setRecentIds(res.recentIds || []);
-    } catch {
-      // keep existing state on transient error
+    } catch (err) {
+      setCatalogError(err instanceof Error ? err.message : 'Unable to load NEXUS game catalog.');
     } finally {
       setLoadingGames(false);
     }
@@ -101,21 +121,32 @@ function NexusArcadeApp() {
     }
     try {
       const res = await apiRequest<{ games: GameRecord[] }>('/api/games?mine=true');
-      setMyGames(res.games);
+      setMyGames(res.games || []);
     } catch {
       setMyGames([]);
     }
   }
 
   useEffect(() => {
+    onUnauthorizedResponse(() => {
+      setUser(null);
+      setMyGames([]);
+      setIncomingFriendCount(0);
+    });
+    return () => onUnauthorizedResponse(null);
+  }, []);
+
+  useEffect(() => {
     apiRequest<{ user: UserProfile | null }>('/api/auth/me')
       .then((res) => {
         setUser(res.user);
+        setAuthChecked(true);
         loadCatalog();
         loadMyGames(Boolean(res.user));
         refreshIncomingFriendCount(Boolean(res.user));
       })
       .catch(() => {
+        setAuthChecked(true);
         loadCatalog();
       });
   }, []);
@@ -146,14 +177,83 @@ function NexusArcadeApp() {
   }, [pushToast]);
 
   useEffect(() => {
-    if (!auth) return;
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser && user) {
-        syncBalanceSnapshotToFirestore(user, 0).catch(() => {});
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        arcadeAudio.playMenuOpen();
+        setHeaderSearchOpen(true);
+        window.setTimeout(() => headerSearchRef.current?.focus(), 40);
+      } else if (e.key === 'Escape' && headerSearchOpen) {
+        setHeaderSearchOpen(false);
+      }
+    };
+    const onOutsideClick = (e: MouseEvent) => {
+      if (
+        headerSearchOpen &&
+        headerSearchWrapRef.current &&
+        !headerSearchWrapRef.current.contains(e.target as Node)
+      ) {
+        setHeaderSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    window.addEventListener('mousedown', onOutsideClick);
+    return () => {
+      window.removeEventListener('keydown', onGlobalKey);
+      window.removeEventListener('mousedown', onOutsideClick);
+    };
+  }, [headerSearchOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (heroRafRef.current !== null) cancelAnimationFrame(heroRafRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth) return;
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) return;
+      if (userRef.current) return;
+      if (authChecked && !loggingOutRef.current && !restoringFirebaseRef.current) {
+        restoringFirebaseRef.current = true;
+        try {
+          const idToken = await fbUser.getIdToken();
+          const walletCheck = await checkExistingFirestoreBranchWallet();
+          const res = await apiRequest<{
+            token: string;
+            user: UserProfile;
+            firstLoginReward?: boolean;
+            rewardGranted?: number;
+          }>('/api/auth/firebase', {
+            method: 'POST',
+            body: JSON.stringify({
+              idToken,
+              hasExistingBranchWallet: walletCheck.exists,
+            }),
+          });
+          setAuthToken(res.token);
+          setUser(res.user);
+          loadCatalog();
+          loadMyGames(true);
+          refreshIncomingFriendCount(true);
+          if (res.firstLoginReward && (res.rewardGranted ?? 0) > 0) {
+            pushToast(`+${res.rewardGranted} NEX Nepexo first-login reward granted!`, 'success');
+          }
+        } catch {
+          // User can manually sign in via modal if automatic restore fails
+        } finally {
+          restoringFirebaseRef.current = false;
+        }
       }
     });
     return () => unsub();
-  }, [user?.id, user?.credits]);
+  }, [authChecked, pushToast]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth || !user) return;
+    syncBalanceSnapshotToFirestore(user, 0).catch(() => {});
+  }, [user?.id, user?.credits, user?.creator_earnings]);
 
   function openAuth(mode: 'login' | 'signup' = 'login') {
     arcadeAudio.playClick();
@@ -161,21 +261,31 @@ function NexusArcadeApp() {
     setAuthModalOpen(true);
   }
 
-  function handleAuthSuccess(loggedInUser: UserProfile) {
+  function handleAuthSuccess(loggedInUser: UserProfile, rewardInfo?: AuthRewardInfo) {
+    loggingOutRef.current = false;
     setUser(loggedInUser);
     setAuthModalOpen(false);
+    multiplayerClient.resetForAuthChange();
     loadCatalog();
     loadMyGames(true);
     refreshIncomingFriendCount(true);
-    pushToast(`Welcome, ${loggedInUser.username}!`, 'success');
+    if (rewardInfo?.firstLoginReward && (rewardInfo.rewardGranted ?? 0) > 0) {
+      pushToast(
+        `Welcome, ${loggedInUser.username}! +${rewardInfo.rewardGranted} NEX Nepexo first-login reward granted.`,
+        'success'
+      );
+    } else {
+      pushToast(`Welcome, ${loggedInUser.username}!`, 'success');
+    }
   }
 
   async function handleLogout() {
     arcadeAudio.playClick();
+    loggingOutRef.current = true;
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
-      // ignore
+      // Proceed with local session teardown
     }
     setAuthToken(null);
     await signOutFirebase().catch(() => {});
@@ -183,9 +293,13 @@ function NexusArcadeApp() {
     setMyGames([]);
     setRecentIds([]);
     setIncomingFriendCount(0);
+    multiplayerClient.resetForAuthChange();
     loadCatalog();
     setView('home');
     pushToast('Signed out.', 'info');
+    window.setTimeout(() => {
+      loggingOutRef.current = false;
+    }, 400);
   }
 
   function handleBalanceUpdate(nextCredits: number) {
@@ -320,33 +434,62 @@ function NexusArcadeApp() {
     { id: 'creator', label: 'Game Creator', icon: Hammer },
   ];
 
+  const quickSearchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return games
+      .filter(
+        (g) =>
+          g.title.toLowerCase().includes(q) ||
+          g.category.toLowerCase().includes(q) ||
+          g.creator_name.toLowerCase().includes(q)
+      )
+      .slice(0, 5);
+  }, [games, searchQuery]);
+
   function navigate(target: AppView) {
     arcadeAudio.playClick();
     setView(target);
     setMobileMenuOpen(false);
+    setHeaderSearchOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleHeroPointerMove(e: React.PointerEvent<HTMLElement>) {
+    if (e.pointerType !== 'mouse' || !heroRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const rect = heroRef.current.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width - 0.5;
+    const ny = (e.clientY - rect.top) / rect.height - 0.5;
+    if (heroRafRef.current !== null) cancelAnimationFrame(heroRafRef.current);
+    heroRafRef.current = requestAnimationFrame(() => {
+      if (!heroRef.current) return;
+      heroRef.current.style.setProperty('--hero-px', `${(nx * -12).toFixed(2)}px`);
+      heroRef.current.style.setProperty('--hero-py', `${(ny * -8).toFixed(2)}px`);
+    });
+  }
+
+  function handleHeroPointerLeave() {
+    if (!heroRef.current) return;
+    if (heroRafRef.current !== null) cancelAnimationFrame(heroRafRef.current);
+    heroRef.current.style.setProperty('--hero-px', '0px');
+    heroRef.current.style.setProperty('--hero-py', '0px');
   }
 
   return (
     <div className="min-h-screen flex flex-col">
       {/* Sticky Top Navigation */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B0F19]/92 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070910]/88 backdrop-blur-xl">
         <div className="mx-auto flex h-16 max-w-[1400px] items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Logo (Previous NEXUS emblem) */}
+          {/* Animated NEXUS Brand Logo */}
           <button
             type="button"
             onClick={() => navigate('home')}
-            className="flex items-center gap-2.5 shrink-0 text-left"
+            onMouseEnter={() => arcadeAudio.playHover()}
+            aria-label="NEXUS Home"
+            className="flex items-center shrink-0 text-left focus-visible:outline-none rounded-xl"
           >
-            <img
-              src="/assets/aistudio/NEXUS_466b088c.jpeg"
-              alt="NEXUS"
-              referrerPolicy="no-referrer"
-              className="h-9 w-9 rounded-xl object-cover border border-white/15 shadow-lg shadow-cyan-500/10"
-            />
-            <span className="font-display text-xl font-extrabold tracking-tight text-white">
-              NEXUS
-            </span>
+            <NexusLogo size="md" animated />
           </button>
 
           {/* Primary Links (Desktop) */}
@@ -359,17 +502,24 @@ function NexusArcadeApp() {
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  onMouseEnter={() => arcadeAudio.playHover()}
+                  className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
                     active
-                      ? 'bg-cyan-500 text-slate-950'
+                      ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-[0_6px_18px_-6px_rgba(124,58,237,0.75)]'
                       : 'text-slate-300 hover:bg-white/5 hover:text-white'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.label}</span>
                   {Boolean(item.count && item.count > 0) && (
-                    <span className="font-mono text-[11px] font-bold text-amber-300 tabular-nums">
-                      ({item.count})
+                    <span
+                      className={`animate-modal-enter inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-violet-500/25 text-violet-200 border border-violet-400/35'
+                      }`}
+                    >
+                      {item.count}
                     </span>
                   )}
                 </button>
@@ -377,16 +527,99 @@ function NexusArcadeApp() {
             })}
           </nav>
 
-          {/* Right: Quick Search + Sound Mixer + NEX Wallet + Profile & Settings */}
+          {/* Right: Animated Expandable Search + Sound Mixer + NEX Wallet + Profile */}
           <div className="flex items-center gap-2 shrink-0">
+            {/* Desktop Expandable Search */}
+            <div ref={headerSearchWrapRef} className="relative hidden sm:block">
+              <div
+                className={`flex items-center rounded-xl border bg-[#101320] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
+                  headerSearchOpen
+                    ? 'w-56 md:w-64 border-violet-400/55 shadow-[0_0_20px_-6px_rgba(124,58,237,0.6)]'
+                    : 'w-28 md:w-36 border-white/10 hover:border-white/25'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    arcadeAudio.playClick();
+                    setHeaderSearchOpen((prev) => {
+                      const next = !prev;
+                      if (next) window.setTimeout(() => headerSearchRef.current?.focus(), 40);
+                      return next;
+                    });
+                  }}
+                  aria-label="Search games"
+                  className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-400 hover:text-white shrink-0"
+                >
+                  <Search className="h-3.5 w-3.5 text-indigo-400" />
+                  {!headerSearchOpen && (
+                    <span className="truncate">Search...</span>
+                  )}
+                </button>
+                {headerSearchOpen ? (
+                  <input
+                    ref={headerSearchRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        navigate('discover');
+                      }
+                    }}
+                    placeholder="Search games..."
+                    className="w-full bg-transparent pr-2 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                  />
+                ) : (
+                  <span className="hidden md:inline-block ml-auto pr-2.5 text-[10px] font-mono text-slate-500">
+                    Ctrl+K
+                  </span>
+                )}
+              </div>
+
+              {headerSearchOpen && searchQuery.trim().length > 0 && (
+                <div className="animate-modal-enter absolute right-0 mt-2 w-72 rounded-2xl border border-violet-400/25 bg-[#101320]/95 backdrop-blur-xl p-2 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)] z-50">
+                  {quickSearchMatches.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-slate-400">
+                      No titles matched &ldquo;{searchQuery}&rdquo;
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {quickSearchMatches.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => {
+                            setHeaderSearchOpen(false);
+                            handlePlayGame(g);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs hover:bg-violet-500/15 text-slate-200 hover:text-white"
+                        >
+                          <span className="font-semibold truncate">{g.title}</span>
+                          <span className="text-[11px] text-slate-400 shrink-0">{g.category}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => navigate('discover')}
+                        className="w-full rounded-xl border-t border-white/10 mt-1 pt-2 pb-1.5 px-3 text-left text-[11px] font-semibold text-indigo-300 hover:text-indigo-200"
+                      >
+                        See all results in Discover →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Mobile Search Button */}
             <button
               type="button"
               onClick={() => navigate('discover')}
               aria-label="Search games"
-              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#121827] hover:border-white/25 px-3 py-2 text-xs text-slate-400 whitespace-nowrap"
+              className="sm:hidden inline-flex items-center justify-center rounded-xl border border-white/10 bg-[#101320] p-2 text-slate-300"
             >
-              <Search className="h-3.5 w-3.5 text-slate-400" />
-              <span className="hidden md:inline">Search...</span>
+              <Search className="h-4 w-4" />
             </button>
 
             <SoundMixerPopover />
@@ -394,6 +627,7 @@ function NexusArcadeApp() {
             <button
               type="button"
               onClick={() => navigate('wallet')}
+              onMouseEnter={() => arcadeAudio.playHover()}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 ${
                 view === 'wallet'
                   ? 'border-amber-400 bg-amber-400 text-slate-950'
@@ -410,20 +644,22 @@ function NexusArcadeApp() {
               <button
                 type="button"
                 onClick={() => navigate('profile')}
+                onMouseEnter={() => arcadeAudio.playHover()}
                 className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
                   view === 'profile'
-                    ? 'border-cyan-400 bg-cyan-500/20 text-white'
-                    : 'border-white/10 bg-[#121827] text-slate-200 hover:bg-white/10'
+                    ? 'border-violet-400 bg-violet-500/20 text-white'
+                    : 'border-white/10 bg-[#101320] text-slate-200 hover:border-white/25 hover:bg-white/10'
                 }`}
               >
-                <UserIcon className="h-4 w-4 text-cyan-400" />
+                <UserIcon className="h-4 w-4 text-indigo-400" />
                 <span className="hidden sm:inline max-w-[110px] truncate">{user.username}</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => openAuth('login')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0"
+                onMouseEnter={() => arcadeAudio.playHover()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0"
               >
                 <UserIcon className="h-4 w-4" />
                 <span>Sign In</span>
@@ -432,9 +668,12 @@ function NexusArcadeApp() {
 
             <button
               type="button"
-              onClick={() => setMobileMenuOpen((o) => !o)}
+              onClick={() => {
+                arcadeAudio.playClick();
+                setMobileMenuOpen((o) => !o);
+              }}
               aria-label="Toggle navigation menu"
-              className="lg:hidden rounded-xl border border-white/10 bg-[#121827] p-2 text-slate-200"
+              className="lg:hidden rounded-xl border border-white/10 bg-[#101320] p-2 text-slate-200"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
@@ -443,7 +682,7 @@ function NexusArcadeApp() {
 
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
-          <div className="lg:hidden border-t border-white/10 bg-[#0B0F19] px-4 py-3 flex flex-wrap gap-2">
+          <div className="animate-panel-enter lg:hidden border-t border-white/10 bg-[#070910] px-4 py-3 flex flex-wrap gap-2">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
@@ -453,18 +692,23 @@ function NexusArcadeApp() {
                   type="button"
                   onClick={() => navigate(item.id)}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold ${
-                    active ? 'bg-cyan-500 text-slate-950' : 'bg-[#121827] text-slate-200'
+                    active
+                      ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white'
+                      : 'bg-[#101320] text-slate-200'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.label}</span>
+                  {Boolean(item.count && item.count > 0) && (
+                    <span className="font-mono text-[11px] tabular-nums">({item.count})</span>
+                  )}
                 </button>
               );
             })}
             <button
               type="button"
               onClick={() => navigate('profile')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#121827] px-3.5 py-2 text-xs font-semibold text-slate-200"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#101320] px-3.5 py-2 text-xs font-semibold text-slate-200"
             >
               <UserIcon className="h-4 w-4" />
               <span>Profile &amp; Settings</span>
@@ -493,43 +737,101 @@ function NexusArcadeApp() {
         )}
 
         {view === 'home' && (
-          <div className="animate-panel-enter space-y-10">
-            {/* Hero Banner */}
-            <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#121827]">
-              <img
-                src={ARCADE_HERO_IMAGE}
-                alt="NEXUS Browser Arcade"
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 h-full w-full object-cover opacity-40"
+          <div className="animate-panel-enter space-y-12">
+            {/* Cinematic Lightweight Hero */}
+            <section
+              ref={heroRef}
+              onPointerMove={handleHeroPointerMove}
+              onPointerLeave={handleHeroPointerLeave}
+              className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#0D101B] shadow-[0_24px_64px_-24px_rgba(79,70,229,0.35)]"
+            >
+              {/* Parallax Backdrop Image */}
+              <div
+                aria-hidden="true"
+                style={{
+                  transform: 'translate3d(var(--hero-px, 0px), var(--hero-py, 0px), 0) scale(1.04)',
+                  transition: 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+                }}
+                className="pointer-events-none absolute inset-0"
+              >
+                <img
+                  src={ARCADE_HERO_IMAGE}
+                  alt="NEXUS Browser Arcade"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover opacity-40"
+                />
+              </div>
+
+              {/* Subtle Animated Electric Violet/Blue Gradient */}
+              <div
+                aria-hidden="true"
+                className="nexus-hero-ambient pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_75%_80%_at_80%_25%,rgba(124,58,237,0.32),transparent_65%),radial-gradient(ellipse_55%_65%_at_20%_85%,rgba(59,130,246,0.22),transparent_65%)]"
               />
-              <div className="absolute inset-0 bg-gradient-to-r from-[#0B0F19] via-[#0B0F19]/85 to-transparent" />
-              <div className="relative z-10 flex flex-col justify-center px-6 py-10 sm:px-10 sm:py-14 max-w-2xl">
-                <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
-                  <Sparkles className="h-4 w-4" />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#070910] via-[#070910]/85 to-[#070910]/25"
+              />
+
+              {/* Lightweight Pure-CSS Floating Light Particles */}
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+                {[
+                  { left: '14%', top: '76%', dur: '8.5s', delay: '0s', size: 'h-1 w-1', color: 'bg-indigo-300/70' },
+                  { left: '28%', top: '64%', dur: '10.5s', delay: '1.4s', size: 'h-1.5 w-1.5', color: 'bg-violet-400/60' },
+                  { left: '44%', top: '80%', dur: '9.2s', delay: '0.7s', size: 'h-1 w-1', color: 'bg-blue-300/65' },
+                  { left: '62%', top: '72%', dur: '11.4s', delay: '2.1s', size: 'h-1.5 w-1.5', color: 'bg-purple-300/55' },
+                  { left: '74%', top: '82%', dur: '9.8s', delay: '1.1s', size: 'h-1 w-1', color: 'bg-indigo-300/70' },
+                  { left: '84%', top: '66%', dur: '12s', delay: '2.9s', size: 'h-1 w-1', color: 'bg-violet-300/65' },
+                  { left: '53%', top: '54%', dur: '10s', delay: '3.4s', size: 'h-1 w-1', color: 'bg-blue-200/55' },
+                  { left: '91%', top: '74%', dur: '8.8s', delay: '0.4s', size: 'h-1.5 w-1.5', color: 'bg-indigo-400/55' },
+                ].map((p, idx) => (
+                  <span
+                    key={idx}
+                    style={
+                      {
+                        left: p.left,
+                        top: p.top,
+                        '--p-dur': p.dur,
+                        '--p-delay': p.delay,
+                      } as Record<string, string>
+                    }
+                    className={`nexus-particle absolute rounded-full ${p.size} ${p.color}`}
+                  />
+                ))}
+              </div>
+
+              <div className="relative z-10 flex flex-col justify-center px-6 py-11 sm:px-10 sm:py-14 max-w-2xl">
+                <div className="nexus-hero-stagger-1 inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-indigo-300">
+                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
                   <span>Instant Browser Arcade · Zero Downloads</span>
                 </div>
-                <h1 className="mt-2 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08]">
-                  Play 15 Official Arcade Games Instantly
+                <h1 className="nexus-hero-stagger-2 mt-2.5 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] text-balance">
+                  Play 15 Official Arcade Games{' '}
+                  <span className="bg-gradient-to-r from-blue-300 via-indigo-300 to-purple-300 bg-clip-text text-transparent">
+                    Instantly
+                  </span>
                 </h1>
-                <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed">
-                  Jump straight into chess, table tennis, racing circuits, truck hauling, puzzle classics, and sports shootouts — or create and publish your own game for 500 NEX.
+                <p className="nexus-hero-stagger-3 mt-3.5 text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
+                  Jump straight into chess, table tennis, racing circuits, truck hauling, puzzle classics, and sports shootouts — or build and publish your own game for 500 NEX.
                 </p>
-                <div className="mt-6 flex flex-wrap gap-3">
+                <div className="nexus-hero-stagger-4 mt-6 flex flex-wrap gap-3">
                   <button
                     type="button"
+                    onMouseEnter={() => arcadeAudio.playHover()}
                     onClick={() => {
+                      arcadeAudio.playClick();
                       if (featuredGames[0]) handlePlayGame(featuredGames[0]);
                       else navigate('discover');
                     }}
-                    className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-5 py-3 text-sm font-bold text-slate-950"
+                    className="nexus-cta-primary group/heroplay inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 hover:-translate-y-0.5 px-5 py-3 text-sm font-bold text-white shadow-[0_12px_28px_-8px_rgba(124,58,237,0.75)] whitespace-nowrap"
                   >
-                    <Play className="h-4 w-4 fill-slate-950" />
+                    <Play className="h-4 w-4 fill-white transition-transform duration-150 group-hover/heroplay:translate-x-0.5" />
                     <span>Play Featured Game</span>
                   </button>
                   <button
                     type="button"
+                    onMouseEnter={() => arcadeAudio.playHover()}
                     onClick={() => navigate('creator')}
-                    className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-slate-900/80 hover:bg-slate-800 px-5 py-3 text-sm font-bold text-white"
+                    className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-[#101320]/80 hover:border-violet-400/50 hover:bg-[#171C30] hover:-translate-y-0.5 px-5 py-3 text-sm font-bold text-white whitespace-nowrap"
                   >
                     <Rocket className="h-4 w-4 text-amber-400" />
                     <span>Create a Game (500 NEX)</span>
@@ -539,18 +841,38 @@ function NexusArcadeApp() {
             </section>
 
             {loadingGames ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {Array.from({ length: 8 }, (_, idx) => (
-                  <div
-                    key={idx}
-                    className="h-64 rounded-2xl border border-white/10 bg-[#121827] opacity-60"
-                  />
-                ))}
+              <div className="space-y-8">
+                <NexusLoader label="Preparing NEXUS Arcade..." />
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {Array.from({ length: 3 }, (_, idx) => (
+                    <GameCardSkeleton key={`f_${idx}`} variant="featured" />
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {Array.from({ length: 8 }, (_, idx) => (
+                    <GameCardSkeleton key={`d_${idx}`} />
+                  ))}
+                </div>
+              </div>
+            ) : catalogError ? (
+              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-base font-bold text-white">Failed to load arcade catalog</h2>
+                  <p className="mt-1 text-xs text-rose-200">{catalogError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadCatalog}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-4 py-2 text-xs font-bold text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
+                </button>
               </div>
             ) : (
               <>
                 {/* Featured Games */}
-                <section className="space-y-4">
+                <RevealSection className="space-y-4">
                   <div className="flex items-end justify-between gap-2">
                     <div>
                       <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
@@ -563,26 +885,28 @@ function NexusArcadeApp() {
                     <button
                       type="button"
                       onClick={() => navigate('discover')}
-                      className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 whitespace-nowrap"
+                      className="text-xs font-semibold text-indigo-300 hover:text-indigo-200 whitespace-nowrap"
                     >
-                      View all
+                      View all →
                     </button>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {featuredGames.map((game) => (
+                    {featuredGames.map((game, idx) => (
                       <GameCard
                         key={game.id}
                         game={game}
                         variant="featured"
+                        index={idx}
+                        animateOnScroll
                         onPlay={handlePlayGame}
                         onToggleFavorite={handleToggleFavorite}
                       />
                     ))}
                   </div>
-                </section>
+                </RevealSection>
 
                 {/* Official NEXUS Games (All 15) */}
-                <section className="space-y-4">
+                <RevealSection className="space-y-4">
                   <div className="flex items-end justify-between gap-2">
                     <div>
                       <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
@@ -597,19 +921,21 @@ function NexusArcadeApp() {
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                    {officialGames.map((game) => (
+                    {officialGames.map((game, idx) => (
                       <GameCard
                         key={game.id}
                         game={game}
+                        index={idx}
+                        animateOnScroll
                         onPlay={handlePlayGame}
                         onToggleFavorite={handleToggleFavorite}
                       />
                     ))}
                   </div>
-                </section>
+                </RevealSection>
 
                 {/* Popular Games */}
-                <section className="space-y-4">
+                <RevealSection className="space-y-4">
                   <div>
                     <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
                       Popular Games
@@ -617,19 +943,21 @@ function NexusArcadeApp() {
                     <p className="text-xs text-slate-400">Ranked by real player sessions</p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {popularGames.map((game) => (
+                    {popularGames.map((game, idx) => (
                       <GameCard
                         key={game.id}
                         game={game}
+                        index={idx}
+                        animateOnScroll
                         onPlay={handlePlayGame}
                         onToggleFavorite={handleToggleFavorite}
                       />
                     ))}
                   </div>
-                </section>
+                </RevealSection>
 
                 {/* Recently Added */}
-                <section className="space-y-4">
+                <RevealSection className="space-y-4">
                   <div>
                     <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
                       Recently Added
@@ -639,16 +967,18 @@ function NexusArcadeApp() {
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {recentlyAddedGames.map((game) => (
+                    {recentlyAddedGames.map((game, idx) => (
                       <GameCard
                         key={game.id}
                         game={game}
+                        index={idx}
+                        animateOnScroll
                         onPlay={handlePlayGame}
                         onToggleFavorite={handleToggleFavorite}
                       />
                     ))}
                   </div>
-                </section>
+                </RevealSection>
 
                 {/* Category Sections */}
                 <CategorySection
@@ -689,7 +1019,7 @@ function NexusArcadeApp() {
 
         {view === 'discover' && (
           <div className="animate-panel-enter space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#121827] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#101320] p-5">
               <div>
                 <h1 className="font-display text-2xl font-bold text-white">Discover Games</h1>
                 <p className="text-xs text-slate-400">
@@ -698,21 +1028,22 @@ function NexusArcadeApp() {
               </div>
               <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
                 <div className="relative flex-1 sm:w-64">
-                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="h-4 w-4 text-indigo-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search title, genre, creator..."
-                    className="w-full rounded-xl border border-white/10 bg-slate-950 pl-9 pr-3 py-2 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                    className="w-full rounded-xl border border-white/10 bg-[#070910] pl-9 pr-3 py-2 text-sm text-white focus:border-violet-400 focus:outline-none"
                   />
                 </div>
                 <select
                   value={discoverSort}
-                  onChange={(e) =>
-                    setDiscoverSort(e.target.value as 'popular' | 'newest' | 'favorites')
-                  }
-                  className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2 text-sm text-white"
+                  onChange={(e) => {
+                    arcadeAudio.playClick();
+                    setDiscoverSort(e.target.value as 'popular' | 'newest' | 'favorites');
+                  }}
+                  className="rounded-xl border border-white/10 bg-[#070910] px-3 py-2 text-sm text-white focus:border-violet-400 focus:outline-none"
                 >
                   <option value="popular">Most Played</option>
                   <option value="favorites">Most Favorited</option>
@@ -722,11 +1053,11 @@ function NexusArcadeApp() {
             </div>
 
             {discoverGames.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#121827] p-10 text-center text-sm text-slate-400">
+              <div className="rounded-2xl border border-white/10 bg-[#101320] p-10 text-center text-sm text-slate-400">
                 No games matched &ldquo;{searchQuery}&rdquo;.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div key={`${discoverSort}_${searchQuery}`} className="animate-panel-enter grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {discoverGames.map((game) => (
                   <GameCard
                     key={game.id}
@@ -742,7 +1073,7 @@ function NexusArcadeApp() {
 
         {view === 'categories' && (
           <div className="animate-panel-enter space-y-6">
-            <div className="rounded-2xl border border-white/10 bg-[#121827] p-5 space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 space-y-4">
               <div>
                 <h1 className="font-display text-2xl font-bold text-white">Game Categories</h1>
                 <p className="text-xs text-slate-400">
@@ -760,11 +1091,14 @@ function NexusArcadeApp() {
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                      onClick={() => {
+                        arcadeAudio.playClick();
+                        setSelectedCategory(cat);
+                      }}
+                      className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap ${
                         active
-                          ? 'border-cyan-400 bg-cyan-500 text-slate-950'
-                          : 'border-white/10 bg-slate-950 text-slate-300 hover:border-white/25'
+                          ? 'border-violet-400/60 bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-[0_4px_14px_-4px_rgba(124,58,237,0.7)]'
+                          : 'border-white/10 bg-[#070910] text-slate-300 hover:border-violet-400/35 hover:text-white'
                       }`}
                     >
                       {cat} ({count})
@@ -774,7 +1108,7 @@ function NexusArcadeApp() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div key={selectedCategory} className="animate-panel-enter grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {categoryGames.map((game) => (
                 <GameCard
                   key={game.id}
@@ -789,7 +1123,7 @@ function NexusArcadeApp() {
 
         {view === 'my-games' && (
           <div className="animate-panel-enter space-y-8">
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#121827] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#101320] p-5">
               <div>
                 <h1 className="font-display text-2xl font-bold text-white">My Games</h1>
                 <p className="text-xs text-slate-400">
@@ -807,14 +1141,14 @@ function NexusArcadeApp() {
             </div>
 
             {!user ? (
-              <div className="rounded-2xl border border-white/10 bg-[#121827] p-8 text-center space-y-3">
+              <div className="rounded-2xl border border-white/10 bg-[#101320] p-8 text-center space-y-3">
                 <p className="text-sm text-slate-300">
                   Sign in to access your saved favorites, play history, and custom game drafts.
                 </p>
                 <button
                   type="button"
                   onClick={() => openAuth('login')}
-                  className="rounded-xl bg-cyan-500 hover:bg-cyan-400 px-5 py-2.5 text-sm font-bold text-slate-950"
+                  className="nexus-cta-primary rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_8px_20px_-6px_rgba(124,58,237,0.7)]"
                 >
                   Sign In
                 </button>
@@ -941,10 +1275,10 @@ function NexusArcadeApp() {
             return (
               <div
                 key={inv.inviteId}
-                className="rounded-2xl border border-cyan-400/40 bg-[#121827] p-4 shadow-2xl space-y-2.5"
+                className="animate-modal-enter rounded-2xl border border-violet-400/40 bg-[#101320] p-4 shadow-2xl space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-cyan-300">
+                  <div className="flex items-center gap-2 text-xs font-bold text-violet-300">
                     <Bell className="h-4 w-4" />
                     <span>Game Invite from {inv.fromUsername}</span>
                   </div>
@@ -996,17 +1330,15 @@ function NexusArcadeApp() {
       )}
 
       {/* Footer */}
-      <footer className="border-t border-white/10 bg-[#080B13] py-6 px-4 sm:px-6 text-xs text-slate-400">
+      <footer className="border-t border-white/10 bg-[#05070C] py-6 px-4 sm:px-6 text-xs text-slate-400">
         <div className="mx-auto max-w-[1400px] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 font-display font-bold text-white">
-            <img
-              src="/assets/aistudio/NEXUS_466b088c.jpeg"
-              alt="NEXUS"
-              referrerPolicy="no-referrer"
-              className="h-6 w-6 rounded-lg object-cover border border-white/15"
-            />
-            <span>NEXUS Arcade</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => navigate('home')}
+            className="flex items-center gap-2 font-display font-bold text-white"
+          >
+            <NexusLogo size="sm" animated={false} />
+          </button>
           <p>
             15 Official Instant Browser Games · Universal Multiplayer &amp; Friends · Community Game Creator
           </p>
@@ -1039,22 +1371,24 @@ function CategorySection({
 }) {
   if (games.length === 0) return null;
   return (
-    <section className="space-y-4">
+    <RevealSection className="space-y-4">
       <div>
         <h2 className="font-display text-xl sm:text-2xl font-bold text-white">{title}</h2>
         <p className="text-xs text-slate-400">{subtitle}</p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {games.map((game) => (
+        {games.map((game, idx) => (
           <GameCard
             key={game.id}
             game={game}
+            index={idx}
+            animateOnScroll
             onPlay={onPlay}
             onToggleFavorite={onToggleFavorite}
           />
         ))}
       </div>
-    </section>
+    </RevealSection>
   );
 }
 

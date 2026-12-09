@@ -23,13 +23,22 @@ export function setupPingPongRelay(): WebSocketServer {
     const client: PongClient = { ws, roomCode: '', slot: 1 };
 
     ws.on('message', (raw) => {
-      let msg: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        msg = JSON.parse(raw.toString());
+        parsed = JSON.parse(raw.toString());
       } catch {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON payload' }));
+        }
         return;
       }
-
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Payload must be a JSON object' }));
+        }
+        return;
+      }
+      const msg = parsed as Record<string, unknown>;
       const type = String(msg.type || '');
       if (type === 'create') {
         const code = crypto.randomBytes(2).toString('hex').toUpperCase();
