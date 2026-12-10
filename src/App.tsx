@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
-  Compass,
+  BookOpen,
+  Bot,
+  ChevronRight,
+  Clock,
   Coins,
-  Grid2x2,
-  Hammer,
-  Heart,
+  Crown,
+  Globe,
   Home,
   Menu,
+  Microscope,
+  Palette,
   Play,
+  Puzzle,
   RefreshCw,
-  Rocket,
-  Search,
+  Shield,
   Sparkles,
+  Trophy,
   User as UserIcon,
   Users,
   X,
@@ -24,52 +29,53 @@ import { arcadeAudio } from './engine/arcadeAudio';
 import { multiplayerClient, type NexusHubSnapshot } from './services/multiplayerClient';
 import {
   checkExistingFirestoreBranchWallet,
-  loadPublishedGamesFromFirestore,
+  consumeFirebaseRedirectResult,
   signOutFirebase,
   syncBalanceSnapshotToFirestore,
 } from './services/firebaseBridge';
-import { ARCADE_HERO_IMAGE } from './components/GameThumbnail';
-import { GameCard, GameCardSkeleton } from './components/GameCard';
+import { syncChessPreferencesFromServer, useChessPreferences } from './services/chessPreferences';
+import { createInitialChessState } from './engine/chessEngine';
+import { ChessBoardView } from './components/chess/ChessBoardView';
+import { CustomizationStudio } from './components/chess/CustomizationStudio';
+import { BotSelectorView } from './components/chess/BotSelectorView';
+import { ChessLeaderboardView } from './components/chess/ChessLeaderboardView';
+import { PuzzleTrainerView } from './components/chess/PuzzleTrainerView';
+import { OpeningExplorerView } from './components/chess/OpeningExplorerView';
+import { AnalysisView } from './components/chess/AnalysisView';
+import { TIME_CONTROLS, type ChessBotProfile } from './types/chess';
+import { CHESS_VOID_HERO_IMAGE } from './components/GameThumbnail';
 import { GameDetailView } from './components/GameDetailView';
-import { GameCreatorView } from './components/GameCreatorView';
 import { FriendsView } from './components/FriendsView';
 import { NexusLoader, NexusLogo } from './components/NexusLogo';
-import { RevealSection } from './components/RevealSection';
 import { SoundMixerPopover } from './components/SoundMixerPopover';
 import { WalletView } from './components/WalletView';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
-import type { AppView, GameCategory, GameRecord, UserProfile } from './types';
-
-const CATEGORY_LIST: ('All' | GameCategory)[] = [
-  'All',
-  'Arcade',
-  'Puzzle',
-  'Racing & Driving',
-  'Sports',
-  'Action',
-  'Strategy',
-];
+import type { AppView, GameRecord, UserProfile } from './types';
 
 const PATH_TO_VIEW: Record<string, AppView> = {
   '/': 'home',
-  '/discover': 'discover',
-  '/categories': 'categories',
+  '/bots': 'bots',
+  '/puzzles': 'puzzles',
+  '/openings': 'openings',
+  '/analysis': 'analysis',
+  '/leaderboard': 'leaderboard',
+  '/customize': 'customize',
   '/friends': 'friends',
-  '/my-games': 'my-games',
-  '/creator': 'creator',
   '/wallet': 'wallet',
   '/profile': 'profile',
 };
 
 const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
   home: '/',
-  discover: '/discover',
-  categories: '/categories',
+  bots: '/bots',
+  puzzles: '/puzzles',
+  openings: '/openings',
+  analysis: '/analysis',
+  leaderboard: '/leaderboard',
+  customize: '/customize',
   friends: '/friends',
-  'my-games': '/my-games',
-  creator: '/creator',
   wallet: '/wallet',
   profile: '/profile',
 };
@@ -90,10 +96,11 @@ function parseBrowserRoute(): {
   const modeParam = params.get('mode') === 'multiplayer' || Boolean(roomParam) ? 'multiplayer' : 'solo';
 
   if (path.startsWith('/play/')) {
-    const slug = decodeURIComponent(path.slice('/play/'.length).split('/')[0] || '').trim();
-    if (slug) {
-      return { view: 'play', slug, roomCode: roomParam, mode: modeParam };
-    }
+    const slug = decodeURIComponent(path.slice('/play/'.length).split('/')[0] || '').trim() || 'chess-void';
+    return { view: 'play', slug, roomCode: roomParam, mode: modeParam };
+  }
+  if (path === '/play') {
+    return { view: 'play', slug: 'chess-void', roomCode: roomParam, mode: modeParam };
   }
   if (gameQuery) {
     return { view: 'play', slug: gameQuery, roomCode: roomParam, mode: modeParam };
@@ -108,15 +115,14 @@ function parseBrowserRoute(): {
   };
 }
 
-function NexusArcadeApp() {
+function NexusChessVoidApp() {
   const { pushToast } = useToast();
   const initialRoute = useMemo(() => parseBrowserRoute(), []);
+  const chessPrefs = useChessPreferences();
 
   const [view, setView] = useState<AppView>(initialRoute.view);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [games, setGames] = useState<GameRecord[]>([]);
-  const [myGames, setMyGames] = useState<GameRecord[]>([]);
-  const [recentIds, setRecentIds] = useState<string[]>([]);
   const [loadingGames, setLoadingGames] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -132,21 +138,22 @@ function NexusArcadeApp() {
   const [previousView, setPreviousView] = useState<AppView>('home');
   const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(initialRoute.roomCode);
   const [pendingInitialMode, setPendingInitialMode] = useState<'solo' | 'multiplayer'>(initialRoute.mode);
+  const [selectedTimeControlId, setSelectedTimeControlId] = useState<string>('5+0');
+  const [selectedBot, setSelectedBot] = useState<ChessBotProfile | null>(null);
+  const [selectedBotColor, setSelectedBotColor] = useState<'w' | 'b'>('w');
+  const [autoStartBot, setAutoStartBot] = useState(false);
+  const [analysisPgn, setAnalysisPgn] = useState<string | null>(null);
+  const [analysisTitle, setAnalysisTitle] = useState<string | undefined>(undefined);
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
   const [hub, setHub] = useState<NexusHubSnapshot>(() => multiplayerClient.getSnapshot());
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [discoverSort, setDiscoverSort] = useState<'popular' | 'newest' | 'favorites'>('popular');
-  const [selectedCategory, setSelectedCategory] = useState<'All' | GameCategory>('All');
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
-  const headerSearchRef = useRef<HTMLInputElement | null>(null);
-  const headerSearchWrapRef = useRef<HTMLDivElement | null>(null);
   const heroRef = useRef<HTMLElement | null>(null);
   const heroRafRef = useRef<number | null>(null);
+
+  const previewBoardState = useMemo(() => createInitialChessState(), []);
 
   async function refreshIncomingFriendCount(hasUser: boolean) {
     if (!hasUser) {
@@ -165,59 +172,19 @@ function NexusArcadeApp() {
     setCatalogError(null);
     setLoadingGames(true);
     try {
-      const serverRes = await apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games');
-      const baseGames = serverRes.games || [];
-      setGames(baseGames);
-      setRecentIds(serverRes.recentIds || []);
-
-      // Merge any extra Firestore community-published games in the background without blocking catalog render
-      void loadPublishedGamesFromFirestore()
-        .then((firestoreCommunity) => {
-          if (!firestoreCommunity.length) return;
-          const seenIds = new Set(baseGames.map((g) => g.id));
-          const seenSlugs = new Set(baseGames.map((g) => g.slug));
-          const missingFromServer = firestoreCommunity.filter(
-            (g) => !seenIds.has(g.id) && !seenSlugs.has(g.slug)
-          );
-          if (missingFromServer.length === 0) return;
-          void apiRequest('/api/games/sync-community', {
-            method: 'POST',
-            body: JSON.stringify({ games: missingFromServer }),
-          }).catch(() => {});
-          setGames((prev) => {
-            const prevIds = new Set(prev.map((g) => g.id));
-            const prevSlugs = new Set(prev.map((g) => g.slug));
-            const extra = missingFromServer.filter(
-              (g) => !prevIds.has(g.id) && !prevSlugs.has(g.slug)
-            );
-            return extra.length > 0 ? [...prev, ...extra] : prev;
-          });
-        })
-        .catch(() => {});
+      const serverRes = await apiRequest<{ games: GameRecord[] }>('/api/games');
+      const list = serverRes.games || [];
+      setGames(list);
     } catch (err) {
-      setCatalogError(err instanceof Error ? err.message : 'Unable to load NEXUS game catalog.');
+      setCatalogError(err instanceof Error ? err.message : 'Unable to load CHESS VOID.');
     } finally {
       setLoadingGames(false);
-    }
-  }
-
-  async function loadMyGames(hasUser: boolean) {
-    if (!hasUser) {
-      setMyGames([]);
-      return;
-    }
-    try {
-      const res = await apiRequest<{ games: GameRecord[] }>('/api/games?mine=true');
-      setMyGames(res.games || []);
-    } catch {
-      setMyGames([]);
     }
   }
 
   useEffect(() => {
     onUnauthorizedResponse(() => {
       setUser(null);
-      setMyGames([]);
       setIncomingFriendCount(0);
     });
     return () => onUnauthorizedResponse(null);
@@ -229,8 +196,10 @@ function NexusArcadeApp() {
         setUser(res.user);
         setAuthChecked(true);
         loadCatalog();
-        loadMyGames(Boolean(res.user));
         refreshIncomingFriendCount(Boolean(res.user));
+        if (res.user) {
+          void syncChessPreferencesFromServer(true);
+        }
       })
       .catch(() => {
         setAuthChecked(true);
@@ -238,38 +207,31 @@ function NexusArcadeApp() {
       });
   }, []);
 
+  const chessVoidGame = useMemo(
+    () => games.find((g) => g.id === 'game_chess_void' || g.slug === 'chess-void') || games[0] || null,
+    [games]
+  );
+
   async function resolveDirectGameBySlug(slug: string) {
     setResolvingDirectGame(true);
     setDirectGameError(null);
-    const localMatch = games.find((g) => g.slug === slug || g.id === slug);
+    const normalizedSlug = slug === 'nexus-chess' || slug === 'game_nexus_chess' ? 'chess-void' : slug;
+    const localMatch =
+      games.find((g) => g.slug === normalizedSlug || g.id === normalizedSlug) || chessVoidGame;
     if (localMatch) {
       setActiveGame(localMatch);
       setResolvingDirectGame(false);
       return;
     }
     try {
-      const res = await apiRequest<{ game: GameRecord }>(`/api/games/${encodeURIComponent(slug)}`);
+      const res = await apiRequest<{ game: GameRecord }>(`/api/games/${encodeURIComponent(normalizedSlug)}`);
       if (res.game) {
         setActiveGame(res.game);
         setResolvingDirectGame(false);
         return;
       }
     } catch (err) {
-      const firestoreGames = await Promise.race([
-        loadPublishedGamesFromFirestore().catch(() => [] as GameRecord[]),
-        new Promise<GameRecord[]>((resolve) => window.setTimeout(() => resolve([]), 3000)),
-      ]);
-      const fbMatch = firestoreGames.find((g) => g.slug === slug || g.id === slug);
-      if (fbMatch) {
-        void apiRequest('/api/games/sync-community', {
-          method: 'POST',
-          body: JSON.stringify({ games: [fbMatch] }),
-        }).catch(() => {});
-        setActiveGame(fbMatch);
-        setResolvingDirectGame(false);
-        return;
-      }
-      setDirectGameError(err instanceof Error ? err.message : 'Game could not be loaded.');
+      setDirectGameError(err instanceof Error ? err.message : 'CHESS VOID could not be loaded.');
     }
     setResolvingDirectGame(false);
   }
@@ -290,16 +252,15 @@ function NexusArcadeApp() {
       setTargetGameSlug(route.slug);
       setPendingInitialMode(route.mode);
       setPendingRoomCode(route.roomCode);
-      if (route.view === 'play' && route.slug) {
-        const match = games.find((g) => g.slug === route.slug || g.id === route.slug);
-        if (match) setActiveGame(match);
+      if (route.view === 'play') {
+        if (chessVoidGame) setActiveGame(chessVoidGame);
       } else {
         setActiveGame(null);
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [games]);
+  }, [chessVoidGame]);
 
   useEffect(() => {
     multiplayerClient.connect(true);
@@ -327,34 +288,6 @@ function NexusArcadeApp() {
   }, [pushToast]);
 
   useEffect(() => {
-    const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        arcadeAudio.playMenuOpen();
-        setHeaderSearchOpen(true);
-        window.setTimeout(() => headerSearchRef.current?.focus(), 40);
-      } else if (e.key === 'Escape' && headerSearchOpen) {
-        setHeaderSearchOpen(false);
-      }
-    };
-    const onOutsideClick = (e: MouseEvent) => {
-      if (
-        headerSearchOpen &&
-        headerSearchWrapRef.current &&
-        !headerSearchWrapRef.current.contains(e.target as Node)
-      ) {
-        setHeaderSearchOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onGlobalKey);
-    window.addEventListener('mousedown', onOutsideClick);
-    return () => {
-      window.removeEventListener('keydown', onGlobalKey);
-      window.removeEventListener('mousedown', onOutsideClick);
-    };
-  }, [headerSearchOpen]);
-
-  useEffect(() => {
     return () => {
       if (heroRafRef.current !== null) cancelAnimationFrame(heroRafRef.current);
     };
@@ -362,6 +295,49 @@ function NexusArcadeApp() {
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) return;
+    let active = true;
+
+    consumeFirebaseRedirectResult()
+      .then(async (redirectRes) => {
+        if (!active || !redirectRes || !redirectRes.idToken || userRef.current) return;
+        if (restoringFirebaseRef.current || loggingOutRef.current) return;
+        restoringFirebaseRef.current = true;
+        try {
+          const walletCheck = await checkExistingFirestoreBranchWallet();
+          const res = await apiRequest<{
+            token: string;
+            user: UserProfile;
+            firstLoginReward?: boolean;
+            rewardGranted?: number;
+          }>('/api/auth/firebase', {
+            method: 'POST',
+            body: JSON.stringify({
+              idToken: redirectRes.idToken,
+              hasExistingBranchWallet: walletCheck.exists,
+            }),
+          });
+          setAuthToken(res.token);
+          setUser(res.user);
+          loadCatalog();
+          refreshIncomingFriendCount(true);
+          void syncChessPreferencesFromServer(true);
+          if (res.firstLoginReward && (res.rewardGranted ?? 0) > 0) {
+            pushToast(`+${res.rewardGranted} NEX Nepexo first-login reward granted!`, 'success');
+          } else {
+            pushToast(`Welcome, ${res.user.username}!`, 'success');
+          }
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : 'Google sign-in failed.', 'error');
+        } finally {
+          restoringFirebaseRef.current = false;
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          pushToast(err instanceof Error ? err.message : 'Google sign-in failed.', 'error');
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) return;
       if (userRef.current) return;
@@ -385,19 +361,22 @@ function NexusArcadeApp() {
           setAuthToken(res.token);
           setUser(res.user);
           loadCatalog();
-          loadMyGames(true);
           refreshIncomingFriendCount(true);
+          void syncChessPreferencesFromServer(true);
           if (res.firstLoginReward && (res.rewardGranted ?? 0) > 0) {
             pushToast(`+${res.rewardGranted} NEX Nepexo first-login reward granted!`, 'success');
           }
         } catch {
-          // User can manually sign in via modal if automatic restore fails
+          // User can manually sign in via modal
         } finally {
           restoringFirebaseRef.current = false;
         }
       }
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [authChecked, pushToast]);
 
   useEffect(() => {
@@ -417,8 +396,8 @@ function NexusArcadeApp() {
     setAuthModalOpen(false);
     multiplayerClient.resetForAuthChange();
     loadCatalog();
-    loadMyGames(true);
     refreshIncomingFriendCount(true);
+    void syncChessPreferencesFromServer(true);
     if (rewardInfo?.firstLoginReward && (rewardInfo.rewardGranted ?? 0) > 0) {
       pushToast(
         `Welcome, ${loggedInUser.username}! +${rewardInfo.rewardGranted} NEX Nepexo first-login reward granted.`,
@@ -440,8 +419,6 @@ function NexusArcadeApp() {
     setAuthToken(null);
     await signOutFirebase().catch(() => {});
     setUser(null);
-    setMyGames([]);
-    setRecentIds([]);
     setIncomingFriendCount(0);
     multiplayerClient.resetForAuthChange();
     loadCatalog();
@@ -468,21 +445,37 @@ function NexusArcadeApp() {
     }
   }
 
-  function handlePlayGame(
-    game: GameRecord,
-    options?: { mode?: 'solo' | 'multiplayer'; roomCode?: string }
-  ) {
+  function launchChessVoid(options?: {
+    mode?: 'solo' | 'multiplayer';
+    roomCode?: string;
+    timeControlId?: string;
+    bot?: ChessBotProfile | null;
+    playerColor?: 'w' | 'b';
+    autoStart?: boolean;
+  }) {
+    const target = chessVoidGame || activeGame;
+    if (options?.timeControlId) {
+      setSelectedTimeControlId(options.timeControlId);
+    }
+    if (options?.bot !== undefined) {
+      setSelectedBot(options.bot);
+    }
+    if (options?.playerColor) {
+      setSelectedBotColor(options.playerColor);
+    }
+    setAutoStartBot(Boolean(options?.autoStart));
     const nextMode = options?.mode || 'solo';
     const nextCode = options?.roomCode || null;
     setPreviousView(view === 'play' ? previousView : view);
     setPendingInitialMode(nextMode);
     setPendingRoomCode(nextCode);
-    setTargetGameSlug(game.slug);
+    const slug = target?.slug || 'chess-void';
+    setTargetGameSlug(slug);
     setDirectGameError(null);
     setResolvingDirectGame(false);
-    setActiveGame(game);
+    if (target) setActiveGame(target);
     setView('play');
-    syncUrlForPlay(game.slug, nextMode, nextCode);
+    syncUrlForPlay(slug, nextMode, nextCode);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -490,16 +483,12 @@ function NexusArcadeApp() {
     setGames((prev) =>
       prev.map((g) => (g.id === gameId ? { ...g, plays_count: playsCount } : g))
     );
-    setMyGames((prev) =>
-      prev.map((g) => (g.id === gameId ? { ...g, plays_count: playsCount } : g))
-    );
-    setRecentIds((prev) => [gameId, ...prev.filter((id) => id !== gameId)].slice(0, 12));
   }
 
   async function handleToggleFavorite(game: GameRecord) {
     if (!user) {
       openAuth('login');
-      pushToast('Sign in to save favorite games.', 'info');
+      pushToast('Sign in to favorite CHESS VOID.', 'info');
       return;
     }
     try {
@@ -507,12 +496,11 @@ function NexusArcadeApp() {
         `/api/games/${game.id}/favorite`,
         { method: 'POST' }
       );
-      const patch = (list: GameRecord[]) =>
+      setGames((list) =>
         list.map((g) =>
           g.id === game.id ? { ...g, favorited: res.favorited, likes_count: res.likes_count } : g
-        );
-      setGames(patch);
-      setMyGames(patch);
+        )
+      );
       setActiveGame((prev) =>
         prev && prev.id === game.id
           ? { ...prev, favorited: res.favorited, likes_count: res.likes_count }
@@ -523,115 +511,43 @@ function NexusArcadeApp() {
     }
   }
 
-  // Derived homepage collections
-  const featuredGames = useMemo(
-    () =>
-      games
-        .filter((g) => g.is_featured)
-        .sort((a, b) => a.featured_rank - b.featured_rank)
-        .slice(0, 6),
-    [games]
-  );
-
-  const officialGames = useMemo(
-    () => games.filter((g) => g.is_official).sort((a, b) => a.featured_rank - b.featured_rank),
-    [games]
-  );
-
-  const popularGames = useMemo(
-    () =>
-      [...games]
-        .sort((a, b) => b.plays_count - a.plays_count || a.featured_rank - b.featured_rank)
-        .slice(0, 8),
-    [games]
-  );
-
-  const recentlyAddedGames = useMemo(
-    () =>
-      [...games]
-        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-        .slice(0, 8),
-    [games]
-  );
-
-  const puzzleGames = useMemo(() => games.filter((g) => g.category === 'Puzzle'), [games]);
-  const racingGames = useMemo(() => games.filter((g) => g.category === 'Racing & Driving'), [games]);
-  const arcadeGames = useMemo(() => games.filter((g) => g.category === 'Arcade'), [games]);
-  const sportsGames = useMemo(() => games.filter((g) => g.category === 'Sports'), [games]);
-
-  const discoverGames = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    let list = games.filter(
-      (g) =>
-        !q ||
-        g.title.toLowerCase().includes(q) ||
-        g.description.toLowerCase().includes(q) ||
-        g.category.toLowerCase().includes(q) ||
-        g.creator_name.toLowerCase().includes(q)
-    );
-    if (discoverSort === 'popular') {
-      list = [...list].sort((a, b) => b.plays_count - a.plays_count || a.featured_rank - b.featured_rank);
-    } else if (discoverSort === 'newest') {
-      list = [...list].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-    } else if (discoverSort === 'favorites') {
-      list = [...list].sort((a, b) => b.likes_count - a.likes_count || b.plays_count - a.plays_count);
-    }
-    return list;
-  }, [games, searchQuery, discoverSort]);
-
-  const categoryGames = useMemo(() => {
-    if (selectedCategory === 'All') return games;
-    return games.filter((g) => g.category === selectedCategory);
-  }, [games, selectedCategory]);
-
-  const favoriteGames = useMemo(() => games.filter((g) => g.favorited), [games]);
-  const recentGames = useMemo(
-    () =>
-      recentIds
-        .map((id) => games.find((g) => g.id === id))
-        .filter((g): g is GameRecord => Boolean(g)),
-    [games, recentIds]
-  );
-
   const navItems: { id: AppView; label: string; icon: typeof Home; count?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'discover', label: 'Discover', icon: Compass },
-    { id: 'categories', label: 'Categories', icon: Grid2x2 },
+    { id: 'play', label: 'Play', icon: Crown },
+    { id: 'bots', label: 'Bots', icon: Bot },
+    { id: 'customize', label: 'Customize', icon: Palette },
+    { id: 'puzzles', label: 'Puzzles', icon: Puzzle },
+    { id: 'openings', label: 'Openings', icon: BookOpen },
+    { id: 'analysis', label: 'Analysis', icon: Microscope },
+    { id: 'leaderboard', label: 'Ranks', icon: Trophy },
     { id: 'friends', label: 'Friends', icon: Users, count: incomingFriendCount },
-    { id: 'my-games', label: 'My Games', icon: Heart },
-    { id: 'creator', label: 'Game Creator', icon: Hammer },
   ];
-
-  const quickSearchMatches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return [];
-    return games
-      .filter(
-        (g) =>
-          g.title.toLowerCase().includes(q) ||
-          g.category.toLowerCase().includes(q) ||
-          g.creator_name.toLowerCase().includes(q)
-      )
-      .slice(0, 5);
-  }, [games, searchQuery]);
 
   function navigate(target: AppView) {
     arcadeAudio.playClick();
+    if (target === 'play') {
+      launchChessVoid();
+      setMobileMenuOpen(false);
+      return;
+    }
     setView(target);
-    if (target !== 'play') {
-      setTargetGameSlug(null);
-      setDirectGameError(null);
-      const nextPath = VIEW_TO_PATH[target];
-      if (
-        typeof window !== 'undefined' &&
-        window.location.pathname + window.location.search !== nextPath
-      ) {
-        window.history.pushState({ view: target }, '', nextPath);
-      }
+    setTargetGameSlug(null);
+    setDirectGameError(null);
+    const nextPath = VIEW_TO_PATH[target];
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname + window.location.search !== nextPath
+    ) {
+      window.history.pushState({ view: target }, '', nextPath);
     }
     setMobileMenuOpen(false);
-    setHeaderSearchOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function openAnalysis(pgn?: string, title?: string) {
+    setAnalysisPgn(pgn || null);
+    setAnalysisTitle(title);
+    navigate('analysis');
   }
 
   function handleHeroPointerMove(e: React.PointerEvent<HTMLElement>) {
@@ -657,22 +573,26 @@ function NexusArcadeApp() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Sticky Top Navigation */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070910]/88 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-[1400px] items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Animated NEXUS Brand Logo */}
+      {/* 3-Zone Sticky Top Navigation */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070910]/90 backdrop-blur-xl">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Left: NEXUS Brand + CHESS VOID */}
           <button
             type="button"
             onClick={() => navigate('home')}
             onMouseEnter={() => arcadeAudio.playHover()}
-            aria-label="NEXUS Home"
-            className="flex items-center shrink-0 text-left focus-visible:outline-none rounded-xl"
+            aria-label="NEXUS — CHESS VOID Home"
+            className="flex items-center gap-2.5 shrink-0 text-left focus-visible:outline-none rounded-xl"
           >
             <NexusLogo size="md" animated />
+            <span className="hidden xl:inline-block h-4 w-px bg-white/15" />
+            <span className="hidden xl:inline-block font-display text-xs font-extrabold tracking-widest text-violet-300 uppercase whitespace-nowrap">
+              CHESS VOID
+            </span>
           </button>
 
-          {/* Primary Links (Desktop) */}
-          <nav className="hidden lg:flex items-center gap-1">
+          {/* Center: Core Destinations */}
+          <nav className="hidden lg:flex items-center gap-1 overflow-x-auto no-scrollbar">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
@@ -682,17 +602,17 @@ function NexusArcadeApp() {
                   type="button"
                   onClick={() => navigate(item.id)}
                   onMouseEnter={() => arcadeAudio.playHover()}
-                  className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
+                  className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
                     active
                       ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-[0_6px_18px_-6px_rgba(124,58,237,0.75)]'
                       : 'text-slate-300 hover:bg-white/5 hover:text-white'
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-3.5 w-3.5" />
                   <span>{item.label}</span>
                   {Boolean(item.count && item.count > 0) && (
                     <span
-                      className={`animate-modal-enter inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                      className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
                         active
                           ? 'bg-white/20 text-white'
                           : 'bg-violet-500/25 text-violet-200 border border-violet-400/35'
@@ -706,101 +626,8 @@ function NexusArcadeApp() {
             })}
           </nav>
 
-          {/* Right: Animated Expandable Search + Sound Mixer + NEX Wallet + Profile */}
+          {/* Right: Sound Mixer + NEX Wallet + Account */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Desktop Expandable Search */}
-            <div ref={headerSearchWrapRef} className="relative hidden sm:block">
-              <div
-                className={`flex items-center rounded-xl border bg-[#101320] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
-                  headerSearchOpen
-                    ? 'w-56 md:w-64 border-violet-400/55 shadow-[0_0_20px_-6px_rgba(124,58,237,0.6)]'
-                    : 'w-28 md:w-36 border-white/10 hover:border-white/25'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    arcadeAudio.playClick();
-                    setHeaderSearchOpen((prev) => {
-                      const next = !prev;
-                      if (next) window.setTimeout(() => headerSearchRef.current?.focus(), 40);
-                      return next;
-                    });
-                  }}
-                  aria-label="Search games"
-                  className="inline-flex items-center gap-2 px-3 py-2 text-xs text-slate-400 hover:text-white shrink-0"
-                >
-                  <Search className="h-3.5 w-3.5 text-indigo-400" />
-                  {!headerSearchOpen && (
-                    <span className="truncate">Search...</span>
-                  )}
-                </button>
-                {headerSearchOpen ? (
-                  <input
-                    ref={headerSearchRef}
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        navigate('discover');
-                      }
-                    }}
-                    placeholder="Search games..."
-                    className="w-full bg-transparent pr-2 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none"
-                  />
-                ) : (
-                  <span className="hidden md:inline-block ml-auto pr-2.5 text-[10px] font-mono text-slate-500">
-                    Ctrl+K
-                  </span>
-                )}
-              </div>
-
-              {headerSearchOpen && searchQuery.trim().length > 0 && (
-                <div className="animate-modal-enter absolute right-0 mt-2 w-72 rounded-2xl border border-violet-400/25 bg-[#101320]/95 backdrop-blur-xl p-2 shadow-[0_20px_50px_-12px_rgba(0,0,0,0.85)] z-50">
-                  {quickSearchMatches.length === 0 ? (
-                    <p className="px-3 py-2 text-xs text-slate-400">
-                      No titles matched &ldquo;{searchQuery}&rdquo;
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      {quickSearchMatches.map((g) => (
-                        <button
-                          key={g.id}
-                          type="button"
-                          onClick={() => {
-                            setHeaderSearchOpen(false);
-                            handlePlayGame(g);
-                          }}
-                          className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs hover:bg-violet-500/15 text-slate-200 hover:text-white"
-                        >
-                          <span className="font-semibold truncate">{g.title}</span>
-                          <span className="text-[11px] text-slate-400 shrink-0">{g.category}</span>
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => navigate('discover')}
-                        className="w-full rounded-xl border-t border-white/10 mt-1 pt-2 pb-1.5 px-3 text-left text-[11px] font-semibold text-indigo-300 hover:text-indigo-200"
-                      >
-                        See all results in Discover →
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Mobile Search Button */}
-            <button
-              type="button"
-              onClick={() => navigate('discover')}
-              aria-label="Search games"
-              className="sm:hidden inline-flex items-center justify-center rounded-xl border border-white/10 bg-[#101320] p-2 text-slate-300"
-            >
-              <Search className="h-4 w-4" />
-            </button>
-
             <SoundMixerPopover />
 
             <button
@@ -897,36 +724,34 @@ function NexusArcadeApp() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 sm:px-6 py-6 sm:py-8">
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6 py-6 sm:py-8">
         {view === 'play' && resolvingDirectGame && !activeGame && (
           <div className="py-16">
-            <NexusLoader label="Loading game..." />
+            <NexusLoader label="Entering CHESS VOID..." />
           </div>
         )}
 
         {view === 'play' && !resolvingDirectGame && !activeGame && (
           <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-8 text-center space-y-4 max-w-lg mx-auto my-8">
-            <h2 className="font-display text-xl font-bold text-white">Unable to Launch Game</h2>
+            <h2 className="font-display text-xl font-bold text-white">Unable to Launch CHESS VOID</h2>
             <p className="text-xs text-rose-200">
-              {directGameError || 'This game could not be found or is no longer published.'}
+              {directGameError || 'CHESS VOID could not be loaded.'}
             </p>
             <div className="flex flex-wrap justify-center gap-3">
-              {targetGameSlug && (
-                <button
-                  type="button"
-                  onClick={() => void resolveDirectGameBySlug(targetGameSlug)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Retry</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void resolveDirectGameBySlug(targetGameSlug || 'chess-void')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Retry</span>
+              </button>
               <button
                 type="button"
                 onClick={() => navigate('home')}
                 className="rounded-xl border border-white/15 bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
               >
-                Back to Arcade
+                Back to Home
               </button>
             </div>
           </div>
@@ -938,27 +763,33 @@ function NexusArcadeApp() {
             allGames={games}
             user={user}
             initialMode={pendingInitialMode}
+            defaultTimeControlId={selectedTimeControlId}
+            selectedBot={selectedBot}
+            defaultPlayerColor={selectedBotColor}
+            autoStartBot={autoStartBot}
             pendingRoomCode={pendingRoomCode}
             onClearPendingRoomCode={() => setPendingRoomCode(null)}
             onOpenAuth={() => openAuth('login')}
             onBack={() => navigate(previousView === 'play' ? 'home' : previousView)}
-            onSelectGame={(g) => handlePlayGame(g)}
+            onSelectGame={() => launchChessVoid()}
             onToggleFavorite={handleToggleFavorite}
             onPlayRecorded={handlePlayRecorded}
             onBalanceUpdate={handleBalanceUpdate}
+            onOpenCustomize={() => navigate('customize')}
+            onOpenBots={() => navigate('bots')}
+            onAnalyzePgn={(pgn, title) => openAnalysis(pgn, title)}
           />
         )}
 
         {view === 'home' && (
-          <div className="animate-panel-enter space-y-12">
-            {/* Cinematic Lightweight Hero */}
+          <div className="animate-panel-enter space-y-10">
+            {/* CHESS VOID Hero Stage */}
             <section
               ref={heroRef}
               onPointerMove={handleHeroPointerMove}
               onPointerLeave={handleHeroPointerLeave}
-              className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#0D101B] shadow-[0_24px_64px_-24px_rgba(79,70,229,0.35)]"
+              className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#0D101B] shadow-[0_24px_64px_-24px_rgba(124,58,237,0.4)]"
             >
-              {/* Parallax Backdrop Image */}
               <div
                 aria-hidden="true"
                 style={{
@@ -968,498 +799,283 @@ function NexusArcadeApp() {
                 className="pointer-events-none absolute inset-0"
               >
                 <img
-                  src={ARCADE_HERO_IMAGE}
-                  alt="NEXUS Browser Arcade"
+                  src={CHESS_VOID_HERO_IMAGE}
+                  alt="CHESS VOID on NEXUS"
                   referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover opacity-40"
+                  className="h-full w-full object-cover opacity-35"
                 />
               </div>
 
-              {/* Subtle Animated Electric Violet/Blue Gradient */}
               <div
                 aria-hidden="true"
-                className="nexus-hero-ambient pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_75%_80%_at_80%_25%,rgba(124,58,237,0.32),transparent_65%),radial-gradient(ellipse_55%_65%_at_20%_85%,rgba(59,130,246,0.22),transparent_65%)]"
+                className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_75%_80%_at_80%_25%,rgba(124,58,237,0.34),transparent_65%),radial-gradient(ellipse_55%_65%_at_20%_85%,rgba(79,70,229,0.22),transparent_65%)]"
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#070910] via-[#070910]/85 to-[#070910]/25"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#070910] via-[#070910]/90 to-[#070910]/45"
               />
 
-              {/* Lightweight Pure-CSS Floating Light Particles */}
-              <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-                {[
-                  { left: '14%', top: '76%', dur: '8.5s', delay: '0s', size: 'h-1 w-1', color: 'bg-indigo-300/70' },
-                  { left: '28%', top: '64%', dur: '10.5s', delay: '1.4s', size: 'h-1.5 w-1.5', color: 'bg-violet-400/60' },
-                  { left: '44%', top: '80%', dur: '9.2s', delay: '0.7s', size: 'h-1 w-1', color: 'bg-blue-300/65' },
-                  { left: '62%', top: '72%', dur: '11.4s', delay: '2.1s', size: 'h-1.5 w-1.5', color: 'bg-purple-300/55' },
-                  { left: '74%', top: '82%', dur: '9.8s', delay: '1.1s', size: 'h-1 w-1', color: 'bg-indigo-300/70' },
-                  { left: '84%', top: '66%', dur: '12s', delay: '2.9s', size: 'h-1 w-1', color: 'bg-violet-300/65' },
-                  { left: '53%', top: '54%', dur: '10s', delay: '3.4s', size: 'h-1 w-1', color: 'bg-blue-200/55' },
-                  { left: '91%', top: '74%', dur: '8.8s', delay: '0.4s', size: 'h-1.5 w-1.5', color: 'bg-indigo-400/55' },
-                ].map((p, idx) => (
-                  <span
-                    key={idx}
-                    style={
-                      {
-                        left: p.left,
-                        top: p.top,
-                        '--p-dur': p.dur,
-                        '--p-delay': p.delay,
-                      } as Record<string, string>
-                    }
-                    className={`nexus-particle absolute rounded-full ${p.size} ${p.color}`}
-                  />
-                ))}
-              </div>
+              <div className="relative z-10 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-8 items-center px-6 py-10 sm:px-10 sm:py-12">
+                <div className="max-w-2xl">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wider uppercase text-violet-300">
+                    <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                    <span>NEXUS Official Chess Arena</span>
+                  </div>
+                  <h1 className="mt-2.5 font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.05]">
+                    Enter{' '}
+                    <span className="bg-gradient-to-r from-violet-300 via-indigo-300 to-cyan-300 bg-clip-text text-transparent">
+                      CHESS VOID
+                    </span>
+                  </h1>
+                  <p className="mt-3.5 text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
+                    Pure, competitive browser chess powered by NEXUS. Customize 11 board textures and 8 piece sets, challenge calibrated AI engines, play real-time Bullet to Classical online matches, and study every move.
+                  </p>
 
-              <div className="relative z-10 flex flex-col justify-center px-6 py-11 sm:px-10 sm:py-14 max-w-2xl">
-                <div className="nexus-hero-stagger-1 inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-indigo-300">
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                  <span>Instant Browser Arcade · Zero Downloads</span>
+                  <div className="mt-6 flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      onMouseEnter={() => arcadeAudio.playHover()}
+                      onClick={() => launchChessVoid({ mode: 'multiplayer' })}
+                      className="nexus-cta-primary inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 px-5 py-3 text-sm font-bold text-white shadow-[0_12px_28px_-8px_rgba(124,58,237,0.75)] whitespace-nowrap"
+                    >
+                      <Globe className="h-4 w-4" />
+                      <span>Play Online Match</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseEnter={() => arcadeAudio.playHover()}
+                      onClick={() => launchChessVoid({ mode: 'solo', timeControlId: '5+0' })}
+                      className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-[#101320]/90 hover:border-violet-400/50 hover:bg-[#171C30] px-5 py-3 text-sm font-bold text-white whitespace-nowrap"
+                    >
+                      <Play className="h-4 w-4 fill-white" />
+                      <span>Instant Board</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseEnter={() => arcadeAudio.playHover()}
+                      onClick={() => navigate('customize')}
+                      className="inline-flex items-center gap-2 rounded-xl border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 px-4 py-3 text-sm font-bold text-violet-200 whitespace-nowrap"
+                    >
+                      <Palette className="h-4 w-4" />
+                      <span>Customize Board</span>
+                    </button>
+                  </div>
                 </div>
-                <h1 className="nexus-hero-stagger-2 mt-2.5 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] text-balance">
-                  Play 15 Official Arcade Games{' '}
-                  <span className="bg-gradient-to-r from-blue-300 via-indigo-300 to-purple-300 bg-clip-text text-transparent">
-                    Instantly
-                  </span>
-                </h1>
-                <p className="nexus-hero-stagger-3 mt-3.5 text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-                  Jump straight into chess, table tennis, racing circuits, truck hauling, puzzle classics, and sports shootouts — or build and publish your own game for 500 NEX.
-                </p>
-                <div className="nexus-hero-stagger-4 mt-6 flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onMouseEnter={() => arcadeAudio.playHover()}
-                    onClick={() => {
-                      arcadeAudio.playClick();
-                      if (featuredGames[0]) handlePlayGame(featuredGames[0]);
-                      else navigate('discover');
-                    }}
-                    className="nexus-cta-primary group/heroplay inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 hover:-translate-y-0.5 px-5 py-3 text-sm font-bold text-white shadow-[0_12px_28px_-8px_rgba(124,58,237,0.75)] whitespace-nowrap"
-                  >
-                    <Play className="h-4 w-4 fill-white transition-transform duration-150 group-hover/heroplay:translate-x-0.5" />
-                    <span>Play Featured Game</span>
-                  </button>
-                  <button
-                    type="button"
-                    onMouseEnter={() => arcadeAudio.playHover()}
-                    onClick={() => navigate('creator')}
-                    className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-[#101320]/80 hover:border-violet-400/50 hover:bg-[#171C30] hover:-translate-y-0.5 px-5 py-3 text-sm font-bold text-white whitespace-nowrap"
-                  >
-                    <Rocket className="h-4 w-4 text-amber-400" />
-                    <span>Create a Game (500 NEX)</span>
-                  </button>
+
+                {/* Live Board Style Preview Card */}
+                <div
+                  onClick={() => navigate('customize')}
+                  className="hidden lg:block group text-left rounded-2xl border border-white/15 bg-[#101320]/85 p-3 hover:border-violet-400/50 transition-all cursor-pointer"
+                >
+                  <ChessBoardView
+                    gameState={previewBoardState}
+                    config={chessPrefs}
+                    orientation="w"
+                    interactive={false}
+                    maxWidthClass="max-w-[330px]"
+                  />
+                  <div className="mt-2.5 flex items-center justify-between px-1 text-xs">
+                    <span className="font-semibold text-slate-300 group-hover:text-white">
+                      Your Custom Board
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate('customize');
+                      }}
+                      className="inline-flex items-center gap-1 font-semibold text-violet-300 hover:text-violet-200"
+                    >
+                      <span>Edit Look</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>
 
             {loadingGames ? (
-              <div className="space-y-8">
-                <NexusLoader label="Preparing NEXUS Arcade..." />
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                  {Array.from({ length: 3 }, (_, idx) => (
-                    <GameCardSkeleton key={`f_${idx}`} variant="featured" />
-                  ))}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {Array.from({ length: 8 }, (_, idx) => (
-                    <GameCardSkeleton key={`d_${idx}`} />
-                  ))}
-                </div>
-              </div>
+              <NexusLoader label="Loading CHESS VOID..." />
             ) : catalogError ? (
               <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h2 className="font-display text-base font-bold text-white">Failed to load arcade catalog</h2>
+                  <h2 className="font-display text-base font-bold text-white">Failed to connect to CHESS VOID</h2>
                   <p className="mt-1 text-xs text-rose-200">{catalogError}</p>
                 </div>
                 <button
                   type="button"
                   onClick={loadCatalog}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-4 py-2 text-xs font-bold text-white"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-2 text-xs font-bold text-white"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Retry</span>
                 </button>
               </div>
-            ) : games.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#101320] p-8 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h2 className="font-display text-base font-bold text-white">No arcade games available yet</h2>
-                  <p className="mt-1 text-xs text-slate-400">
-                    The NEXUS catalog is currently empty. Retry loading or create the first game in Workshop.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={loadCatalog}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-4 py-2 text-xs font-bold text-white"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Refresh Catalog</span>
-                </button>
-              </div>
             ) : (
               <>
-                {/* Featured Games */}
-                <RevealSection className="space-y-4">
-                  <div className="flex items-end justify-between gap-2">
+                {/* Quick Play Time Controls */}
+                <section className="space-y-4">
+                  <div className="flex flex-wrap items-end justify-between gap-3">
                     <div>
                       <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-                        Featured Games
+                        Quick Play Time Controls
                       </h2>
                       <p className="text-xs text-slate-400">
-                        Handpicked arcade highlights ready for instant play
+                        Jump straight into Bullet, Blitz, Rapid, or Classical with your active board theme
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => navigate('discover')}
-                      className="text-xs font-semibold text-indigo-300 hover:text-indigo-200 whitespace-nowrap"
+                      onClick={() => launchChessVoid({ mode: 'multiplayer' })}
+                      className="text-xs font-semibold text-violet-300 hover:text-violet-200"
                     >
-                      View all →
+                      Open Online Lobby →
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {featuredGames.map((game, idx) => (
-                      <GameCard
-                        key={game.id}
-                        game={game}
-                        variant="featured"
-                        index={idx}
-                        animateOnScroll
-                        onPlay={handlePlayGame}
-                        onToggleFavorite={handleToggleFavorite}
-                      />
+
+                  <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2.5">
+                    {TIME_CONTROLS.map((tc) => (
+                      <button
+                        key={tc.id}
+                        type="button"
+                        onClick={() => launchChessVoid({ mode: 'solo', timeControlId: tc.id })}
+                        className="group rounded-2xl border border-white/10 bg-[#101320] hover:border-violet-400/55 hover:bg-violet-500/12 p-3.5 text-left transition-all"
+                      >
+                        <div className="flex items-center justify-between">
+                          <Clock className="h-3.5 w-3.5 text-violet-400 group-hover:text-violet-300" />
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            {tc.category}
+                          </span>
+                        </div>
+                        <div className="mt-2 font-mono text-lg font-extrabold text-white tabular-nums">
+                          {tc.label}
+                        </div>
+                      </button>
                     ))}
                   </div>
-                </RevealSection>
+                </section>
 
-                {/* Official NEXUS Games (All 15) */}
-                <RevealSection className="space-y-4">
-                  <div className="flex items-end justify-between gap-2">
-                    <div>
-                      <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-                        Official NEXUS Games
-                      </h2>
-                      <p className="text-xs text-slate-400">
-                        All 15 original titles built by the NEXUS development team
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-slate-400 tabular-nums">
-                      {officialGames.length} games
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                    {officialGames.map((game, idx) => (
-                      <GameCard
-                        key={game.id}
-                        game={game}
-                        index={idx}
-                        animateOnScroll
-                        onPlay={handlePlayGame}
-                        onToggleFavorite={handleToggleFavorite}
-                      />
-                    ))}
-                  </div>
-                </RevealSection>
-
-                {/* Popular Games */}
-                <RevealSection className="space-y-4">
-                  <div>
-                    <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-                      Popular Games
-                    </h2>
-                    <p className="text-xs text-slate-400">Ranked by real player sessions</p>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {popularGames.map((game, idx) => (
-                      <GameCard
-                        key={game.id}
-                        game={game}
-                        index={idx}
-                        animateOnScroll
-                        onPlay={handlePlayGame}
-                        onToggleFavorite={handleToggleFavorite}
-                      />
-                    ))}
-                  </div>
-                </RevealSection>
-
-                {/* Recently Added */}
-                <RevealSection className="space-y-4">
-                  <div>
-                    <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
-                      Recently Added
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      Freshly published official and community creations
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {recentlyAddedGames.map((game, idx) => (
-                      <GameCard
-                        key={game.id}
-                        game={game}
-                        index={idx}
-                        animateOnScroll
-                        onPlay={handlePlayGame}
-                        onToggleFavorite={handleToggleFavorite}
-                      />
-                    ))}
-                  </div>
-                </RevealSection>
-
-                {/* Category Sections */}
-                <CategorySection
-                  title="Puzzle Games"
-                  subtitle="Chess, 2048, Memory Match, Maze Escape and logic challenges"
-                  games={puzzleGames}
-                  onPlay={handlePlayGame}
-                  onToggleFavorite={handleToggleFavorite}
-                />
-
-                <CategorySection
-                  title="Racing & Driving"
-                  subtitle="Truck Simulator, Car Racing, and precision Car Parking Master"
-                  games={racingGames}
-                  onPlay={handlePlayGame}
-                  onToggleFavorite={handleToggleFavorite}
-                />
-
-                <CategorySection
-                  title="Arcade Games"
-                  subtitle="Ping Pong, Stack Tower, Snake Arena, Flappy Challenge, Space Shooter, Bubble Shooter"
-                  games={arcadeGames}
-                  onPlay={handlePlayGame}
-                  onToggleFavorite={handleToggleFavorite}
-                />
-
-                <CategorySection
-                  title="Sports Games"
-                  subtitle="Basketball Hoops and Football Penalty shootouts"
-                  games={sportsGames}
-                  onPlay={handlePlayGame}
-                  onToggleFavorite={handleToggleFavorite}
-                />
+                {/* Core CHESS VOID Modes */}
+                <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {[
+                    {
+                      title: 'Online Ranked & Private Rooms',
+                      desc: 'Matchmaking by rating, private 6-character room codes, friend invites, and reconnection protection.',
+                      icon: Shield,
+                      cta: 'Enter Multiplayer Lobby',
+                      action: () => launchChessVoid({ mode: 'multiplayer' }),
+                    },
+                    {
+                      title: 'Board & Piece Studio',
+                      desc: '11 board themes, 8 piece sets, live preview, coordinate modes, animations, capture & check effects.',
+                      icon: Palette,
+                      cta: 'Open Customization',
+                      action: () => navigate('customize'),
+                    },
+                    {
+                      title: 'Calibrated AI Opponents',
+                      desc: 'Face 26 distinct Stockfish-powered chess bots calibrated from 400 to 3200 Elo.',
+                      icon: Bot,
+                      cta: 'Browse Bots',
+                      action: () => navigate('bots'),
+                    },
+                    {
+                      title: 'Daily Tactical Puzzles',
+                      desc: 'Sharpen calculation with daily puzzles, mate nets, and tactical rating progression.',
+                      icon: Puzzle,
+                      cta: 'Solve Puzzles',
+                      action: () => navigate('puzzles'),
+                    },
+                    {
+                      title: 'Opening Explorer',
+                      desc: 'Explore ECO chess openings with interactive lines and live CHESS VOID move statistics.',
+                      icon: BookOpen,
+                      cta: 'Explore Openings',
+                      action: () => navigate('openings'),
+                    },
+                    {
+                      title: 'Engine Game Analysis',
+                      desc: 'Inspect engine evaluations, best-move arrows, accuracy %, mistakes, and blunders.',
+                      icon: Microscope,
+                      cta: 'Open Analysis',
+                      action: () => navigate('analysis'),
+                    },
+                  ].map((card) => {
+                    const Icon = card.icon;
+                    return (
+                      <button
+                        key={card.title}
+                        type="button"
+                        onClick={card.action}
+                        className="group rounded-2xl border border-white/10 bg-[#101320] hover:border-violet-400/45 p-5 text-left flex flex-col justify-between gap-4 transition-all"
+                      >
+                        <div className="space-y-2">
+                          <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-violet-400/25 bg-violet-500/15 text-violet-300">
+                            <Icon className="h-5 w-5" />
+                          </div>
+                          <h3 className="font-display text-base font-bold text-white">{card.title}</h3>
+                          <p className="text-xs text-slate-400 leading-relaxed">{card.desc}</p>
+                        </div>
+                        <div className="inline-flex items-center gap-1 text-xs font-bold text-violet-300 group-hover:text-violet-200">
+                          <span>{card.cta}</span>
+                          <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </section>
               </>
             )}
           </div>
         )}
 
-        {view === 'discover' && (
-          <div className="animate-panel-enter space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#101320] p-5">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-white">Discover Games</h1>
-                <p className="text-xs text-slate-400">
-                  Browse all {games.length} playable browser titles across NEXUS
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-                <div className="relative flex-1 sm:w-64">
-                  <Search className="h-4 w-4 text-indigo-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search title, genre, creator..."
-                    className="w-full rounded-xl border border-white/10 bg-[#070910] pl-9 pr-3 py-2 text-sm text-white focus:border-violet-400 focus:outline-none"
-                  />
-                </div>
-                <select
-                  value={discoverSort}
-                  onChange={(e) => {
-                    arcadeAudio.playClick();
-                    setDiscoverSort(e.target.value as 'popular' | 'newest' | 'favorites');
-                  }}
-                  className="rounded-xl border border-white/10 bg-[#070910] px-3 py-2 text-sm text-white focus:border-violet-400 focus:outline-none"
-                >
-                  <option value="popular">Most Played</option>
-                  <option value="favorites">Most Favorited</option>
-                  <option value="newest">Recently Added</option>
-                </select>
-              </div>
-            </div>
-
-            {discoverGames.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#101320] p-10 text-center text-sm text-slate-400">
-                No games matched &ldquo;{searchQuery}&rdquo;.
-              </div>
-            ) : (
-              <div key={`${discoverSort}_${searchQuery}`} className="animate-panel-enter grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {discoverGames.map((game) => (
-                  <GameCard
-                    key={game.id}
-                    game={game}
-                    onPlay={handlePlayGame}
-                    onToggleFavorite={handleToggleFavorite}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
+        {view === 'customize' && (
+          <CustomizationStudio
+            isAuthed={Boolean(user)}
+            onBackToPlay={() => launchChessVoid({ mode: 'solo' })}
+          />
         )}
 
-        {view === 'categories' && (
-          <div className="animate-panel-enter space-y-6">
-            <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 space-y-4">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-white">Game Categories</h1>
-                <p className="text-xs text-slate-400">
-                  Filter instant-play browser games by genre
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {CATEGORY_LIST.map((cat) => {
-                  const count =
-                    cat === 'All'
-                      ? games.length
-                      : games.filter((g) => g.category === cat).length;
-                  const active = selectedCategory === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        arcadeAudio.playClick();
-                        setSelectedCategory(cat);
-                      }}
-                      className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap ${
-                        active
-                          ? 'border-violet-400/60 bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-[0_4px_14px_-4px_rgba(124,58,237,0.7)]'
-                          : 'border-white/10 bg-[#070910] text-slate-300 hover:border-violet-400/35 hover:text-white'
-                      }`}
-                    >
-                      {cat} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div key={selectedCategory} className="animate-panel-enter grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {categoryGames.map((game) => (
-                <GameCard
-                  key={game.id}
-                  game={game}
-                  onPlay={handlePlayGame}
-                  onToggleFavorite={handleToggleFavorite}
-                />
-              ))}
-            </div>
-          </div>
+        {view === 'bots' && (
+          <BotSelectorView
+            activeBotId={selectedBot?.id || null}
+            onChallengeBot={(bot, color, tcId) =>
+              launchChessVoid({
+                mode: 'solo',
+                bot,
+                playerColor: color,
+                timeControlId: tcId,
+                autoStart: true,
+              })
+            }
+            onPlayOnline={() => launchChessVoid({ mode: 'multiplayer' })}
+          />
         )}
 
-        {view === 'my-games' && (
-          <div className="animate-panel-enter space-y-8">
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#101320] p-5">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-white">My Games</h1>
-                <p className="text-xs text-slate-400">
-                  Your favorite titles, recently played games, and custom Game Creator projects
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('creator')}
-                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-300 px-4 py-2.5 text-xs font-bold text-slate-950"
-              >
-                <Hammer className="h-4 w-4" />
-                Create New Game
-              </button>
-            </div>
-
-            {!user ? (
-              <div className="rounded-2xl border border-white/10 bg-[#101320] p-8 text-center space-y-3">
-                <p className="text-sm text-slate-300">
-                  Sign in to access your saved favorites, play history, and custom game drafts.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => openAuth('login')}
-                  className="nexus-cta-primary rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_8px_20px_-6px_rgba(124,58,237,0.7)]"
-                >
-                  Sign In
-                </button>
-              </div>
-            ) : (
-              <>
-                <section className="space-y-3">
-                  <h2 className="font-display text-lg font-bold text-white">
-                    Your Created Games &amp; Drafts ({myGames.length})
-                  </h2>
-                  {myGames.length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      You have not saved or published any custom games yet. Visit Game Creator to build one.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                      {myGames.map((game) => (
-                        <GameCard
-                          key={game.id}
-                          game={game}
-                          onPlay={handlePlayGame}
-                          onToggleFavorite={handleToggleFavorite}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                <section className="space-y-3">
-                  <h2 className="font-display text-lg font-bold text-white">
-                    Favorites ({favoriteGames.length})
-                  </h2>
-                  {favoriteGames.length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      Tap the heart button on any game card to save it here.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                      {favoriteGames.map((game) => (
-                        <GameCard
-                          key={game.id}
-                          game={game}
-                          onPlay={handlePlayGame}
-                          onToggleFavorite={handleToggleFavorite}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {recentGames.length > 0 && (
-                  <section className="space-y-3">
-                    <h2 className="font-display text-lg font-bold text-white">Recently Played</h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                      {recentGames.map((game) => (
-                        <GameCard
-                          key={game.id}
-                          game={game}
-                          onPlay={handlePlayGame}
-                          onToggleFavorite={handleToggleFavorite}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {view === 'creator' && (
-          <GameCreatorView
+        {view === 'leaderboard' && (
+          <ChessLeaderboardView
             user={user}
-            myGames={myGames}
-            onOpenAuth={() => openAuth('signup')}
-            onGamesChanged={() => {
-              loadCatalog();
-              loadMyGames(true);
-            }}
-            onBalanceUpdate={handleBalanceUpdate}
-            onPlayGame={handlePlayGame}
+            onPlayOnline={() => launchChessVoid({ mode: 'multiplayer' })}
+            onAnalyzeGame={(pgn, title) => openAnalysis(pgn, title)}
+          />
+        )}
+
+        {view === 'puzzles' && (
+          <PuzzleTrainerView user={user} onOpenAuth={() => openAuth('login')} />
+        )}
+
+        {view === 'openings' && (
+          <OpeningExplorerView
+            onAnalyzePgn={(pgn, title) => openAnalysis(pgn, title)}
+            onPlayChess={() => launchChessVoid({ mode: 'solo' })}
+          />
+        )}
+
+        {view === 'analysis' && (
+          <AnalysisView
+            initialPgn={analysisPgn}
+            initialTitle={analysisTitle}
+            onBackToPlay={() => launchChessVoid({ mode: 'solo' })}
           />
         )}
 
@@ -1468,7 +1084,7 @@ function NexusArcadeApp() {
             user={user}
             onOpenAuth={() => openAuth('signup')}
             onBalanceUpdate={handleBalanceUpdate}
-            onGoCreator={() => navigate('creator')}
+            onPlayChess={() => launchChessVoid({ mode: 'solo' })}
           />
         )}
 
@@ -1478,7 +1094,7 @@ function NexusArcadeApp() {
             games={games}
             onOpenAuth={() => openAuth('login')}
             onJoinRoomCode={(game, code) =>
-              handlePlayGame(game, { mode: 'multiplayer', roomCode: code })
+              launchChessVoid({ mode: 'multiplayer', roomCode: code })
             }
             onFriendsCountChange={setIncomingFriendCount}
           />
@@ -1487,90 +1103,83 @@ function NexusArcadeApp() {
         {view === 'profile' && (
           <ProfileSettingsView
             user={user}
-            myGames={myGames}
+            myGames={[]}
             onOpenAuth={() => openAuth('login')}
             onUserUpdated={setUser}
             onLogout={handleLogout}
-            onPlayGame={handlePlayGame}
+            onPlayGame={() => launchChessVoid({ mode: 'solo' })}
+            onAnalyzeGame={(pgn, title) => openAnalysis(pgn, title)}
           />
         )}
       </main>
 
-      {/* Live Incoming Game Invites */}
+      {/* Live Incoming Match Invites */}
       {hub.invites.length > 0 && (
         <div className="fixed bottom-4 left-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]">
-          {hub.invites.slice(0, 2).map((inv) => {
-            const targetGame =
-              games.find((g) => g.id === inv.gameId || g.slug === inv.gameSlug) || games[0];
-            return (
-              <div
-                key={inv.inviteId}
-                className="animate-modal-enter rounded-2xl border border-violet-400/40 bg-[#101320] p-4 shadow-2xl space-y-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-violet-300">
-                    <Bell className="h-4 w-4" />
-                    <span>Game Invite from {inv.fromUsername}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => multiplayerClient.dismissInvite(inv.inviteId)}
-                    aria-label="Dismiss invite"
-                    className="text-slate-400 hover:text-white"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+          {hub.invites.slice(0, 2).map((inv) => (
+            <div
+              key={inv.inviteId}
+              className="animate-modal-enter rounded-2xl border border-violet-400/40 bg-[#101320] p-4 shadow-2xl space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-violet-300">
+                  <Bell className="h-4 w-4" />
+                  <span>Chess Challenge from {inv.fromUsername}</span>
                 </div>
-                <p className="text-xs text-slate-300">
-                  Play <strong>{inv.gameTitle}</strong> in Room{' '}
-                  <span className="font-mono text-white">{inv.roomCode}</span>
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      arcadeAudio.playClick();
-                      multiplayerClient.dismissInvite(inv.inviteId);
-                      if (targetGame) {
-                        handlePlayGame(targetGame, {
-                          mode: 'multiplayer',
-                          roomCode: inv.roomCode,
-                        });
-                      }
-                    }}
-                    className="flex-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3 py-2 text-xs font-bold text-slate-950"
-                  >
-                    Accept &amp; Join
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      arcadeAudio.playClick();
-                      multiplayerClient.dismissInvite(inv.inviteId);
-                    }}
-                    className="rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-300"
-                  >
-                    Ignore
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => multiplayerClient.dismissInvite(inv.inviteId)}
+                  aria-label="Dismiss invite"
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            );
-          })}
+              <p className="text-xs text-slate-300">
+                Play <strong>CHESS VOID</strong> in Room{' '}
+                <span className="font-mono text-white">{inv.roomCode}</span>
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    arcadeAudio.playClick();
+                    multiplayerClient.dismissInvite(inv.inviteId);
+                    launchChessVoid({ mode: 'multiplayer', roomCode: inv.roomCode });
+                  }}
+                  className="flex-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3 py-2 text-xs font-bold text-slate-950"
+                >
+                  Accept &amp; Join
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    arcadeAudio.playClick();
+                    multiplayerClient.dismissInvite(inv.inviteId);
+                  }}
+                  className="rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-300"
+                >
+                  Ignore
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
       {/* Footer */}
       <footer className="border-t border-white/10 bg-[#05070C] py-6 px-4 sm:px-6 text-xs text-slate-400">
-        <div className="mx-auto max-w-[1400px] flex flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto max-w-[1440px] flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => navigate('home')}
             className="flex items-center gap-2 font-display font-bold text-white"
           >
             <NexusLogo size="sm" animated={false} />
+            <span className="font-mono text-[11px] text-violet-300">CHESS VOID</span>
           </button>
           <p>
-            15 Official Instant Browser Games · Universal Multiplayer &amp; Friends · Community Game Creator
+            NEXUS Platform · Exclusive Home of CHESS VOID · Nepexo Ecosystem &amp; Friends
           </p>
         </div>
       </footer>
@@ -1586,46 +1195,10 @@ function NexusArcadeApp() {
   );
 }
 
-function CategorySection({
-  title,
-  subtitle,
-  games,
-  onPlay,
-  onToggleFavorite,
-}: {
-  title: string;
-  subtitle: string;
-  games: GameRecord[];
-  onPlay: (g: GameRecord) => void;
-  onToggleFavorite: (g: GameRecord) => void;
-}) {
-  if (games.length === 0) return null;
-  return (
-    <RevealSection className="space-y-4">
-      <div>
-        <h2 className="font-display text-xl sm:text-2xl font-bold text-white">{title}</h2>
-        <p className="text-xs text-slate-400">{subtitle}</p>
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {games.map((game, idx) => (
-          <GameCard
-            key={game.id}
-            game={game}
-            index={idx}
-            animateOnScroll
-            onPlay={onPlay}
-            onToggleFavorite={onToggleFavorite}
-          />
-        ))}
-      </div>
-    </RevealSection>
-  );
-}
-
 export function App() {
   return (
     <ToastProvider>
-      <NexusArcadeApp />
+      <NexusChessVoidApp />
     </ToastProvider>
   );
 }

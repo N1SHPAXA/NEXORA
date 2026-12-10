@@ -12,7 +12,7 @@ import {
   Link2,
   Plus,
   RefreshCw,
-  Rocket,
+  Crown,
   ShieldCheck,
   Ticket,
   Trash2,
@@ -42,7 +42,7 @@ interface Props {
   user: UserProfile | null;
   onOpenAuth: () => void;
   onBalanceUpdate: (credits: number) => void;
-  onGoCreator: () => void;
+  onPlayChess: () => void;
 }
 
 interface WalletResponse {
@@ -54,7 +54,7 @@ interface WalletResponse {
   transactions: TransactionRecord[];
 }
 
-export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: Props) {
+export function WalletView({ user, onOpenAuth, onBalanceUpdate, onPlayChess }: Props) {
   const { pushToast } = useToast();
   const [wallet, setWallet] = useState<WalletResponse | null>(null);
   const [nepexo, setNepexo] = useState<NepexoOverviewResponse | null>(null);
@@ -385,18 +385,17 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
                 <span className="font-display text-lg font-bold text-amber-400">NEX</span>
               </div>
               <p className="mt-2 text-xs text-slate-400">
-                Publishing a custom game in Game Creator costs{' '}
-                <strong className="text-slate-200">500 NEX</strong>. Saving drafts &amp; previewing is always free.
+                Earn NEX through daily check-ins, Nepexo vouchers, and competitive CHESS VOID play.
               </p>
             </div>
 
             <button
               type="button"
-              onClick={onGoCreator}
+              onClick={onPlayChess}
               className="inline-flex items-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-300 px-4 py-2.5 text-xs font-bold text-slate-950"
             >
-              <Rocket className="h-4 w-4" />
-              Open Game Creator
+              <Crown className="h-4 w-4" />
+              Play CHESS VOID
             </button>
           </div>
 
@@ -426,9 +425,9 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
             <div className="rounded-xl bg-[#070910] border border-white/10 p-3.5 flex items-center gap-3">
               <Trophy className="h-6 w-6 text-indigo-400 shrink-0" />
               <div>
-                <div className="text-xs font-semibold text-white">Arcade Score Milestones</div>
+                <div className="text-xs font-semibold text-white">CHESS VOID Match Milestones</div>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Finish matches &amp; submit high scores across any official game to earn +20 NEX rewards.
+                  Complete rated or bot matches in CHESS VOID to earn +20 NEX rewards.
                 </p>
               </div>
             </div>
@@ -461,7 +460,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
           <ul className="space-y-2 text-xs text-slate-300 leading-relaxed">
             <li>• First-ever login on any Nepexo platform awards <strong>351 NEX</strong> once.</li>
             <li>• Signing in on sibling platforms in the same branch grants <strong>0 extra NEX</strong>.</li>
-            <li>• Game Creator publishing still verifies <strong>500 NEX</strong> before going live.</li>
+            <li>• Portable bridge vouchers sync your NEX balance across linked Nepexo apps.</li>
           </ul>
         </div>
       </div>

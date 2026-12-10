@@ -3,6 +3,25 @@ import type { Server, IncomingMessage } from 'node:http';
 import crypto from 'node:crypto';
 import { db } from './db.ts';
 import { hashToken, sanitizeString } from './security.ts';
+import {
+  applyMove,
+  buildPgn,
+  createInitialChessState,
+  evaluateTerminalState,
+  findLegalMove,
+  getPositionKey,
+  getTimeControlPreset,
+  moveToUci,
+  stateToFen,
+  toAlgebraic,
+  type ChessState,
+  type ChessTimeCategory,
+  type Color,
+  type GameResultCode,
+  type Move,
+  type PromoType,
+  type TerminationReason,
+} from '../shared/chessRules.ts';
 
 export type RoomVisibility = 'private' | 'friends' | 'public';
 
@@ -20,21 +39,53 @@ export interface ServerRoomPlayer {
   disconnectTimer?: ReturnType<typeof setTimeout>;
 }
 
+export interface AuthoritativeChessHistoryEntry {
+  san: string;
+  uci: string;
+  move: Move;
+  fenAfter: string;
+}
+
+export interface AuthoritativeChessMatch {
+  state: ChessState;
+  history: AuthoritativeChessHistoryEntry[];
+  positionCounts: Record<string, number>;
+  lastMove: Move | null;
+  whiteUserId: string;
+  blackUserId: string;
+  whiteTimeMs: number;
+  blackTimeMs: number;
+  incrementMs: number;
+  turnStartedAtMs: number;
+  startedAtMs: number;
+  pendingDrawFromUserId: string | null;
+  resultLabel: string | null;
+  resultCode: GameResultCode | '*';
+  termination: TerminationReason | null;
+  whiteDelta: number;
+  blackDelta: number;
+}
+
 export interface ServerRoom {
   code: string;
   gameId: string;
   gameSlug: string;
   gameTitle: string;
   visibility: RoomVisibility;
+  timeControlId: string;
+  rated: boolean;
   status: 'waiting' | 'countdown' | 'playing' | 'finished';
   countdown: number;
   matchSeed: number;
+  rematchCount: number;
   hostUserId: string;
   locked: boolean;
   invitedUserIds: Set<string>;
   players: ServerRoomPlayer[];
   winnerUserId: string | null;
   latestState: unknown | null;
+  chess: AuthoritativeChessMatch | null;
+  lastWhiteUserId: string | null;
   rematchVotes: Set<string>;
   createdAt: number;
   lastActivityAt: number;
@@ -48,6 +99,8 @@ interface QueueTicket {
   gameId: string;
   gameSlug: string;
   gameTitle: string;
+  timeControlId: string;
+  rated: boolean;
   skillRating: number;
   joinedAt: number;
   ws: WebSocket;
@@ -76,11 +129,21 @@ const FINISHED_ROOM_TTL_MS = 20 * 60 * 1000;
 const ABANDONED_ROOM_TTL_MS = 5 * 60 * 1000;
 const EXPIRED_MEMORY_TTL_MS = 2 * 60 * 60 * 1000;
 
-function resolveValidGame(gameIdOrSlug: string): { id: string; slug: string; title: string; is_published: number } | null {
+function isChessRoom(room: Pick<ServerRoom, 'gameSlug' | 'gameId'>): boolean {
+  return room.gameSlug === 'chess-void' || room.gameId === 'game_chess_void';
+}
+
+function resolveValidGame(
+  gameIdOrSlug: string
+): { id: string; slug: string; title: string; is_published: number } | null {
   if (!gameIdOrSlug) return null;
+  const normalized =
+    gameIdOrSlug === 'nexus-chess' || gameIdOrSlug === 'game_nexus_chess'
+      ? 'chess-void'
+      : gameIdOrSlug;
   const row = db
     .prepare('SELECT id, slug, title, is_published FROM games WHERE id = ? OR slug = ?')
-    .get(gameIdOrSlug, gameIdOrSlug) as
+    .get(normalized, normalized) as
     | { id: string; slug: string; title: string; is_published: number }
     | undefined;
   return row || null;
@@ -96,6 +159,70 @@ function generateRoomCode(): string {
     if (!rooms.has(code)) return code;
   }
   return crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+
+export function ensureChessRatingsRow(userId: string): {
+  bullet: number;
+  blitz: number;
+  rapid: number;
+  classical: number;
+  puzzle_rating: number;
+  games_played: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  puzzle_streak: number;
+  best_puzzle_streak: number;
+} {
+  const existing = db
+    .prepare(
+      `SELECT bullet, blitz, rapid, classical, puzzle_rating, games_played, wins, losses, draws, puzzle_streak, best_puzzle_streak
+       FROM chess_ratings WHERE user_id = ?`
+    )
+    .get(userId) as
+    | {
+        bullet: number;
+        blitz: number;
+        rapid: number;
+        classical: number;
+        puzzle_rating: number;
+        games_played: number;
+        wins: number;
+        losses: number;
+        draws: number;
+        puzzle_streak: number;
+        best_puzzle_streak: number;
+      }
+    | undefined;
+  if (existing) return existing;
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO chess_ratings (
+       user_id, bullet, blitz, rapid, classical, puzzle_rating,
+       games_played, wins, losses, draws, puzzle_streak, best_puzzle_streak, updated_at
+     ) VALUES (?, 1200, 1200, 1200, 1200, 1200, 0, 0, 0, 0, 0, 0, ?)`
+  ).run(userId, now);
+
+  return {
+    bullet: 1200,
+    blitz: 1200,
+    rapid: 1200,
+    classical: 1200,
+    puzzle_rating: 1200,
+    games_played: 0,
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    puzzle_streak: 0,
+    best_puzzle_streak: 0,
+  };
+}
+
+function getChessCategoryRating(userId: string, category: ChessTimeCategory): number {
+  if (userId.startsWith('guest_')) return 1200;
+  const row = ensureChessRatingsRow(userId);
+  return Number(row[category] ?? 1200);
 }
 
 export function isBlockedEitherWay(userA: string, userB: string): boolean {
@@ -187,6 +314,8 @@ export function getPublicRoomsForGame(gameId: string) {
     hostUsername: string;
     playersCount: number;
     status: string;
+    timeControlId: string;
+    rated: boolean;
   }> = [];
   for (const room of rooms.values()) {
     if (
@@ -202,20 +331,100 @@ export function getPublicRoomsForGame(gameId: string) {
         hostUsername: host?.username || 'Host',
         playersCount: room.players.length,
         status: room.status,
+        timeControlId: room.timeControlId,
+        rated: room.rated,
       });
     }
   }
   return list;
 }
 
+function buildChessSnapshotPayload(room: ServerRoom): Record<string, unknown> | null {
+  const c = room.chess;
+  if (!c) return null;
+  const now = Date.now();
+  return {
+    kind: 'chess_snapshot',
+    seed: room.matchSeed,
+    timeControlId: room.timeControlId,
+    rated: room.rated,
+    gameState: c.state,
+    history: c.history.map((h) => h.san),
+    timeline: c.history.map((h) => ({
+      san: h.san,
+      uci: h.uci,
+      move: h.move,
+      fenAfter: h.fenAfter,
+    })),
+    lastMove: c.lastMove,
+    positionCounts: c.positionCounts,
+    whiteUserId: c.whiteUserId,
+    blackUserId: c.blackUserId,
+    timersMs: { w: c.whiteTimeMs, b: c.blackTimeMs },
+    timers: { w: Math.ceil(c.whiteTimeMs / 1000), b: Math.ceil(c.blackTimeMs / 1000) },
+    turnStartedAtMs: c.turnStartedAtMs,
+    serverNowMs: now,
+    pendingDrawFromUserId: c.pendingDrawFromUserId,
+    result: c.resultLabel,
+    resultCode: c.resultCode,
+    termination: c.termination,
+    whiteDelta: c.whiteDelta,
+    blackDelta: c.blackDelta,
+  };
+}
+
+function initChessMatch(room: ServerRoom) {
+  if (room.players.length < 2) return;
+  const [p1, p2] = room.players;
+  const preset = getTimeControlPreset(room.timeControlId);
+
+  let whitePlayer: ServerRoomPlayer;
+  let blackPlayer: ServerRoomPlayer;
+  if (room.lastWhiteUserId && (room.lastWhiteUserId === p1.userId || room.lastWhiteUserId === p2.userId)) {
+    whitePlayer = room.lastWhiteUserId === p1.userId ? p2 : p1;
+    blackPlayer = whitePlayer.userId === p1.userId ? p2 : p1;
+  } else {
+    const p1IsWhite = Math.random() < 0.5;
+    whitePlayer = p1IsWhite ? p1 : p2;
+    blackPlayer = p1IsWhite ? p2 : p1;
+  }
+  room.lastWhiteUserId = whitePlayer.userId;
+
+  const initState = createInitialChessState();
+  const now = Date.now();
+  room.chess = {
+    state: initState,
+    history: [],
+    positionCounts: { [getPositionKey(initState)]: 1 },
+    lastMove: null,
+    whiteUserId: whitePlayer.userId,
+    blackUserId: blackPlayer.userId,
+    whiteTimeMs: preset.initialSec * 1000,
+    blackTimeMs: preset.initialSec * 1000,
+    incrementMs: preset.incrementSec * 1000,
+    turnStartedAtMs: now,
+    startedAtMs: now,
+    pendingDrawFromUserId: null,
+    resultLabel: null,
+    resultCode: '*',
+    termination: null,
+    whiteDelta: 0,
+    blackDelta: 0,
+  };
+  room.latestState = buildChessSnapshotPayload(room);
+}
+
 function serializeRoom(room: ServerRoom, viewerUserId?: string) {
   const me = viewerUserId ? room.players.find((p) => p.userId === viewerUserId) : undefined;
+  const latestState = room.chess ? buildChessSnapshotPayload(room) : room.latestState;
   return {
     code: room.code,
     gameId: room.gameId,
     gameSlug: room.gameSlug,
     gameTitle: room.gameTitle,
     visibility: room.visibility,
+    timeControlId: room.timeControlId,
+    rated: room.rated,
     status: room.status,
     countdown: room.countdown,
     matchSeed: room.matchSeed,
@@ -223,7 +432,7 @@ function serializeRoom(room: ServerRoom, viewerUserId?: string) {
     locked: room.locked,
     winnerUserId: room.winnerUserId,
     reconnectToken: me?.reconnectToken,
-    latestState: room.latestState ?? undefined,
+    latestState: latestState ?? undefined,
     rematchVotes: Array.from(room.rematchVotes),
     players: room.players.map((p) => ({
       userId: p.userId,
@@ -254,6 +463,7 @@ function startCountdown(room: ServerRoom) {
   room.countdown = 3;
   room.winnerUserId = null;
   room.latestState = null;
+  room.chess = null;
   room.rematchVotes.clear();
   room.finishedAt = null;
   room.lastActivityAt = Date.now();
@@ -272,6 +482,9 @@ function startCountdown(room: ServerRoom) {
       room.countdownTimer = undefined;
       room.status = 'playing';
       room.countdown = 0;
+      if (isChessRoom(room)) {
+        initChessMatch(room);
+      }
       broadcastRoom(room);
     } else {
       broadcastRoom(room);
@@ -279,8 +492,12 @@ function startCountdown(room: ServerRoom) {
   }, 1000);
 }
 
-function getGameSkill(userId: string, gameSlug: string, fallback = 1000): number {
-  if (userId.startsWith('guest_')) return fallback;
+function getGameSkill(userId: string, gameSlug: string, fallback = 1200, timeControlId = '5+0'): number {
+  if (userId.startsWith('guest_')) return 1200;
+  if (gameSlug === 'chess-void' || gameSlug === 'nexus-chess') {
+    const preset = getTimeControlPreset(timeControlId);
+    return getChessCategoryRating(userId, preset.category);
+  }
   const row = db
     .prepare('SELECT rating FROM player_skills WHERE user_id = ? AND game_slug = ?')
     .get(userId, gameSlug) as { rating: number } | undefined;
@@ -289,6 +506,191 @@ function getGameSkill(userId: string, gameSlug: string, fallback = 1000): number
     | { skill_rating: number }
     | undefined;
   return u ? Number(u.skill_rating) : fallback;
+}
+
+function finishChessMatch(
+  room: ServerRoom,
+  winnerColor: Color | null,
+  resultCode: GameResultCode,
+  termination: TerminationReason,
+  resultLabel: string
+) {
+  const chess = room.chess;
+  if (!chess || room.status === 'finished') return;
+
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  room.status = 'finished';
+  room.finishedAt = now;
+  room.lastActivityAt = now;
+  room.winnerUserId =
+    winnerColor === 'w' ? chess.whiteUserId : winnerColor === 'b' ? chess.blackUserId : null;
+
+  chess.resultLabel = resultLabel;
+  chess.resultCode = resultCode;
+  chess.termination = termination;
+  chess.pendingDrawFromUserId = null;
+
+  const whitePlayer = room.players.find((p) => p.userId === chess.whiteUserId);
+  const blackPlayer = room.players.find((p) => p.userId === chess.blackUserId);
+  const whiteName = whitePlayer?.username || 'White';
+  const blackName = blackPlayer?.username || 'Black';
+
+  const preset = getTimeControlPreset(room.timeControlId);
+  const category = preset.category;
+
+  const whiteAuthed = !chess.whiteUserId.startsWith('guest_');
+  const blackAuthed = !chess.blackUserId.startsWith('guest_');
+
+  const whiteCurrentRating = whiteAuthed ? getChessCategoryRating(chess.whiteUserId, category) : 1200;
+  const blackCurrentRating = blackAuthed ? getChessCategoryRating(chess.blackUserId, category) : 1200;
+
+  let whiteDelta = 0;
+  let blackDelta = 0;
+
+  if (room.rated && whiteAuthed && blackAuthed) {
+    const wRow = ensureChessRatingsRow(chess.whiteUserId);
+    const bRow = ensureChessRatingsRow(chess.blackUserId);
+    const expectedW = 1 / (1 + Math.pow(10, (blackCurrentRating - whiteCurrentRating) / 400));
+    const scoreW = winnerColor === null ? 0.5 : winnerColor === 'w' ? 1 : 0;
+    const kW = wRow.games_played < 20 ? 32 : 20;
+    const kB = bRow.games_played < 20 ? 32 : 20;
+    whiteDelta = Math.round(kW * (scoreW - expectedW));
+    blackDelta = Math.round(kB * ((1 - scoreW) - (1 - expectedW)));
+  }
+
+  chess.whiteDelta = whiteDelta;
+  chess.blackDelta = blackDelta;
+
+  const nextWhiteRating = Math.max(400, whiteCurrentRating + whiteDelta);
+  const nextBlackRating = Math.max(400, blackCurrentRating + blackDelta);
+
+  if (whitePlayer) whitePlayer.skillRating = nextWhiteRating;
+  if (blackPlayer) blackPlayer.skillRating = nextBlackRating;
+
+  const pgn = buildPgn({
+    movesSan: chess.history.map((h) => h.san),
+    whiteName,
+    blackName,
+    result: resultCode,
+    timeControl: preset.label,
+    dateIso: nowIso,
+  });
+
+  const gameRowId = `cg_${crypto.randomUUID().slice(0, 12)}`;
+  if (whiteAuthed || blackAuthed) {
+    db.prepare(
+      `INSERT INTO chess_games (
+         id, mode, time_control, rated, white_user_id, white_name, white_rating,
+         black_user_id, black_name, black_rating, bot_id, result, termination,
+         winner_color, white_delta, black_delta, final_fen, moves_json, pgn,
+         duration_ms, created_at
+       ) VALUES (?, 'online', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      gameRowId,
+      preset.label,
+      room.rated ? 1 : 0,
+      whiteAuthed ? chess.whiteUserId : null,
+      whiteName,
+      whiteCurrentRating,
+      blackAuthed ? chess.blackUserId : null,
+      blackName,
+      blackCurrentRating,
+      resultCode,
+      termination,
+      winnerColor,
+      whiteDelta,
+      blackDelta,
+      stateToFen(chess.state),
+      JSON.stringify(chess.history.map((h) => ({ san: h.san, uci: h.uci, fen: h.fenAfter }))),
+      pgn,
+      Math.max(0, now - chess.startedAtMs),
+      nowIso
+    );
+  }
+
+  const updatePlayerStats = (
+    userId: string,
+    isAuthed: boolean,
+    color: Color,
+    nextRating: number,
+    delta: number
+  ) => {
+    if (!isAuthed) return;
+    ensureChessRatingsRow(userId);
+    const won = winnerColor === color ? 1 : 0;
+    const drew = winnerColor === null ? 1 : 0;
+    const lost = winnerColor !== null && winnerColor !== color ? 1 : 0;
+
+    if (room.rated && whiteAuthed && blackAuthed) {
+      db.prepare(
+        `UPDATE chess_ratings
+         SET ${category} = ?,
+             games_played = games_played + 1,
+             wins = wins + ?,
+             losses = losses + ?,
+             draws = draws + ?,
+             updated_at = ?
+         WHERE user_id = ?`
+      ).run(nextRating, won, lost, drew, nowIso, userId);
+
+      db.prepare(
+        `INSERT INTO chess_rating_history (id, user_id, category, rating, delta, game_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `crh_${crypto.randomUUID().slice(0, 12)}`,
+        userId,
+        category,
+        nextRating,
+        delta,
+        gameRowId,
+        nowIso
+      );
+
+      db.prepare('UPDATE users SET skill_rating = ? WHERE id = ?').run(nextRating, userId);
+    } else {
+      db.prepare(
+        `UPDATE chess_ratings
+         SET games_played = games_played + 1,
+             wins = wins + ?,
+             losses = losses + ?,
+             draws = draws + ?,
+             updated_at = ?
+         WHERE user_id = ?`
+      ).run(won, lost, drew, nowIso, userId);
+    }
+  };
+
+  updatePlayerStats(chess.whiteUserId, whiteAuthed, 'w', nextWhiteRating, whiteDelta);
+  updatePlayerStats(chess.blackUserId, blackAuthed, 'b', nextBlackRating, blackDelta);
+
+  if (whiteAuthed && blackAuthed) {
+    const resW = winnerColor === null ? 'draw' : winnerColor === 'w' ? 'win' : 'loss';
+    const resB = winnerColor === null ? 'draw' : winnerColor === 'b' ? 'win' : 'loss';
+    db.prepare(
+      `INSERT INTO recent_opponents (user_id, opponent_id, game_id, game_title, result, last_played_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, opponent_id) DO UPDATE SET
+         game_id = excluded.game_id, game_title = excluded.game_title,
+         result = excluded.result, last_played_at = excluded.last_played_at`
+    ).run(chess.whiteUserId, chess.blackUserId, room.gameId, room.gameTitle, resW, nowIso);
+    db.prepare(
+      `INSERT INTO recent_opponents (user_id, opponent_id, game_id, game_title, result, last_played_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, opponent_id) DO UPDATE SET
+         game_id = excluded.game_id, game_title = excluded.game_title,
+         result = excluded.result, last_played_at = excluded.last_played_at`
+    ).run(chess.blackUserId, chess.whiteUserId, room.gameId, room.gameTitle, resB, nowIso);
+
+    unlockAchievement(chess.whiteUserId, 'first_multiplayer', 'Multiplayer Contender');
+    unlockAchievement(chess.blackUserId, 'first_multiplayer', 'Multiplayer Contender');
+    if (room.winnerUserId) {
+      unlockAchievement(room.winnerUserId, 'first_mp_win', 'Arena Victor');
+    }
+  }
+
+  room.latestState = buildChessSnapshotPayload(room);
+  broadcastRoom(room);
 }
 
 function updateMatchOutcome(room: ServerRoom, winnerUserId: string | null) {
@@ -316,30 +718,6 @@ function updateMatchOutcome(room: ServerRoom, winnerUserId: string | null) {
          result = excluded.result, last_played_at = excluded.last_played_at`
     ).run(p2.userId, p1.userId, room.gameId, room.gameTitle, res2, now);
 
-    // Simple ELO delta
-    const r1 = getGameSkill(p1.userId, room.gameSlug);
-    const r2 = getGameSkill(p2.userId, room.gameSlug);
-    const e1 = 1 / (1 + Math.pow(10, (r2 - r1) / 400));
-    const s1 = winnerUserId === null ? 0.5 : winnerUserId === p1.userId ? 1 : 0;
-    const delta = Math.round(28 * (s1 - e1));
-    const nextR1 = Math.max(400, r1 + delta);
-    const nextR2 = Math.max(400, r2 - delta);
-
-    const upsertSkill = db.prepare(
-      `INSERT INTO player_skills (user_id, game_slug, rating, matches_played, wins, updated_at)
-       VALUES (?, ?, ?, 1, ?, ?)
-       ON CONFLICT(user_id, game_slug) DO UPDATE SET
-         rating = excluded.rating,
-         matches_played = player_skills.matches_played + 1,
-         wins = player_skills.wins + excluded.wins,
-         updated_at = excluded.updated_at`
-    );
-    upsertSkill.run(p1.userId, room.gameSlug, nextR1, s1 === 1 ? 1 : 0, now);
-    upsertSkill.run(p2.userId, room.gameSlug, nextR2, s1 === 0 ? 1 : 0, now);
-
-    db.prepare('UPDATE users SET skill_rating = ? WHERE id = ?').run(nextR1, p1.userId);
-    db.prepare('UPDATE users SET skill_rating = ? WHERE id = ?').run(nextR2, p2.userId);
-
     unlockAchievement(p1.userId, 'first_multiplayer', 'Multiplayer Contender');
     unlockAchievement(p2.userId, 'first_multiplayer', 'Multiplayer Contender');
     if (winnerUserId) {
@@ -351,6 +729,19 @@ function updateMatchOutcome(room: ServerRoom, winnerUserId: string | null) {
 function removePlayerFromRoom(room: ServerRoom, userId: string, notifyDisconnect = false) {
   const idx = room.players.findIndex((p) => p.userId === userId);
   if (idx === -1) return;
+
+  if (room.status === 'playing' && notifyDisconnect && room.chess && room.players.length >= 2) {
+    const leaverColor: Color = room.chess.whiteUserId === userId ? 'w' : 'b';
+    const winnerColor: Color = leaverColor === 'w' ? 'b' : 'w';
+    finishChessMatch(
+      room,
+      winnerColor,
+      winnerColor === 'w' ? '1-0' : '0-1',
+      'abandonment',
+      `${leaverColor === 'w' ? 'White' : 'Black'} abandoned — ${winnerColor === 'w' ? 'White' : 'Black'} wins`
+    );
+  }
+
   const [removed] = room.players.splice(idx, 1);
   if (removed.disconnectTimer) clearTimeout(removed.disconnectTimer);
 
@@ -360,7 +751,6 @@ function removePlayerFromRoom(room: ServerRoom, userId: string, notifyDisconnect
     return;
   }
 
-  // Reassign host if needed
   if (removed.isHost && room.players[0]) {
     room.players[0].isHost = true;
     room.hostUserId = room.players[0].userId;
@@ -370,7 +760,7 @@ function removePlayerFromRoom(room: ServerRoom, userId: string, notifyDisconnect
     if (room.countdownTimer) clearInterval(room.countdownTimer);
     room.status = 'waiting';
     room.countdown = 0;
-  } else if (room.status === 'playing' && notifyDisconnect) {
+  } else if (room.status === 'playing' && notifyDisconnect && !room.chess) {
     room.status = 'finished';
     room.finishedAt = Date.now();
     room.winnerUserId = room.players[0].userId;
@@ -427,7 +817,7 @@ function parseAuthFromReq(req: IncomingMessage): {
         userId: row.id,
         username: row.username,
         isGuest: false,
-        skillRating: Number(row.skill_rating || 1000),
+        skillRating: Number(row.skill_rating || 1200),
       };
     }
   }
@@ -437,7 +827,7 @@ function parseAuthFromReq(req: IncomingMessage): {
     userId: guestId,
     username: `Guest_${guestId.slice(-4).toUpperCase()}`,
     isGuest: true,
-    skillRating: 1000,
+    skillRating: 1200,
   };
 }
 
@@ -472,6 +862,29 @@ function notifyFriendPresence(userId: string, online: boolean) {
 export function setupMultiplayerHub(): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true });
 
+  // Authoritative Chess Clock Timeout Checker (every 250ms)
+  setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      if (room.status !== 'playing' || !room.chess) continue;
+      const c = room.chess;
+      const elapsed = Math.max(0, now - c.turnStartedAtMs);
+      const activeMs = (c.state.turn === 'w' ? c.whiteTimeMs : c.blackTimeMs) - elapsed;
+      if (activeMs <= 0) {
+        if (c.state.turn === 'w') c.whiteTimeMs = 0;
+        else c.blackTimeMs = 0;
+        const winnerColor: Color = c.state.turn === 'w' ? 'b' : 'w';
+        finishChessMatch(
+          room,
+          winnerColor,
+          winnerColor === 'w' ? '1-0' : '0-1',
+          'timeout',
+          `Time Out — ${winnerColor === 'w' ? 'White' : 'Black'} wins`
+        );
+      }
+    }
+  }, 250).unref?.();
+
   // Periodic room expiration & TTL cleanup every 60s
   setInterval(() => {
     const now = Date.now();
@@ -504,21 +917,22 @@ export function setupMultiplayerHub(): WebSocketServer {
     }
   }, 60_000).unref?.();
 
-  // Matchmaking matcher loop every 900ms — skill-aware widening window
+  // Matchmaking matcher loop every 900ms — pairs by game + timeControlId + rated + Elo spread
   setInterval(() => {
-    const byGame = new Map<string, QueueTicket[]>();
+    const byBucket = new Map<string, QueueTicket[]>();
     const now = Date.now();
     for (const ticket of matchQueue.values()) {
       if (ticket.ws.readyState !== WebSocket.OPEN) {
         matchQueue.delete(ticket.userId);
         continue;
       }
-      const list = byGame.get(ticket.gameId) || [];
+      const bucketKey = `${ticket.gameId}::${ticket.timeControlId}::${ticket.rated ? '1' : '0'}`;
+      const list = byBucket.get(bucketKey) || [];
       list.push(ticket);
-      byGame.set(ticket.gameId, list);
+      byBucket.set(bucketKey, list);
     }
 
-    for (const tickets of byGame.values()) {
+    for (const tickets of byBucket.values()) {
       if (tickets.length < 2) continue;
       tickets.sort((a, b) => a.joinedAt - b.joinedAt);
 
@@ -549,14 +963,19 @@ export function setupMultiplayerHub(): WebSocketServer {
               gameSlug: a.gameSlug,
               gameTitle: a.gameTitle,
               visibility: 'private',
+              timeControlId: a.timeControlId,
+              rated: a.rated,
               status: 'waiting',
               countdown: 3,
               matchSeed: Math.floor(Math.random() * 999999) + 1,
+              rematchCount: 0,
               hostUserId: a.userId,
               locked: true,
               invitedUserIds: new Set([a.userId, b.userId]),
               winnerUserId: null,
               latestState: null,
+              chess: null,
+              lastWhiteUserId: null,
               rematchVotes: new Set(),
               createdAt: nowTs,
               lastActivityAt: nowTs,
@@ -692,19 +1111,23 @@ export function setupMultiplayerHub(): WebSocketServer {
         }
         const rawGameId = sanitizeString(msg.gameId, 64);
         const rawGameSlug = sanitizeString(msg.gameSlug, 64);
-        const rawGameTitle = sanitizeString(msg.gameTitle, 64) || 'NEXUS Match';
+        const rawGameTitle = sanitizeString(msg.gameTitle, 64) || 'CHESS VOID';
         const resolved = resolveValidGame(rawGameId || rawGameSlug);
         if (!resolved || !resolved.is_published) {
           ws.send(JSON.stringify({ type: 'error', message: 'Selected game is not available for matchmaking.' }));
           return;
         }
-        const skill = getGameSkill(session.userId, resolved.slug, session.skillRating);
+        const preset = getTimeControlPreset(sanitizeString(msg.timeControlId, 16) || '5+0');
+        const rated = msg.rated === false ? false : !session.isGuest;
+        const skill = getGameSkill(session.userId, resolved.slug, session.skillRating, preset.id);
         matchQueue.set(session.userId, {
           userId: session.userId,
           username: session.username,
           gameId: resolved.id,
           gameSlug: resolved.slug,
           gameTitle: resolved.title || rawGameTitle,
+          timeControlId: preset.id,
+          rated,
           skillRating: skill,
           joinedAt: Date.now(),
           ws,
@@ -714,6 +1137,8 @@ export function setupMultiplayerHub(): WebSocketServer {
             type: 'matchmaking:searching',
             gameId: resolved.id,
             gameTitle: resolved.title || rawGameTitle,
+            timeControlId: preset.id,
+            rated,
             skillRating: skill,
           })
         );
@@ -730,19 +1155,21 @@ export function setupMultiplayerHub(): WebSocketServer {
       if (type === 'room:create') {
         const rawGameId = sanitizeString(msg.gameId, 64);
         const rawGameSlug = sanitizeString(msg.gameSlug, 64);
-        const rawGameTitle = sanitizeString(msg.gameTitle, 64) || 'NEXUS Match';
+        const rawGameTitle = sanitizeString(msg.gameTitle, 64) || 'CHESS VOID';
         const resolved = resolveValidGame(rawGameId || rawGameSlug);
         if (!resolved) {
           ws.send(JSON.stringify({ type: 'error', message: 'Cannot create room: invalid or unknown game.' }));
           return;
         }
         if (!resolved.is_published) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Publish this game first to open multiplayer rooms.' }));
+          ws.send(JSON.stringify({ type: 'error', message: 'Game is not published for multiplayer.' }));
           return;
         }
         const visRaw = String(msg.visibility || 'private');
         const visibility: RoomVisibility =
           visRaw === 'public' || visRaw === 'friends' ? visRaw : 'private';
+        const preset = getTimeControlPreset(sanitizeString(msg.timeControlId, 16) || '5+0');
+        const rated = msg.rated === true;
 
         if (session.roomCode) {
           const prev = rooms.get(session.roomCode);
@@ -751,21 +1178,26 @@ export function setupMultiplayerHub(): WebSocketServer {
 
         const code = generateRoomCode();
         const nowTs = Date.now();
-        const skill = getGameSkill(session.userId, resolved.slug, session.skillRating);
+        const skill = getGameSkill(session.userId, resolved.slug, session.skillRating, preset.id);
         const room: ServerRoom = {
           code,
           gameId: resolved.id,
           gameSlug: resolved.slug,
           gameTitle: resolved.title || rawGameTitle,
           visibility,
+          timeControlId: preset.id,
+          rated,
           status: 'waiting',
           countdown: 0,
           matchSeed: Math.floor(Math.random() * 999999) + 1,
+          rematchCount: 0,
           hostUserId: session.userId,
           locked: false,
           invitedUserIds: new Set([session.userId]),
           winnerUserId: null,
           latestState: null,
+          chess: null,
+          lastWhiteUserId: null,
           rematchVotes: new Set(),
           createdAt: nowTs,
           lastActivityAt: nowTs,
@@ -836,7 +1268,6 @@ export function setupMultiplayerHub(): WebSocketServer {
           return;
         }
 
-        // Check if player is reconnecting to their existing slot
         const existingPlayer = room.players.find((p) => p.userId === session.userId);
         if (existingPlayer) {
           if (existingPlayer.disconnectTimer) {
@@ -873,7 +1304,7 @@ export function setupMultiplayerHub(): WebSocketServer {
 
         const usedSlots = new Set(room.players.map((p) => p.slot));
         const slot: 1 | 2 = usedSlots.has(1) ? 2 : 1;
-        const skill = getGameSkill(session.userId, room.gameSlug, session.skillRating);
+        const skill = getGameSkill(session.userId, room.gameSlug, session.skillRating, room.timeControlId);
         room.players.push({
           userId: session.userId,
           username: session.username,
@@ -931,6 +1362,13 @@ export function setupMultiplayerHub(): WebSocketServer {
         player.username = session.username;
         if (room.hostUserId === prevUserId) {
           room.hostUserId = session.userId;
+        }
+        if (room.chess) {
+          if (room.chess.whiteUserId === prevUserId) room.chess.whiteUserId = session.userId;
+          if (room.chess.blackUserId === prevUserId) room.chess.blackUserId = session.userId;
+          if (room.chess.pendingDrawFromUserId === prevUserId) {
+            room.chess.pendingDrawFromUserId = session.userId;
+          }
         }
         player.connected = true;
         room.lastActivityAt = Date.now();
@@ -1007,7 +1445,8 @@ export function setupMultiplayerHub(): WebSocketServer {
         if (room.status === 'waiting' || room.status === 'countdown') return;
         room.rematchVotes.add(session.userId);
         room.lastActivityAt = Date.now();
-        if (room.hostUserId === session.userId || room.rematchVotes.size >= 2) {
+        if (room.rematchVotes.size >= 2) {
+          room.rematchCount += 1;
           room.matchSeed = Math.floor(Math.random() * 999999) + 1;
           startCountdown(room);
         } else {
@@ -1057,10 +1496,131 @@ export function setupMultiplayerHub(): WebSocketServer {
         return;
       }
 
-      // ---- LIVE GAMEPLAY EVENTS (Chess moves, Ping Pong sync, Score-Duel progress) ----
+      // ---- AUTHORITATIVE CHESS ACTIONS ----
+      if (type === 'chess:move' && session.roomCode) {
+        const room = rooms.get(session.roomCode);
+        if (!room || room.status !== 'playing' || !room.chess) return;
+        const c = room.chess;
+        const expectedPlayerId = c.state.turn === 'w' ? c.whiteUserId : c.blackUserId;
+        if (session.userId !== expectedPlayerId) {
+          ws.send(JSON.stringify({ type: 'error', message: 'It is not your turn.' }));
+          return;
+        }
+
+        const now = Date.now();
+        const elapsed = Math.max(0, now - c.turnStartedAtMs);
+        const prevRemaining = c.state.turn === 'w' ? c.whiteTimeMs : c.blackTimeMs;
+        if (prevRemaining - elapsed <= 0) {
+          if (c.state.turn === 'w') c.whiteTimeMs = 0;
+          else c.blackTimeMs = 0;
+          const winnerColor: Color = c.state.turn === 'w' ? 'b' : 'w';
+          finishChessMatch(
+            room,
+            winnerColor,
+            winnerColor === 'w' ? '1-0' : '0-1',
+            'timeout',
+            `Time Out — ${winnerColor === 'w' ? 'White' : 'Black'} wins`
+          );
+          return;
+        }
+
+        const fr = Number(msg.fr);
+        const fc = Number(msg.fc);
+        const tr = Number(msg.tr);
+        const tc = Number(msg.tc);
+        const promoRaw = typeof msg.promo === 'string' ? msg.promo : undefined;
+        const promo: PromoType | undefined =
+          promoRaw === 'q' || promoRaw === 'r' || promoRaw === 'b' || promoRaw === 'n'
+            ? promoRaw
+            : undefined;
+
+        const legalMove = findLegalMove(c.state, { fr, fc, tr, tc, promo });
+        if (!legalMove) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Illegal chess move rejected by server.' }));
+          return;
+        }
+
+        // Deduct elapsed time and add increment for side that moved
+        const updatedMs = Math.max(0, prevRemaining - elapsed) + c.incrementMs;
+        if (c.state.turn === 'w') c.whiteTimeMs = updatedMs;
+        else c.blackTimeMs = updatedMs;
+        c.turnStartedAtMs = now;
+        c.pendingDrawFromUserId = null;
+
+        const nextState = applyMove(c.state, legalMove);
+        const san = toAlgebraic(c.state, legalMove, nextState);
+        const uci = moveToUci(legalMove);
+        const fenAfter = stateToFen(nextState);
+        const posKey = getPositionKey(nextState);
+
+        c.state = nextState;
+        c.lastMove = legalMove;
+        c.positionCounts[posKey] = (c.positionCounts[posKey] || 0) + 1;
+        c.history.push({ san, uci, move: legalMove, fenAfter });
+        room.lastActivityAt = now;
+
+        const term = evaluateTerminalState(nextState, c.positionCounts);
+        if (term.over && term.termination && term.result && term.label) {
+          finishChessMatch(room, term.winnerColor, term.result, term.termination, term.label);
+          return;
+        }
+
+        room.latestState = buildChessSnapshotPayload(room);
+        broadcastRoom(room);
+        return;
+      }
+
+      if (type === 'chess:resign' && session.roomCode) {
+        const room = rooms.get(session.roomCode);
+        if (!room || room.status !== 'playing' || !room.chess) return;
+        const c = room.chess;
+        if (session.userId !== c.whiteUserId && session.userId !== c.blackUserId) return;
+        const resignColor: Color = c.whiteUserId === session.userId ? 'w' : 'b';
+        const winnerColor: Color = resignColor === 'w' ? 'b' : 'w';
+        finishChessMatch(
+          room,
+          winnerColor,
+          winnerColor === 'w' ? '1-0' : '0-1',
+          'resignation',
+          `${resignColor === 'w' ? 'White' : 'Black'} Resigned — ${winnerColor === 'w' ? 'White' : 'Black'} Wins`
+        );
+        return;
+      }
+
+      if (type === 'chess:draw_offer' && session.roomCode) {
+        const room = rooms.get(session.roomCode);
+        if (!room || room.status !== 'playing' || !room.chess) return;
+        const c = room.chess;
+        if (session.userId !== c.whiteUserId && session.userId !== c.blackUserId) return;
+        c.pendingDrawFromUserId = session.userId;
+        room.lastActivityAt = Date.now();
+        room.latestState = buildChessSnapshotPayload(room);
+        broadcastRoom(room);
+        return;
+      }
+
+      if (type === 'chess:draw_respond' && session.roomCode) {
+        const room = rooms.get(session.roomCode);
+        if (!room || room.status !== 'playing' || !room.chess) return;
+        const c = room.chess;
+        if (!c.pendingDrawFromUserId || c.pendingDrawFromUserId === session.userId) return;
+        if (session.userId !== c.whiteUserId && session.userId !== c.blackUserId) return;
+
+        if (msg.accept === true) {
+          finishChessMatch(room, null, '1/2-1/2', 'agreement', 'Draw Agreed');
+        } else {
+          c.pendingDrawFromUserId = null;
+          room.lastActivityAt = Date.now();
+          room.latestState = buildChessSnapshotPayload(room);
+          broadcastRoom(room);
+        }
+        return;
+      }
+
+      // ---- NON-AUTHORITATIVE FALLBACK RELAY ----
       if (type === 'game:event' && session.roomCode) {
         const room = rooms.get(session.roomCode);
-        if (!room) return;
+        if (!room || room.chess) return;
         const me = room.players.find((p) => p.userId === session.userId);
         if (!me) return;
         room.lastActivityAt = Date.now();
@@ -1078,62 +1638,28 @@ export function setupMultiplayerHub(): WebSocketServer {
         return;
       }
 
-      if (type === 'game:state_sync' && session.roomCode) {
-        const room = rooms.get(session.roomCode);
-        if (!room) return;
-        const me = room.players.find((p) => p.userId === session.userId);
-        if (!me) return;
-        try {
-          const serialized = JSON.stringify(msg.state ?? null);
-          if (serialized.length <= 32_768) {
-            room.latestState = msg.state ?? null;
-            room.lastActivityAt = Date.now();
-          }
-        } catch {
-          // Ignore non-serializable snapshot
-        }
-        return;
-      }
-
       if (type === 'game:score' && session.roomCode) {
         const room = rooms.get(session.roomCode);
-        if (!room) return;
+        if (!room || room.chess) return;
         const me = room.players.find((p) => p.userId === session.userId);
         if (!me) return;
         room.lastActivityAt = Date.now();
         me.score = Math.max(0, Math.round(Number(msg.score) || 0));
         if (msg.finished) me.finished = true;
-
-        if (
-          room.status === 'playing' &&
-          room.players.length === 2 &&
-          room.players.every((p) => p.finished)
-        ) {
-          room.status = 'finished';
-          room.finishedAt = Date.now();
-          const [a, b] = room.players;
-          room.winnerUserId = a.score === b.score ? null : a.score > b.score ? a.userId : b.userId;
-          updateMatchOutcome(room, room.winnerUserId);
-        }
         broadcastRoom(room);
         return;
       }
 
       if (type === 'game:result' && session.roomCode) {
         const room = rooms.get(session.roomCode);
-        if (!room || room.status === 'finished') return;
-        const outcome = String(msg.outcome || 'win'); // 'win' | 'loss' | 'draw'
+        if (!room || room.status === 'finished' || room.chess) return;
+        const outcome = String(msg.outcome || 'win');
         const other = room.players.find((p) => p.userId !== session.userId);
         room.status = 'finished';
         room.finishedAt = Date.now();
         room.lastActivityAt = Date.now();
-        if (outcome === 'draw') {
-          room.winnerUserId = null;
-        } else if (outcome === 'win') {
-          room.winnerUserId = session.userId;
-        } else {
-          room.winnerUserId = other ? other.userId : null;
-        }
+        room.winnerUserId =
+          outcome === 'draw' ? null : outcome === 'win' ? session.userId : other ? other.userId : null;
         updateMatchOutcome(room, room.winnerUserId);
         broadcastRoom(room);
         return;
@@ -1160,7 +1686,6 @@ export function setupMultiplayerHub(): WebSocketServer {
           if (p) {
             p.connected = false;
             broadcastRoom(room);
-            // Allow 30 seconds grace period for automatic reconnect before forfeiting/removing
             p.disconnectTimer = setTimeout(() => {
               const latestRoom = rooms.get(room.code);
               if (!latestRoom) return;

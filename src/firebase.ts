@@ -1,5 +1,13 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  inMemoryPersistence,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -27,6 +35,43 @@ export const db: Firestore | null = app
   : null;
 export const auth: Auth | null = app ? getAuth(app) : null;
 export const googleProvider: GoogleAuthProvider | null = app ? new GoogleAuthProvider() : null;
+
+if (googleProvider) {
+  googleProvider.addScope('email');
+  googleProvider.addScope('profile');
+  googleProvider.setCustomParameters({
+    prompt: 'select_account',
+  });
+}
+
+export const authPersistenceReady: Promise<void> =
+  auth && typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch(() =>
+        setPersistence(auth, browserSessionPersistence).catch(() =>
+          setPersistence(auth, inMemoryPersistence).catch(() => {})
+        )
+      )
+    : Promise.resolve();
+
+export function getFirebaseAuthDiagnostics() {
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  let isInIframe = false;
+  try {
+    isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    isInIframe = true;
+  }
+  return {
+    configured: !isPlaceholder,
+    projectId: firebaseConfig.projectId || '',
+    authDomain: firebaseConfig.authDomain || '',
+    hostname,
+    origin,
+    isInIframe,
+  };
+}
+
 export const isFirebaseConfigured = !isPlaceholder;
 export { firebaseConfig };
 

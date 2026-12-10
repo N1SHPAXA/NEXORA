@@ -222,7 +222,7 @@ export function FriendsView({
       pushToast(`Invited ${friend.username} to room ${snap.room.code}!`, 'success');
       return;
     }
-    const defaultGame = games.find((g) => g.slug === 'nexus-chess') || games[0];
+    const defaultGame = games.find((g) => g.slug === 'chess-void' || g.id === 'game_chess_void') || games[0];
     if (!defaultGame) return;
     multiplayerClient.createRoom(defaultGame.id, defaultGame.slug, defaultGame.title, 'friends');
     window.setTimeout(() => {

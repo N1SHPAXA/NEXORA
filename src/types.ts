@@ -172,6 +172,8 @@ export interface RoomStateSnapshot {
   gameSlug: string;
   gameTitle: string;
   visibility: RoomVisibility;
+  timeControlId?: string;
+  rated?: boolean;
   status: 'waiting' | 'countdown' | 'playing' | 'finished';
   countdown: number;
   matchSeed: number;
@@ -234,11 +236,13 @@ export interface AchievementItem {
 
 export type AppView =
   | 'home'
-  | 'discover'
-  | 'categories'
-  | 'my-games'
+  | 'play'
+  | 'bots'
+  | 'puzzles'
+  | 'openings'
+  | 'analysis'
+  | 'leaderboard'
+  | 'customize'
   | 'friends'
-  | 'creator'
   | 'wallet'
-  | 'profile'
-  | 'play';
+  | 'profile';

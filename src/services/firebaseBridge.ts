@@ -1,4 +1,10 @@
-import { signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type UserCredential,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -15,7 +21,9 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  authPersistenceReady,
   db,
+  getFirebaseAuthDiagnostics,
   googleProvider,
   handleFirestoreError,
   isFirebaseConfigured,
@@ -33,16 +41,103 @@ function sanitizeUsername(raw: string): string {
   return clean || 'NexusPlayer';
 }
 
-export async function signInWithFirebaseGoogle(): Promise<{
+export interface FirebaseGoogleSignInResult {
   uid: string;
   email: string;
   displayName: string;
   idToken: string;
-}> {
-  if (!auth || !googleProvider) {
-    throw new Error('Firebase authentication is not connected. Please sign in with email or username.');
+  redirectStarted?: boolean;
+}
+
+export class FirebaseAuthUiError extends Error {
+  public readonly code: string;
+  public readonly hostname: string;
+  public readonly projectId: string;
+
+  constructor(message: string, code: string, hostname = '', projectId = '') {
+    super(message);
+    this.name = 'FirebaseAuthUiError';
+    this.code = code;
+    this.hostname = hostname;
+    this.projectId = projectId;
   }
-  const cred = await signInWithPopup(auth, googleProvider);
+}
+
+function mapFirebaseAuthError(err: unknown): FirebaseAuthUiError {
+  const diag = getFirebaseAuthDiagnostics();
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
+    return new FirebaseAuthUiError(
+      `Domain "${diag.hostname || 'this hostname'}" is not authorized in Firebase Authentication for project "${diag.projectId}". Add "${diag.hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`,
+      'auth/unauthorized-domain',
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return new FirebaseAuthUiError(
+      'Google sign-in popup was closed before completing authentication.',
+      code,
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return new FirebaseAuthUiError(
+      'Another Google sign-in window is already open. Please complete or close it and try again.',
+      code,
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  if (code === 'auth/popup-blocked') {
+    return new FirebaseAuthUiError(
+      diag.isInIframe
+        ? 'Your browser blocked the Google sign-in popup inside the embedded frame. Please allow popups for this site or sign in with email & password.'
+        : 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.',
+      code,
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return new FirebaseAuthUiError(
+      'An account already exists with the same email using a different sign-in method. Sign in with your email and password instead.',
+      code,
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  if (code === 'auth/network-request-failed') {
+    return new FirebaseAuthUiError(
+      'Network error while contacting Google Authentication. Check your connection and try again.',
+      code,
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return new FirebaseAuthUiError(
+      `Google Sign-In is disabled in Firebase project "${diag.projectId}". Enable the Google provider in Firebase Console → Authentication → Sign-in method.`,
+      code,
+      diag.hostname,
+      diag.projectId
+    );
+  }
+  return new FirebaseAuthUiError(
+    rawMsg || 'Google Firebase sign-in failed.',
+    code || 'auth/unknown',
+    diag.hostname,
+    diag.projectId
+  );
+}
+
+let inFlightGoogleAuth: Promise<FirebaseGoogleSignInResult> | null = null;
+
+async function extractGoogleResult(cred: UserCredential): Promise<FirebaseGoogleSignInResult> {
   const idToken = await cred.user.getIdToken();
   return {
     uid: cred.user.uid,
@@ -50,6 +145,63 @@ export async function signInWithFirebaseGoogle(): Promise<{
     displayName: cred.user.displayName || 'NexusExplorer',
     idToken,
   };
+}
+
+export async function signInWithFirebaseGoogle(options?: {
+  allowRedirectFallback?: boolean;
+}): Promise<FirebaseGoogleSignInResult> {
+  if (!auth || !googleProvider) {
+    throw new FirebaseAuthUiError(
+      'Firebase authentication is not connected. Please sign in with email or username.',
+      'auth/not-configured'
+    );
+  }
+  if (inFlightGoogleAuth) {
+    return inFlightGoogleAuth;
+  }
+
+  inFlightGoogleAuth = (async () => {
+    await authPersistenceReady;
+    const diag = getFirebaseAuthDiagnostics();
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      return await extractGoogleResult(cred);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      if (
+        code === 'auth/popup-blocked' &&
+        options?.allowRedirectFallback !== false &&
+        !diag.isInIframe
+      ) {
+        await signInWithRedirect(auth, googleProvider);
+        return {
+          uid: '',
+          email: '',
+          displayName: '',
+          idToken: '',
+          redirectStarted: true,
+        };
+      }
+      throw mapFirebaseAuthError(err);
+    } finally {
+      inFlightGoogleAuth = null;
+    }
+  })();
+
+  return inFlightGoogleAuth;
+}
+
+export async function consumeFirebaseRedirectResult(): Promise<FirebaseGoogleSignInResult | null> {
+  if (!auth || !isFirebaseConfigured) return null;
+  await authPersistenceReady;
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result || !result.user) return null;
+    return await extractGoogleResult(result);
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {

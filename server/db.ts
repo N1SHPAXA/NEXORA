@@ -392,11 +392,88 @@ db.exec(`
     PRIMARY KEY (user_id, code),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS user_chess_preferences (
+    user_id TEXT PRIMARY KEY,
+    config_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chess_ratings (
+    user_id TEXT PRIMARY KEY,
+    bullet INTEGER NOT NULL DEFAULT 1200,
+    blitz INTEGER NOT NULL DEFAULT 1200,
+    rapid INTEGER NOT NULL DEFAULT 1200,
+    classical INTEGER NOT NULL DEFAULT 1200,
+    puzzle_rating INTEGER NOT NULL DEFAULT 1200,
+    games_played INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    draws INTEGER NOT NULL DEFAULT 0,
+    puzzle_streak INTEGER NOT NULL DEFAULT 0,
+    best_puzzle_streak INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chess_games (
+    id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    time_control TEXT NOT NULL,
+    rated INTEGER NOT NULL DEFAULT 0,
+    white_user_id TEXT,
+    white_name TEXT NOT NULL,
+    white_rating INTEGER NOT NULL DEFAULT 1200,
+    black_user_id TEXT,
+    black_name TEXT NOT NULL,
+    black_rating INTEGER NOT NULL DEFAULT 1200,
+    bot_id TEXT,
+    result TEXT NOT NULL,
+    termination TEXT NOT NULL,
+    winner_color TEXT,
+    white_delta INTEGER NOT NULL DEFAULT 0,
+    black_delta INTEGER NOT NULL DEFAULT 0,
+    final_fen TEXT NOT NULL,
+    moves_json TEXT NOT NULL,
+    pgn TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS chess_rating_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    delta INTEGER NOT NULL,
+    game_id TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chess_puzzle_progress (
+    user_id TEXT NOT NULL,
+    puzzle_id TEXT NOT NULL,
+    solved INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    solved_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, puzzle_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 try {
+  db.exec('CREATE INDEX IF NOT EXISTS idx_chess_games_white ON chess_games(white_user_id, created_at DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_chess_games_black ON chess_games(black_user_id, created_at DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_chess_rating_history_user ON chess_rating_history(user_id, created_at ASC)');
+} catch {
+  // ignore
+}
+
+try {
   db.prepare(
-    `DELETE FROM trusted_firebase_projects WHERE id = 'fbp_aqueous_chess' OR project_id = 'aqueous-chess-6bpf3'`
+    `DELETE FROM trusted_firebase_projects WHERE owner_id = 'system' AND project_id != 'nepexox'`
   ).run();
   db.prepare(
     `INSERT OR IGNORE INTO trusted_firebase_projects (id, owner_id, project_id, auth_domain, label, status, created_at)

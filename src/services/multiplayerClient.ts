@@ -6,6 +6,8 @@ export interface MultiplayerMatchmakingState {
   searching: boolean;
   gameId: string | null;
   gameTitle: string | null;
+  timeControlId?: string | null;
+  rated?: boolean;
   opponent: { userId: string; username: string; skillRating: number } | null;
 }
 
@@ -237,6 +239,8 @@ class NexusMultiplayerClient {
           searching: true,
           gameId: String(msg.gameId || ''),
           gameTitle: String(msg.gameTitle || ''),
+          timeControlId: msg.timeControlId ? String(msg.timeControlId) : '5+0',
+          rated: Boolean(msg.rated),
           opponent: null,
         };
         arcadeAudio.playMatchmakingStart();
@@ -340,8 +344,20 @@ class NexusMultiplayerClient {
     this.ws.send(JSON.stringify(payload));
   }
 
-  public findMatch(gameId: string, gameSlug: string, gameTitle: string) {
-    this.send({ type: 'matchmaking:find', gameId, gameSlug, gameTitle });
+  public findMatch(
+    gameId: string,
+    gameSlug: string,
+    gameTitle: string,
+    options?: { timeControlId?: string; rated?: boolean }
+  ) {
+    this.send({
+      type: 'matchmaking:find',
+      gameId,
+      gameSlug,
+      gameTitle,
+      timeControlId: options?.timeControlId || '5+0',
+      rated: options?.rated ?? true,
+    });
   }
 
   public cancelMatchmaking() {
@@ -352,10 +368,19 @@ class NexusMultiplayerClient {
     gameId: string,
     gameSlug: string,
     gameTitle: string,
-    visibility: RoomVisibility = 'private'
+    visibility: RoomVisibility = 'private',
+    options?: { timeControlId?: string; rated?: boolean }
   ) {
     this.snapshot.wrongGameJoin = null;
-    this.send({ type: 'room:create', gameId, gameSlug, gameTitle, visibility });
+    this.send({
+      type: 'room:create',
+      gameId,
+      gameSlug,
+      gameTitle,
+      visibility,
+      timeControlId: options?.timeControlId || '5+0',
+      rated: options?.rated ?? false,
+    });
   }
 
   public joinRoom(code: string, expectedGameId?: string) {
@@ -444,6 +469,32 @@ class NexusMultiplayerClient {
   public reportMatchResult(outcome: 'win' | 'loss' | 'draw') {
     if (!this.snapshot.room) return;
     this.send({ type: 'game:result', outcome });
+  }
+
+  public sendChessMove(move: {
+    fr: number;
+    fc: number;
+    tr: number;
+    tc: number;
+    promo?: 'q' | 'r' | 'b' | 'n';
+  }) {
+    if (!this.snapshot.room) return;
+    this.send({ type: 'chess:move', ...move });
+  }
+
+  public sendChessResign() {
+    if (!this.snapshot.room) return;
+    this.send({ type: 'chess:resign' });
+  }
+
+  public sendChessDrawOffer() {
+    if (!this.snapshot.room) return;
+    this.send({ type: 'chess:draw_offer' });
+  }
+
+  public sendChessDrawRespond(accept: boolean) {
+    if (!this.snapshot.room) return;
+    this.send({ type: 'chess:draw_respond', accept });
   }
 
   public updateActivity(gameId: string | null, gameTitle: string | null) {

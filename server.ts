@@ -8,7 +8,6 @@ import { initializeApp as initFirebaseAdmin, getApps as getAdminApps, getApp as 
 import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
 import { db } from './server/db.ts';
 import { seedDatabase } from './server/seed.ts';
-import { setupPingPongRelay } from './server/pingPongRelay.ts';
 import {
   setupMultiplayerHub,
   isBlockedEitherWay,
@@ -18,6 +17,7 @@ import {
   updateSessionUsername,
   unlockAchievement,
   getPublicRoomsForGame,
+  ensureChessRatingsRow,
 } from './server/multiplayerHub.ts';
 import {
   hashPassword,
@@ -824,6 +824,16 @@ app.get('/api/auth/me', (req: AuthedRequest, res) => {
   res.json({ user: req.user ?? null });
 });
 
+app.get('/api/auth/firebase-status', (req, res) => {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  res.json({
+    configured: Boolean(firebasePublicConfig?.projectId && fbAdminAuth),
+    projectId: firebasePublicConfig?.projectId || null,
+    authDomain: firebasePublicConfig?.authDomain || null,
+    requestHost: host || null,
+  });
+});
+
 app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), (req: AuthedRequest, res) => {
   const user = req.user!;
   const bioRaw =
@@ -1003,73 +1013,13 @@ app.get('/api/games', (req: AuthedRequest, res) => {
   res.json({ games, recentIds });
 });
 
-app.post('/api/games/sync-community', rateLimit('sync_community', 20, 60_000), (req: AuthedRequest, res) => {
-  const rawList = Array.isArray(req.body?.games) ? req.body.games.slice(0, 40) : [];
-  if (rawList.length === 0) {
-    res.json({ ok: true, synced: 0 });
-    return;
-  }
-
-  let synced = 0;
-  const insertSynced = db.prepare(
-    `INSERT OR IGNORE INTO games (
-       id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
-       category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
-       is_published, plays_count, likes_count, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 90, 1, 0, 0, ?, ?)`
-  );
-
-  for (const item of rawList) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const g = item as Record<string, unknown>;
-    const id = sanitizeString(g.id, 64);
-    const slug = sanitizeString(g.slug, 80).toLowerCase();
-    const creatorId = sanitizeString(g.creator_id, 64);
-    const creatorName = moderateText(sanitizeString(g.creator_name, 32), 'strict').clean || 'Creator';
-    const titleMod = moderateText(sanitizeString(g.title, 60), 'strict');
-    if (!/^game_[a-zA-Z0-9_-]{4,48}$/.test(id) || !/^user-[a-z0-9-]{4,64}$/.test(slug)) continue;
-    if (!/^[a-zA-Z0-9_-]{3,64}$/.test(creatorId) || titleMod.clean.length < 3) continue;
-
-    const blueprint = validateGameBlueprint(g.blueprint);
-    const category = sanitizeCategory(g.category);
-    const thumbnailUrl = validateThumbnailUrl(g.thumbnail_url, blueprint);
-    const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
-    const desc = moderateText(sanitizeString(g.description, 400), 'strict').clean || `Custom ${category} game by ${creatorName}.`;
-    const customInst = moderateText(sanitizeString(g.instructions, 320), 'strict').clean || instructions;
-    const createdIso = typeof g.created_at === 'string' && !Number.isNaN(Date.parse(g.created_at))
-      ? g.created_at
-      : new Date().toISOString();
-    const updatedIso = typeof g.updated_at === 'string' && !Number.isNaN(Date.parse(g.updated_at))
-      ? g.updated_at
-      : createdIso;
-
-    try {
-      const r = insertSynced.run(
-        id,
-        slug,
-        creatorId,
-        creatorName,
-        titleMod.clean,
-        desc,
-        customInst,
-        sanitizeString(g.controls_hint, 160) || controls_hint,
-        category,
-        thumbnailUrl,
-        JSON.stringify(blueprint),
-        createdIso,
-        updatedIso
-      );
-      if (r.changes > 0) synced += 1;
-    } catch {
-      // Skip conflicting slug/id
-    }
-  }
-
-  res.json({ ok: true, synced });
+app.post('/api/games/sync-community', (_req, res) => {
+  res.json({ ok: true, synced: 0 });
 });
 
 app.get('/api/games/:id', (req: AuthedRequest, res) => {
-  const gameId = sanitizeString(req.params.id, 64);
+  const rawId = sanitizeString(req.params.id, 64);
+  const gameId = rawId === 'nexus-chess' || rawId === 'game_nexus_chess' ? 'chess-void' : rawId;
   const row = db.prepare('SELECT * FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
     | Record<string, unknown>
     | undefined;
@@ -1097,7 +1047,8 @@ app.get('/api/games/:id', (req: AuthedRequest, res) => {
 });
 
 app.post('/api/games/:id/play', rateLimit('record_play', 40, 60_000), (req: AuthedRequest, res) => {
-  const gameId = sanitizeString(req.params.id, 64);
+  const rawId = sanitizeString(req.params.id, 64);
+  const gameId = rawId === 'nexus-chess' || rawId === 'game_nexus_chess' ? 'chess-void' : rawId;
   const row = db
     .prepare('SELECT id, plays_count, is_published, creator_id FROM games WHERE id = ? OR slug = ?')
     .get(gameId, gameId) as { id: string; plays_count: number; is_published: number; creator_id: string } | undefined;
@@ -1228,406 +1179,552 @@ app.post('/api/games/:id/score', requireAuth, rateLimit('save_score', 30, 60_000
   res.json({ ok: true, bestScore, bestTime, awardedNex, credits: updatedUser.credits });
 });
 
-// ---------------- SECURE GAME CREATOR & 500 NEX PUBLISHING ----------------
+// ---------------- CHESS VOID PREFERENCES & SETTINGS ----------------
 
-const VALID_TEMPLATES = ['dodge_arena', 'brick_breaker', 'sky_runner', 'space_wave'] as const;
-const VALID_BG_STYLES = ['midnight', 'slate', 'forest', 'sunset', 'ocean'] as const;
-const VALID_SPECIAL_RULES = ['standard', 'turbo', 'shield_start', 'double_points'] as const;
+const CHESS_VALID_THEMES = new Set([
+  'classic_brown',
+  'tournament_green',
+  'ocean_blue',
+  'purple_void',
+  'midnight_black',
+  'marble',
+  'wooden',
+  'glass',
+  'metallic',
+  'minimal_white',
+  'custom',
+]);
+const CHESS_VALID_PIECES = new Set([
+  'classic_staunton',
+  'modern',
+  'minimal',
+  'wooden',
+  'glass',
+  'metallic',
+  'three_d',
+  'artistic',
+]);
+const CHESS_VALID_BACKGROUNDS = new Set([
+  'void_obsidian',
+  'midnight_slate',
+  'warm_mahogany',
+  'emerald_felt',
+  'minimal_dark',
+  'custom',
+]);
+const CHESS_VALID_COORDS = new Set(['inside', 'outside', 'none']);
+const CHESS_VALID_LEGALS = new Set(['dots', 'rings', 'subtle', 'none']);
+const CHESS_VALID_ORI = new Set(['auto', 'white', 'black']);
 
-function validateGameBlueprint(raw: unknown): CustomGameBlueprint {
-  // Pure declarative JSON validation — rejects or strips anything non-schema, never evaluates code
-  const cfg = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-  const template = VALID_TEMPLATES.includes(String(cfg.template) as (typeof VALID_TEMPLATES)[number])
-    ? (String(cfg.template) as CustomGameBlueprint['template'])
-    : 'dodge_arena';
-  const bgStyle = VALID_BG_STYLES.includes(String(cfg.bgStyle) as (typeof VALID_BG_STYLES)[number])
-    ? (String(cfg.bgStyle) as CustomGameBlueprint['bgStyle'])
-    : 'midnight';
-  const difficulty = ['easy', 'medium', 'hard'].includes(String(cfg.difficulty))
-    ? (String(cfg.difficulty) as CustomGameBlueprint['difficulty'])
-    : 'medium';
-  const specialRule = VALID_SPECIAL_RULES.includes(String(cfg.specialRule) as (typeof VALID_SPECIAL_RULES)[number])
-    ? (String(cfg.specialRule) as CustomGameBlueprint['specialRule'])
-    : 'standard';
-
-  const rawObs = Array.isArray(cfg.obstacles) ? cfg.obstacles.slice(0, 24) : [];
-  const obstacles = rawObs
-    .filter((o) => o && typeof o === 'object')
-    .map((o) => {
-      const ob = o as Record<string, unknown>;
-      return {
-        x: Math.round(clampNum(ob.x, 4, 88, 20)),
-        y: Math.round(clampNum(ob.y, 4, 88, 20)),
-        w: Math.round(clampNum(ob.w, 4, 28, 10)),
-        h: Math.round(clampNum(ob.h, 4, 28, 10)),
-      };
-    });
-
+function sanitizeChessPrefsPayload(raw: unknown) {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const hex = (val: unknown, fb: string) =>
+    typeof val === 'string' && isValidHexColor(val) ? val : fb;
+  const pieceSize = Math.round(clampNum(obj.pieceSize, 64, 92, 80));
   return {
-    template,
-    themeColor: isValidHexColor(cfg.themeColor) ? cfg.themeColor : '#6366F1',
-    accentColor: isValidHexColor(cfg.accentColor) ? cfg.accentColor : '#F59E0B',
-    bgStyle,
-    playerSpeed: Math.round(clampNum(cfg.playerSpeed, 1, 10, 6)),
-    difficulty,
-    enemyCount: Math.round(clampNum(cfg.enemyCount, 1, 12, 4)),
-    enemySpeed: Math.round(clampNum(cfg.enemySpeed, 1, 10, 5)),
-    targetScore: Math.round(clampNum(cfg.targetScore, 50, 2000, 300)),
-    lives: Math.round(clampNum(cfg.lives, 1, 5, 3)),
-    obstacles,
-    specialRule,
+    boardTheme: CHESS_VALID_THEMES.has(String(obj.boardTheme)) ? String(obj.boardTheme) : 'purple_void',
+    pieceSet: CHESS_VALID_PIECES.has(String(obj.pieceSet)) ? String(obj.pieceSet) : 'classic_staunton',
+    boardBackground: CHESS_VALID_BACKGROUNDS.has(String(obj.boardBackground))
+      ? String(obj.boardBackground)
+      : 'void_obsidian',
+    customBoardBgColor: hex(obj.customBoardBgColor, '#0E101A'),
+    customLightSquare: hex(obj.customLightSquare, '#E6DFCE'),
+    customDarkSquare: hex(obj.customDarkSquare, '#6E52A8'),
+    customLastMoveColor: hex(obj.customLastMoveColor, '#FACC15'),
+    pieceSize,
+    coordinates: CHESS_VALID_COORDS.has(String(obj.coordinates)) ? String(obj.coordinates) : 'inside',
+    lastMoveHighlight: typeof obj.lastMoveHighlight === 'boolean' ? obj.lastMoveHighlight : true,
+    legalMoveIndicators: CHESS_VALID_LEGALS.has(String(obj.legalMoveIndicators))
+      ? String(obj.legalMoveIndicators)
+      : 'dots',
+    checkHighlight: typeof obj.checkHighlight === 'boolean' ? obj.checkHighlight : true,
+    moveAnimations: typeof obj.moveAnimations === 'boolean' ? obj.moveAnimations : true,
+    soundEffects: typeof obj.soundEffects === 'boolean' ? obj.soundEffects : true,
+    captureEffects: typeof obj.captureEffects === 'boolean' ? obj.captureEffects : true,
+    boardOrientation: CHESS_VALID_ORI.has(String(obj.boardOrientation)) ? String(obj.boardOrientation) : 'auto',
   };
 }
 
-function validateThumbnailUrl(raw: unknown, blueprint: CustomGameBlueprint): string {
-  const str = sanitizeString(raw, 120);
-  if (
-    /^\/src\/assets\/images\/[a-zA-Z0-9_-]+\.(jpg|png|webp)$/.test(str) ||
-    /^custom:[a-z0-9_#-]+:[a-z0-9_-]+$/i.test(str)
-  ) {
-    return str;
+app.get('/api/chess/preferences', requireAuth, (req: AuthedRequest, res) => {
+  const row = db
+    .prepare('SELECT config_json FROM user_chess_preferences WHERE user_id = ?')
+    .get(req.user!.id) as { config_json: string } | undefined;
+  if (!row) {
+    res.json({ config: null });
+    return;
   }
-  return `custom:${blueprint.bgStyle}:${blueprint.template}`;
-}
+  try {
+    res.json({ config: sanitizeChessPrefsPayload(JSON.parse(row.config_json)) });
+  } catch {
+    res.json({ config: null });
+  }
+});
 
-function sanitizeCategory(raw: unknown): GameCategory {
-  const cat = sanitizeString(raw, 32) as GameCategory;
-  return VALID_CATEGORIES.includes(cat) ? cat : 'Arcade';
-}
+app.put('/api/chess/preferences', requireAuth, rateLimit('chess_prefs', 40, 60_000), (req: AuthedRequest, res) => {
+  const clean = sanitizeChessPrefsPayload(req.body?.config);
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO user_chess_preferences (user_id, config_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`
+  ).run(req.user!.id, JSON.stringify(clean), now);
+  res.json({ ok: true, config: clean });
+});
 
-function buildDefaultInstructions(bp: CustomGameBlueprint): { instructions: string; controls_hint: string } {
-  if (bp.template === 'brick_breaker') {
-    return {
-      instructions: `Bounce the energy ball to shatter all blocks and reach ${bp.targetScore} points before losing ${bp.lives} lives.`,
-      controls_hint: 'Mouse / Touch drag or Left / Right Arrow keys',
+// ---------------- CHESS PROFILES, GAME HISTORY & LEADERBOARDS ----------------
+
+const CHESS_LEADERBOARD_COLUMNS: Record<string, string> = {
+  bullet: 'bullet',
+  blitz: 'blitz',
+  rapid: 'rapid',
+  classical: 'classical',
+  puzzle: 'puzzle_rating',
+};
+
+app.get('/api/chess/profile/:username?', (req: AuthedRequest, res) => {
+  const paramUsername = sanitizeString(req.params.username, 32);
+  let targetUser:
+    | { id: string; username: string; bio: string; created_at: string; skill_rating: number }
+    | undefined;
+
+  if (paramUsername) {
+    targetUser = db
+      .prepare('SELECT id, username, bio, created_at, skill_rating FROM users WHERE LOWER(username) = ? OR id = ? LIMIT 1')
+      .get(paramUsername.toLowerCase(), paramUsername) as
+      | { id: string; username: string; bio: string; created_at: string; skill_rating: number }
+      | undefined;
+    if (!targetUser) {
+      res.status(404).json({ error: 'Chess player not found.' });
+      return;
+    }
+  } else {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    targetUser = {
+      id: req.user.id,
+      username: req.user.username,
+      bio: req.user.bio,
+      created_at: req.user.created_at,
+      skill_rating: req.user.skill_rating,
     };
   }
-  if (bp.template === 'sky_runner') {
-    return {
-      instructions: `Thread through aerial gates and collect sky stars to score ${bp.targetScore} points.`,
-      controls_hint: 'Click / Tap or Spacebar to boost upward',
-    };
-  }
-  if (bp.template === 'space_wave') {
-    return {
-      instructions: `Blast waves of enemy interceptors and reach ${bp.targetScore} points with ${bp.lives} shield lives.`,
-      controls_hint: 'Mouse / Touch drag or WASD / Arrows to pilot & auto-fire',
-    };
-  }
-  return {
-    instructions: `Collect glowing energy cores while dodging patrolling hazards and barriers to reach ${bp.targetScore} points.`,
-    controls_hint: 'WASD / Arrow Keys or Touch / Mouse follow',
-  };
-}
 
-// Save draft (0 NEX)
-app.post('/api/creator/drafts', requireAuth, rateLimit('creator_draft', 20, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const titleMod = moderateText(sanitizeString(req.body?.title, 60), 'strict');
-  const descMod = moderateText(sanitizeString(req.body?.description, 400), 'strict');
+  const ratings = ensureChessRatingsRow(targetUser.id);
+  const ratingHistory = db
+    .prepare(
+      `SELECT id, category, rating, delta, game_id, created_at
+       FROM chess_rating_history
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 120`
+    )
+    .all(targetUser.id)
+    .reverse();
 
-  if (titleMod.clean.length < 3) {
-    res.status(400).json({ error: 'Game title must be at least 3 characters.' });
+  const recentGames = db
+    .prepare(
+      `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
+              black_user_id, black_name, black_rating, bot_id, result, termination,
+              winner_color, white_delta, black_delta, final_fen, pgn, duration_ms, created_at
+       FROM chess_games
+       WHERE white_user_id = ? OR black_user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 30`
+    )
+    .all(targetUser.id, targetUser.id);
+
+  res.json({
+    user: {
+      id: targetUser.id,
+      username: targetUser.username,
+      bio: targetUser.bio || '',
+      created_at: targetUser.created_at,
+    },
+    ratings,
+    ratingHistory,
+    recentGames,
+  });
+});
+
+app.get('/api/chess/games', requireAuth, (req: AuthedRequest, res) => {
+  const limit = Math.round(clampNum(req.query.limit, 1, 60, 30));
+  const modeFilter = sanitizeString(req.query.mode, 16).toLowerCase();
+  const hasMode = modeFilter === 'online' || modeFilter === 'bot' || modeFilter === 'local';
+
+  const rows = hasMode
+    ? db
+        .prepare(
+          `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
+                  black_user_id, black_name, black_rating, bot_id, result, termination,
+                  winner_color, white_delta, black_delta, final_fen, pgn, duration_ms, created_at
+           FROM chess_games
+           WHERE (white_user_id = ? OR black_user_id = ?) AND mode = ?
+           ORDER BY created_at DESC
+           LIMIT ?`
+        )
+        .all(req.user!.id, req.user!.id, modeFilter, limit)
+    : db
+        .prepare(
+          `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
+                  black_user_id, black_name, black_rating, bot_id, result, termination,
+                  winner_color, white_delta, black_delta, final_fen, pgn, duration_ms, created_at
+           FROM chess_games
+           WHERE white_user_id = ? OR black_user_id = ?
+           ORDER BY created_at DESC
+           LIMIT ?`
+        )
+        .all(req.user!.id, req.user!.id, limit);
+
+  res.json({ games: rows });
+});
+
+app.get('/api/chess/games/:id', (req, res) => {
+  const gameId = sanitizeString(req.params.id, 64);
+  const row = db
+    .prepare(
+      `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
+              black_user_id, black_name, black_rating, bot_id, result, termination,
+              winner_color, white_delta, black_delta, final_fen, moves_json, pgn, duration_ms, created_at
+       FROM chess_games
+       WHERE id = ?`
+    )
+    .get(gameId);
+  if (!row) {
+    res.status(404).json({ error: 'Chess game record not found.' });
+    return;
+  }
+  res.json({ game: row });
+});
+
+app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_000), (req: AuthedRequest, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const modeRaw = sanitizeString(body.mode, 16);
+  const mode = modeRaw === 'local' ? 'local' : 'bot';
+  const timeControl = sanitizeString(body.time_control, 24) || '5+0';
+  const resultRaw = sanitizeString(body.result, 12);
+  if (resultRaw !== '1-0' && resultRaw !== '0-1' && resultRaw !== '1/2-1/2') {
+    res.status(400).json({ error: 'Invalid chess game result.' });
     return;
   }
 
-  const blueprint = validateGameBlueprint(req.body?.blueprint);
-  const category = sanitizeCategory(req.body?.category);
-  const thumbnailUrl = validateThumbnailUrl(req.body?.thumbnail_url, blueprint);
-  const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
-  const customInstructions = moderateText(sanitizeString(req.body?.instructions, 320), 'strict').clean || instructions;
+  const playerColor = body.playerColor === 'b' ? 'b' : 'w';
+  const winnerColor = body.winner_color === 'w' || body.winner_color === 'b' ? body.winner_color : null;
+  const termination = sanitizeString(body.termination, 64) || 'Completed';
+  const finalFen = sanitizeString(body.final_fen, 128);
+  const pgn = sanitizeString(body.pgn, 24_000);
+  const botId = body.bot_id ? sanitizeString(body.bot_id, 48) : null;
+  const durationMs = Math.round(clampNum(body.duration_ms, 0, 86_400_000, 0));
 
-  const id = `game_${crypto.randomUUID().slice(0, 10)}`;
-  const slug = `user-${crypto.randomUUID().slice(0, 8)}`;
+  let movesClean: Array<{ san: string; uci?: string }> = [];
+  if (Array.isArray(body.moves)) {
+    movesClean = (body.moves as Array<Record<string, unknown>>)
+      .slice(0, 500)
+      .map((m) => ({
+        san: sanitizeString(m?.san, 16),
+        uci: sanitizeString(m?.uci, 8) || undefined,
+      }))
+      .filter((m) => m.san.length > 0);
+  }
+  if (movesClean.length === 0) {
+    res.status(400).json({ error: 'Cannot save an empty game without moves.' });
+    return;
+  }
+
+  const ratings = ensureChessRatingsRow(req.user!.id);
+  const playerRating = ratings.rapid;
+  const whiteUserId = mode === 'local' ? req.user!.id : playerColor === 'w' ? req.user!.id : null;
+  const blackUserId = mode === 'local' ? null : playerColor === 'b' ? req.user!.id : null;
+  const whiteName = sanitizeString(body.white_name, 48) || (whiteUserId ? req.user!.username : 'White');
+  const blackName = sanitizeString(body.black_name, 48) || (blackUserId ? req.user!.username : 'Black');
+  const whiteRating =
+    whiteUserId ? playerRating : Math.round(clampNum(body.white_rating, 100, 3500, 1200));
+  const blackRating =
+    blackUserId ? playerRating : Math.round(clampNum(body.black_rating, 100, 3500, 1200));
+
+  const id = `cg_${crypto.randomUUID().slice(0, 14)}`;
   const now = new Date().toISOString();
 
   db.prepare(
-    `INSERT INTO games (
-       id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
-       category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
-       is_published, plays_count, likes_count, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 100, 0, 0, 0, ?, ?)`
+    `INSERT INTO chess_games (
+       id, mode, time_control, rated, white_user_id, white_name, white_rating,
+       black_user_id, black_name, black_rating, bot_id, result, termination,
+       winner_color, white_delta, black_delta, final_fen, moves_json, pgn, duration_ms, created_at
+     ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
   ).run(
     id,
-    slug,
-    user.id,
-    user.username,
-    titleMod.clean,
-    descMod.clean || `Custom ${category} arcade game built by ${user.username}.`,
-    customInstructions,
-    controls_hint,
-    category,
-    thumbnailUrl,
-    JSON.stringify(blueprint),
-    now,
+    mode,
+    timeControl,
+    whiteUserId,
+    whiteName,
+    whiteRating,
+    blackUserId,
+    blackName,
+    blackRating,
+    botId,
+    resultRaw,
+    termination,
+    winnerColor,
+    finalFen,
+    JSON.stringify(movesClean),
+    pgn,
+    durationMs,
     now
   );
 
-  const row = db.prepare('SELECT * FROM games WHERE id = ?').get(id) as Record<string, unknown>;
-  res.status(201).json({ game: formatGameRow(row, getUserFavSet(user.id)) });
+  res.json({ ok: true, id });
 });
 
-// Update existing draft or already-published user game metadata/settings (0 NEX)
-app.put('/api/creator/drafts/:id', requireAuth, rateLimit('creator_update', 30, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const gameId = sanitizeString(req.params.id, 64);
-  const existing = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as
-    | Record<string, unknown>
-    | undefined;
+app.get('/api/chess/leaderboard', (req: AuthedRequest, res) => {
+  const catParam = sanitizeString(req.query.category, 16).toLowerCase();
+  const category = CHESS_LEADERBOARD_COLUMNS[catParam] ? catParam : 'blitz';
+  const col = CHESS_LEADERBOARD_COLUMNS[category];
 
-  if (!existing) {
-    res.status(404).json({ error: 'Game not found.' });
-    return;
-  }
-  if (existing.creator_id !== user.id || existing.is_official) {
-    res.status(403).json({ error: 'You can only edit your own created games.' });
-    return;
+  if (req.user) {
+    ensureChessRatingsRow(req.user.id);
   }
 
-  const titleMod = moderateText(sanitizeString(req.body?.title || existing.title, 60), 'strict');
-  if (titleMod.clean.length < 3) {
-    res.status(400).json({ error: 'Game title must be at least 3 characters.' });
+  const rows = db
+    .prepare(
+      `SELECT r.user_id, u.username, r.${col} AS rating, r.bullet, r.blitz, r.rapid, r.classical,
+              r.puzzle_rating, r.games_played, r.wins, r.losses, r.draws, r.best_puzzle_streak
+       FROM chess_ratings r
+       JOIN users u ON u.id = r.user_id
+       WHERE u.id != 'usr_nexus_dev'
+       ORDER BY r.${col} DESC, r.games_played DESC, r.wins DESC, u.username ASC
+       LIMIT 50`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const entries = rows.map((row, idx) => ({
+    rank: idx + 1,
+    user_id: String(row.user_id),
+    username: String(row.username),
+    rating: Number(row.rating),
+    bullet: Number(row.bullet),
+    blitz: Number(row.blitz),
+    rapid: Number(row.rapid),
+    classical: Number(row.classical),
+    puzzle_rating: Number(row.puzzle_rating),
+    games_played: Number(row.games_played),
+    wins: Number(row.wins),
+    losses: Number(row.losses),
+    draws: Number(row.draws),
+    best_puzzle_streak: Number(row.best_puzzle_streak),
+  }));
+
+  let myEntry: (typeof entries)[number] | null = null;
+  if (req.user) {
+    myEntry = entries.find((e) => e.user_id === req.user!.id) || null;
+    if (!myEntry) {
+      const meRatings = ensureChessRatingsRow(req.user.id);
+      const myVal = Number((meRatings as Record<string, unknown>)[col] ?? 1200);
+      const higherCount = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM chess_ratings r
+           JOIN users u ON u.id = r.user_id
+           WHERE u.id != 'usr_nexus_dev' AND r.${col} > ?`
+        )
+        .get(myVal) as { cnt: number };
+      myEntry = {
+        rank: Number(higherCount.cnt) + 1,
+        user_id: req.user.id,
+        username: req.user.username,
+        rating: myVal,
+        bullet: meRatings.bullet,
+        blitz: meRatings.blitz,
+        rapid: meRatings.rapid,
+        classical: meRatings.classical,
+        puzzle_rating: meRatings.puzzle_rating,
+        games_played: meRatings.games_played,
+        wins: meRatings.wins,
+        losses: meRatings.losses,
+        draws: meRatings.draws,
+        best_puzzle_streak: meRatings.best_puzzle_streak,
+      };
+    }
+  }
+
+  res.json({ category, entries, myEntry });
+});
+
+app.get('/api/chess/puzzles/status', (req: AuthedRequest, res) => {
+  const now = new Date();
+  const dailyPuzzleDate = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+  const dailyPuzzleId = sanitizeString(req.query.dailyId, 32);
+
+  if (!req.user) {
+    res.json({
+      puzzle_rating: 1200,
+      puzzle_streak: 0,
+      best_puzzle_streak: 0,
+      solvedIds: [],
+      dailySolvedToday: false,
+      dailyPuzzleDate,
+    });
     return;
   }
-  const descMod = moderateText(sanitizeString(req.body?.description ?? existing.description, 400), 'strict');
-  const blueprint = validateGameBlueprint(req.body?.blueprint);
-  const category = sanitizeCategory(req.body?.category ?? existing.category);
-  const thumbnailUrl = validateThumbnailUrl(req.body?.thumbnail_url ?? existing.thumbnail_url, blueprint);
-  const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
-  const customInstructions = moderateText(sanitizeString(req.body?.instructions ?? existing.instructions, 320), 'strict').clean || instructions;
-  const now = new Date().toISOString();
+
+  const ratings = ensureChessRatingsRow(req.user.id);
+  const rows = db
+    .prepare('SELECT puzzle_id, solved, solved_at FROM chess_puzzle_progress WHERE user_id = ? AND solved = 1')
+    .all(req.user.id) as Array<{ puzzle_id: string; solved: number; solved_at: string }>;
+
+  const solvedIds = rows.map((r) => r.puzzle_id);
+  const dailySolvedToday = dailyPuzzleId
+    ? rows.some((r) => r.puzzle_id === dailyPuzzleId && String(r.solved_at || '').startsWith(dailyPuzzleDate))
+    : rows.some((r) => String(r.solved_at || '').startsWith(dailyPuzzleDate));
+
+  res.json({
+    puzzle_rating: ratings.puzzle_rating,
+    puzzle_streak: ratings.puzzle_streak,
+    best_puzzle_streak: ratings.best_puzzle_streak,
+    solvedIds,
+    dailySolvedToday,
+    dailyPuzzleDate,
+  });
+});
+
+app.post('/api/chess/puzzles/attempt', requireAuth, rateLimit('chess_puzzle_attempt', 60, 60_000), (req: AuthedRequest, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const puzzleId = sanitizeString(body.puzzleId, 48);
+  const puzzleRating = Math.round(clampNum(body.puzzleRating, 400, 3000, 1200));
+  const solved = Boolean(body.solved);
+  const usedHint = Boolean(body.usedHint);
+
+  if (!puzzleId) {
+    res.status(400).json({ error: 'Missing puzzleId.' });
+    return;
+  }
+
+  const ratings = ensureChessRatingsRow(req.user!.id);
+  const currentRating = ratings.puzzle_rating;
+  const expected = 1 / (1 + Math.pow(10, (puzzleRating - currentRating) / 400));
+  const score = solved ? (usedHint ? 0.5 : 1) : 0;
+  let delta = Math.round(24 * (score - expected));
+  if (solved && !usedHint && delta < 4) delta = 4;
+  if (!solved && delta > -4) delta = -4;
+
+  const newRating = Math.max(400, Math.min(3200, currentRating + delta));
+  const newStreak = solved && !usedHint ? ratings.puzzle_streak + 1 : 0;
+  const newBest = Math.max(ratings.best_puzzle_streak, newStreak);
+  const nowIso = new Date().toISOString();
 
   db.prepare(
-    `UPDATE games SET
-       title = ?, description = ?, instructions = ?, controls_hint = ?,
-       category = ?, thumbnail_url = ?, blueprint_json = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    titleMod.clean,
-    descMod.clean,
-    customInstructions,
-    controls_hint,
-    category,
-    thumbnailUrl,
-    JSON.stringify(blueprint),
-    now,
-    gameId
-  );
+    `UPDATE chess_ratings
+     SET puzzle_rating = ?, puzzle_streak = ?, best_puzzle_streak = ?, updated_at = ?
+     WHERE user_id = ?`
+  ).run(newRating, newStreak, newBest, nowIso, req.user!.id);
 
-  const row = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown>;
-  res.json({ game: formatGameRow(row, getUserFavSet(user.id)) });
+  db.prepare(
+    `INSERT INTO chess_rating_history (id, user_id, category, rating, delta, game_id, created_at)
+     VALUES (?, ?, 'puzzle', ?, ?, ?, ?)`
+  ).run(`crh_${crypto.randomUUID().slice(0, 14)}`, req.user!.id, newRating, delta, puzzleId, nowIso);
+
+  db.prepare(
+    `INSERT INTO chess_puzzle_progress (user_id, puzzle_id, solved, attempts, solved_at)
+     VALUES (?, ?, ?, 1, ?)
+     ON CONFLICT(user_id, puzzle_id) DO UPDATE SET
+       solved = CASE WHEN chess_puzzle_progress.solved = 1 OR excluded.solved = 1 THEN 1 ELSE 0 END,
+       attempts = chess_puzzle_progress.attempts + 1,
+       solved_at = CASE WHEN excluded.solved = 1 THEN excluded.solved_at ELSE chess_puzzle_progress.solved_at END`
+  ).run(req.user!.id, puzzleId, solved ? 1 : 0, nowIso);
+
+  res.json({
+    ok: true,
+    puzzle_rating: newRating,
+    delta,
+    puzzle_streak: newStreak,
+    best_puzzle_streak: newBest,
+  });
 });
 
-// Delete unpublished draft
-app.delete('/api/creator/drafts/:id', requireAuth, (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const gameId = sanitizeString(req.params.id, 64);
-  const existing = db.prepare('SELECT id, creator_id, is_published, is_official FROM games WHERE id = ?').get(gameId) as
-    | { id: string; creator_id: string; is_published: number; is_official: number }
-    | undefined;
+app.get('/api/chess/openings/stats', (req, res) => {
+  const rawUci = sanitizeString(req.query.uci, 600);
+  const prefixUci = rawUci
+    ? rawUci
+        .split(/[\s,]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(s))
+    : [];
 
-  if (!existing) {
-    res.status(404).json({ error: 'Game not found.' });
-    return;
-  }
-  if (existing.creator_id !== user.id || existing.is_official) {
-    res.status(403).json({ error: 'Permission denied.' });
-    return;
-  }
+  const rows = db
+    .prepare('SELECT moves_json, result, winner_color FROM chess_games ORDER BY created_at DESC LIMIT 1000')
+    .all() as Array<{ moves_json: string; result: string; winner_color: string | null }>;
 
-  db.prepare('DELETE FROM games WHERE id = ?').run(gameId);
-  res.json({ ok: true });
-});
+  let totalGames = 0;
+  let whiteWins = 0;
+  let draws = 0;
+  let blackWins = 0;
 
-// Atomic 500 NEX Game Creation & Publication Transaction
-app.post('/api/creator/publish', requireAuth, rateLimit('creator_publish', 15, 60_000), (req: AuthedRequest, res) => {
-  const user = req.user!;
-  const rawIdemKey = sanitizeString(req.body?.idempotencyKey, 80);
-  if (!rawIdemKey || !/^[a-zA-Z0-9_-]{8,80}$/.test(rawIdemKey)) {
-    res.status(400).json({ error: 'Missing or invalid transaction idempotency key.' });
-    return;
-  }
-  const scopedIdemKey = `${user.id}:${rawIdemKey}`;
+  const nextMap = new Map<
+    string,
+    { uci: string; san: string; games: number; whiteWins: number; draws: number; blackWins: number }
+  >();
 
-  const titleMod = moderateText(sanitizeString(req.body?.title, 60), 'strict');
-  const descMod = moderateText(sanitizeString(req.body?.description, 400), 'strict');
-  if (titleMod.clean.length < 3) {
-    res.status(400).json({ error: 'Game title must be at least 3 characters.' });
-    return;
-  }
-
-  const blueprint = validateGameBlueprint(req.body?.blueprint);
-  const category = sanitizeCategory(req.body?.category);
-  const thumbnailUrl = validateThumbnailUrl(req.body?.thumbnail_url, blueprint);
-  const { instructions, controls_hint } = buildDefaultInstructions(blueprint);
-  const customInstructions = moderateText(sanitizeString(req.body?.instructions, 320), 'strict').clean || instructions;
-  const draftGameId = req.body?.gameId ? sanitizeString(req.body.gameId, 64) : null;
-  const now = new Date().toISOString();
-
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    // 1. Idempotency check — never deduct NEX twice for the same publish confirmation
-    const alreadyProcessed = db
-      .prepare('SELECT game_id, credits_after FROM publish_idempotency WHERE idempotency_key = ?')
-      .get(scopedIdemKey) as { game_id: string; credits_after: number } | undefined;
-
-    if (alreadyProcessed) {
-      db.exec('COMMIT');
-      const existingGame = db.prepare('SELECT * FROM games WHERE id = ?').get(alreadyProcessed.game_id) as
-        | Record<string, unknown>
-        | undefined;
-      const freshUser = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as { credits: number };
-      res.json({
-        ok: true,
-        duplicate: true,
-        game: existingGame ? formatGameRow(existingGame, getUserFavSet(user.id)) : null,
-        credits: freshUser.credits,
-        deducted: 0,
-      });
-      return;
-    }
-
-    // 2. Verify user has at least 500 NEX BEFORE creating/publishing
-    const wallet = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as
-      | { credits: number }
-      | undefined;
-
-    if (!wallet || wallet.credits < PUBLISH_COST_NEX) {
-      db.exec('ROLLBACK');
-      res.status(400).json({
-        error: `Insufficient NEX balance. Publishing costs ${PUBLISH_COST_NEX} NEX and you have ${wallet?.credits ?? 0} NEX.`,
-      });
-      return;
-    }
-
-    // 3. Create or publish the game row FIRST (never deduct NEX before creation succeeds)
-    let targetGameId = '';
-    if (draftGameId) {
-      const existingDraft = db
-        .prepare('SELECT id, creator_id, is_published, is_official FROM games WHERE id = ?')
-        .get(draftGameId) as
-        | { id: string; creator_id: string; is_published: number; is_official: number }
-        | undefined;
-
-      if (!existingDraft || existingDraft.creator_id !== user.id || existingDraft.is_official) {
-        db.exec('ROLLBACK');
-        res.status(404).json({ error: 'Draft game not found.' });
-        return;
-      }
-      if (existingDraft.is_published === 1) {
-        db.exec('ROLLBACK');
-        res.status(409).json({ error: 'This game is already published. Use Save Changes instead.' });
-        return;
-      }
-
-      targetGameId = existingDraft.id;
-      const updateGameRes = db
-        .prepare(
-          `UPDATE games SET
-             title = ?, description = ?, instructions = ?, controls_hint = ?,
-             category = ?, thumbnail_url = ?, blueprint_json = ?,
-             is_published = 1, updated_at = ?
-           WHERE id = ? AND creator_id = ? AND is_published = 0`
-        )
-        .run(
-          titleMod.clean,
-          descMod.clean || `Custom ${category} arcade game built by ${user.username}.`,
-          customInstructions,
-          controls_hint,
-          category,
-          thumbnailUrl,
-          JSON.stringify(blueprint),
-          now,
-          targetGameId,
-          user.id
-        );
-
-      if (updateGameRes.changes !== 1) {
-        throw new Error('Failed to publish draft game');
-      }
-    } else {
-      targetGameId = `game_${crypto.randomUUID().slice(0, 10)}`;
-      const slug = `user-${crypto.randomUUID().slice(0, 8)}`;
-      const insertGameRes = db
-        .prepare(
-          `INSERT INTO games (
-             id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
-             category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
-             is_published, plays_count, likes_count, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 90, 1, 0, 0, ?, ?)`
-        )
-        .run(
-          targetGameId,
-          slug,
-          user.id,
-          user.username,
-          titleMod.clean,
-          descMod.clean || `Custom ${category} arcade game built by ${user.username}.`,
-          customInstructions,
-          controls_hint,
-          category,
-          thumbnailUrl,
-          JSON.stringify(blueprint),
-          now,
-          now
-        );
-
-      if (insertGameRes.changes !== 1) {
-        throw new Error('Failed to insert published game');
-      }
-    }
-
-    // 4. Deduct exactly 500 NEX only AFTER game creation/publication succeeded
-    const debitRes = db
-      .prepare('UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?')
-      .run(PUBLISH_COST_NEX, user.id, PUBLISH_COST_NEX);
-
-    if (debitRes.changes !== 1) {
-      throw new Error('Balance verification failed during NEX deduction');
-    }
-
-    const updatedWallet = db.prepare('SELECT credits FROM users WHERE id = ?').get(user.id) as {
-      credits: number;
-    };
-
-    // 5. Record immutable ledger transaction & idempotency marker
-    db.prepare(
-      `INSERT INTO transactions (id, user_id, amount, tx_type, description, reference_id, balance_after, created_at)
-       VALUES (?, ?, ?, 'game_publish', ?, ?, ?, ?)`
-    ).run(
-      `tx_${crypto.randomUUID().slice(0, 12)}`,
-      user.id,
-      -PUBLISH_COST_NEX,
-      `Published "${titleMod.clean}" to NEXUS Arcade`,
-      targetGameId,
-      updatedWallet.credits,
-      now
-    );
-
-    db.prepare(
-      `INSERT INTO publish_idempotency (idempotency_key, user_id, game_id, credits_after, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(scopedIdemKey, user.id, targetGameId, updatedWallet.credits, now);
-
-    db.exec('COMMIT');
-
-    const publishedRow = db.prepare('SELECT * FROM games WHERE id = ?').get(targetGameId) as Record<string, unknown>;
-    res.status(201).json({
-      ok: true,
-      duplicate: false,
-      game: formatGameRow(publishedRow, getUserFavSet(user.id)),
-      credits: updatedWallet.credits,
-      deducted: PUBLISH_COST_NEX,
-    });
-  } catch (err) {
+  for (const row of rows) {
+    let moves: Array<{ san?: string; uci?: string }> = [];
     try {
-      db.exec('ROLLBACK');
+      const parsed = JSON.parse(row.moves_json);
+      if (Array.isArray(parsed)) moves = parsed;
     } catch {
-      // ignore rollback error
+      continue;
     }
-    const msg = err instanceof Error ? err.message : 'Game publication failed.';
-    res.status(500).json({ error: `${msg} No NEX was deducted.` });
+    if (moves.length < prefixUci.length) continue;
+
+    let matches = true;
+    for (let i = 0; i < prefixUci.length; i++) {
+      if ((moves[i]?.uci || '').toLowerCase() !== prefixUci[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+
+    totalGames += 1;
+    const isW = row.winner_color === 'w' || row.result === '1-0';
+    const isB = row.winner_color === 'b' || row.result === '0-1';
+    if (isW) whiteWins += 1;
+    else if (isB) blackWins += 1;
+    else draws += 1;
+
+    const nextMove = moves[prefixUci.length];
+    if (nextMove && nextMove.uci && nextMove.san) {
+      const key = nextMove.uci.toLowerCase();
+      const existing = nextMap.get(key) || {
+        uci: key,
+        san: String(nextMove.san),
+        games: 0,
+        whiteWins: 0,
+        draws: 0,
+        blackWins: 0,
+      };
+      existing.games += 1;
+      if (isW) existing.whiteWins += 1;
+      else if (isB) existing.blackWins += 1;
+      else existing.draws += 1;
+      nextMap.set(key, existing);
+    }
   }
+
+  const continuations = Array.from(nextMap.values())
+    .sort((a, b) => b.games - a.games)
+    .slice(0, 14);
+
+  res.json({
+    prefixUci,
+    totalGames,
+    whiteWins,
+    draws,
+    blackWins,
+    continuations,
+  });
+});
+
+app.all('/api/creator/*', (_req, res) => {
+  res.status(410).json({ error: 'NEXUS now exclusively hosts CHESS VOID.' });
 });
 
 // ---------------- NEX WALLET & TRANSACTIONS ----------------
@@ -2554,7 +2651,6 @@ app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _ne
 
 async function start() {
   const server = http.createServer(app);
-  const pongWss = setupPingPongRelay();
   const nexusWss = setupMultiplayerHub();
 
   server.on('upgrade', (req, socket, head) => {
@@ -2568,14 +2664,11 @@ async function start() {
       nexusWss.handleUpgrade(req, socket, head, (ws) => {
         nexusWss.emit('connection', ws, req);
       });
-    } else if (pathname === '/ws/pong') {
-      pongWss.handleUpgrade(req, socket, head, (ws) => {
-        pongWss.emit('connection', ws, req);
-      });
     }
   });
 
   const distDir = path.resolve(process.cwd(), 'dist');
+  const publicDir = path.resolve(process.cwd(), 'public');
   const distIndex = path.join(distDir, 'index.html');
   const shouldServeBuiltDist =
     process.env.NODE_ENV === 'production' ||
@@ -2585,7 +2678,29 @@ async function start() {
   const mountProductionStatic = () => {
     const srcAssetsDir = path.resolve(process.cwd(), 'src/assets');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir, { index: 'index.html', maxAge: '1h' }));
+      app.use(
+        express.static(distDir, {
+          index: 'index.html',
+          maxAge: '1h',
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.wasm')) {
+              res.setHeader('Content-Type', 'application/wasm');
+            }
+          },
+        })
+      );
+    }
+    if (fs.existsSync(publicDir)) {
+      app.use(
+        express.static(publicDir, {
+          maxAge: '1d',
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.wasm')) {
+              res.setHeader('Content-Type', 'application/wasm');
+            }
+          },
+        })
+      );
     }
     if (fs.existsSync(srcAssetsDir)) {
       app.use('/src/assets', express.static(srcAssetsDir, { maxAge: '1d' }));
@@ -2595,7 +2710,7 @@ async function start() {
         res.status(404).json({ error: 'API endpoint not found.' });
         return;
       }
-      if (/\.(js|css|map|png|jpe?g|webp|svg|ico|woff2?|json)$/i.test(req.path)) {
+      if (/\.(js|css|map|png|jpe?g|webp|svg|ico|woff2?|json|wasm)$/i.test(req.path)) {
         res.status(404).send('Asset not found');
         return;
       }

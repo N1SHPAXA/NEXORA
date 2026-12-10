@@ -19,6 +19,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Palette,
 } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
@@ -27,16 +28,20 @@ import { multiplayerClient, type NexusHubSnapshot } from '../services/multiplaye
 import { GameRegistry } from '../games/GameRegistry';
 import type { MultiplayerMatchContext } from '../games/GameProps';
 import { ErrorBoundary } from './ErrorBoundary';
-import { GameCard } from './GameCard';
 import { MultiplayerLobbyPanel } from './MultiplayerLobbyPanel';
 import { useToast } from './ToastContext';
 import type { GameRecord, LeaderboardEntry, UserProfile } from '../types';
+import type { ChessBotProfile } from '../types/chess';
 
 interface Props {
   game: GameRecord;
   allGames: GameRecord[];
   user: UserProfile | null;
   initialMode?: 'solo' | 'multiplayer';
+  defaultTimeControlId?: string;
+  selectedBot?: ChessBotProfile | null;
+  defaultPlayerColor?: 'w' | 'b';
+  autoStartBot?: boolean;
   pendingRoomCode?: string | null;
   onClearPendingRoomCode?: () => void;
   onOpenAuth: () => void;
@@ -45,6 +50,9 @@ interface Props {
   onToggleFavorite: (game: GameRecord) => void;
   onPlayRecorded: (gameId: string, playsCount: number) => void;
   onBalanceUpdate: (credits: number) => void;
+  onOpenCustomize?: () => void;
+  onOpenBots?: () => void;
+  onAnalyzePgn?: (pgn: string, title?: string) => void;
 }
 
 export function GameDetailView({
@@ -52,6 +60,10 @@ export function GameDetailView({
   allGames,
   user,
   initialMode = 'solo',
+  defaultTimeControlId = '5+0',
+  selectedBot = null,
+  defaultPlayerColor = 'w',
+  autoStartBot = false,
   pendingRoomCode,
   onClearPendingRoomCode,
   onOpenAuth,
@@ -60,6 +72,9 @@ export function GameDetailView({
   onToggleFavorite,
   onPlayRecorded,
   onBalanceUpdate,
+  onOpenCustomize,
+  onOpenBots,
+  onAnalyzePgn,
 }: Props) {
   const { pushToast } = useToast();
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -370,10 +385,10 @@ export function GameDetailView({
       myUserId: hub.sessionUserId,
       mySlot: mpMeSlot,
       matchSeed: activeRoom.matchSeed,
+      timeControlId: activeRoom.timeControlId,
+      rated: activeRoom.rated,
       opponent,
-      get latestState() {
-        return activeRoomRef.current?.latestState;
-      },
+      latestState: activeRoom.latestState,
       sendGameEvent: (event: unknown) => multiplayerClient.sendGameEvent(event),
       subscribeGameEvents: (fn) => multiplayerClient.subscribeGameEvents(fn),
       sendStateSnapshot: (state: unknown) => multiplayerClient.sendStateSnapshot(state),
@@ -381,23 +396,26 @@ export function GameDetailView({
         multiplayerClient.reportScore(score, finished),
       reportMatchResult: (outcome) => multiplayerClient.reportMatchResult(outcome),
       requestRematch: () => multiplayerClient.requestRematch(),
+      chessMove: (move) => multiplayerClient.sendChessMove(move),
+      chessResign: () => multiplayerClient.sendChessResign(),
+      chessOfferDraw: () => multiplayerClient.sendChessDrawOffer(),
+      chessRespondDraw: (accept) => multiplayerClient.sendChessDrawRespond(accept),
     };
   }, [
     playMode,
     activeRoom?.code,
     activeRoom?.status,
     activeRoom?.matchSeed,
+    activeRoom?.timeControlId,
+    activeRoom?.rated,
+    activeRoom?.latestState,
+    activeRoom?.winnerUserId,
     hub.sessionUserId,
     mpMeSlot,
     mpOppUserId,
     mpOppUsername,
     mpOppRating,
   ]);
-
-  const related = allGames
-    .filter((g) => g.id !== game.id && g.is_published)
-    .sort((a, b) => (a.category === game.category ? -1 : 1) - (b.category === game.category ? -1 : 1))
-    .slice(0, 4);
 
   const isDirectPvpTitle = mpInfo.mode === 'pvp';
   const mePlayer = activeRoom?.players.find((p) => p.userId === hub.sessionUserId) || null;
@@ -545,6 +563,20 @@ export function GameDetailView({
                 <span className="hidden sm:inline">Restart</span>
               </button>
             </>
+          )}
+
+          {onOpenCustomize && (
+            <button
+              type="button"
+              onClick={() => {
+                arcadeAudio.playClick();
+                onOpenCustomize();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-2 text-xs font-semibold text-violet-200"
+            >
+              <Palette className="h-4 w-4" />
+              <span className="hidden sm:inline">Customize</span>
+            </button>
           )}
 
           <button
@@ -751,13 +783,21 @@ export function GameDetailView({
                   key={
                     mpContext
                       ? `${game.id}-${mpContext.roomCode}-${mpContext.matchSeed}`
-                      : `${game.id}-run-${runKey}`
+                      : `${game.id}-run-${runKey}-${selectedBot?.id || 'default'}-${defaultPlayerColor}`
                   }
                   game={game}
                   multiplayer={mpContext}
                   paused={playMode === 'solo' ? paused : false}
                   onTogglePause={handleTogglePause}
                   onScoreSubmit={handleScoreSubmit}
+                  defaultTimeControlId={defaultTimeControlId}
+                  selectedBot={selectedBot}
+                  defaultPlayerColor={defaultPlayerColor}
+                  autoStartBot={autoStartBot}
+                  isAuthed={Boolean(user)}
+                  onOpenCustomize={onOpenCustomize}
+                  onOpenBots={onOpenBots}
+                  onAnalyzePgn={onAnalyzePgn}
                 />
 
                 {playMode === 'solo' && paused && (
@@ -870,23 +910,6 @@ export function GameDetailView({
           )}
         </section>
       </div>
-
-      {/* More Games */}
-      {related.length > 0 && (
-        <section className="space-y-3 pt-2">
-          <h2 className="font-display text-lg font-bold text-white">More Games to Try</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {related.map((item) => (
-              <GameCard
-                key={item.id}
-                game={item}
-                onPlay={onSelectGame}
-                onToggleFavorite={onToggleFavorite}
-              />
-            ))}
-          </div>
-        </section>
-      )}
     </div>
   );
 }

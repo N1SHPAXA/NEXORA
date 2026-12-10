@@ -1,0 +1,542 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  Eye,
+  Flame,
+  Lightbulb,
+  Puzzle,
+  RotateCcw,
+  Sparkles,
+  Trophy,
+  XCircle,
+} from 'lucide-react';
+import {
+  applyMove,
+  fenToState,
+  generateLegalMoves,
+  moveToUci,
+  parseUciMove,
+  toAlgebraic,
+  type ChessState,
+  type Move,
+} from '../../engine/chessEngine';
+import { arcadeAudio } from '../../engine/arcadeAudio';
+import { CHESS_PUZZLES, PUZZLE_THEMES, getDailyPuzzle, type ChessPuzzle } from '../../data/chessPuzzles';
+import { apiRequest } from '../../services/api';
+import { useChessPreferences } from '../../services/chessPreferences';
+import { ChessBoardView, type BoardArrow } from './ChessBoardView';
+import { useToast } from '../ToastContext';
+import type { UserProfile } from '../../types';
+
+interface Props {
+  user: UserProfile | null;
+  onOpenAuth: () => void;
+}
+
+interface PuzzleStatus {
+  puzzle_rating: number;
+  puzzle_streak: number;
+  best_puzzle_streak: number;
+  solvedIds: string[];
+  dailySolvedToday: boolean;
+  dailyPuzzleDate: string;
+}
+
+export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
+  const { pushToast } = useToast();
+  const prefs = useChessPreferences();
+  const daily = useMemo(() => getDailyPuzzle(), []);
+
+  const [mode, setMode] = useState<'daily' | 'queue'>('daily');
+  const [selectedTheme, setSelectedTheme] = useState<string>('All');
+  const [status, setStatus] = useState<PuzzleStatus>({
+    puzzle_rating: 1200,
+    puzzle_streak: 0,
+    best_puzzle_streak: 0,
+    solvedIds: [],
+    dailySolvedToday: false,
+    dailyPuzzleDate: daily.dateStr,
+  });
+
+  const [activePuzzle, setActivePuzzle] = useState<ChessPuzzle>(daily.puzzle);
+  const [boardState, setBoardState] = useState<ChessState>(() => fenToState(daily.puzzle.fen)!);
+  const [stepIdx, setStepIdx] = useState(0);
+  const [selectedSq, setSelectedSq] = useState<[number, number] | null>(null);
+  const [lastMove, setLastMove] = useState<Move | null>(null);
+  const [pendingPromo, setPendingPromo] = useState<Move[] | null>(null);
+  const [hintArrow, setHintArrow] = useState<BoardArrow | null>(null);
+  const [usedHint, setUsedHint] = useState(false);
+  const [failedOnce, setFailedOnce] = useState(false);
+  const [solvedState, setSolvedState] = useState<'playing' | 'solved' | 'wrong'>('playing');
+  const [lastDelta, setLastDelta] = useState<number | null>(null);
+  const [solutionPreviewing, setSolutionPreviewing] = useState(false);
+
+  const replyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<PuzzleStatus>(`/api/chess/puzzles/status?dailyId=${encodeURIComponent(daily.puzzle.id)}`)
+      .then((res) => {
+        if (!cancelled) setStatus(res);
+      })
+      .catch(() => {
+        // ignore guest/offline fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, daily.puzzle.id]);
+
+  useEffect(() => {
+    return () => {
+      if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+    };
+  }, []);
+
+  function loadPuzzle(puz: ChessPuzzle) {
+    if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+    setActivePuzzle(puz);
+    setBoardState(fenToState(puz.fen)!);
+    setStepIdx(0);
+    setSelectedSq(null);
+    setLastMove(null);
+    setPendingPromo(null);
+    setHintArrow(null);
+    setUsedHint(false);
+    setFailedOnce(false);
+    setSolvedState('playing');
+    setLastDelta(null);
+    setSolutionPreviewing(false);
+  }
+
+  function pickNextQueuePuzzle(themeFilter: string = selectedTheme, excludeId?: string) {
+    const pool = CHESS_PUZZLES.filter((p) => {
+      if (excludeId && p.id === excludeId) return false;
+      if (themeFilter !== 'All' && !p.themes.includes(themeFilter)) return false;
+      return true;
+    });
+    const candidates = pool.length > 0 ? pool : CHESS_PUZZLES;
+    const unsolved = candidates.filter((p) => !status.solvedIds.includes(p.id));
+    const source = unsolved.length > 0 ? unsolved : candidates;
+    // Pick closest to user's puzzle rating with slight variety
+    const sorted = [...source].sort(
+      (a, b) => Math.abs(a.rating - status.puzzle_rating) - Math.abs(b.rating - status.puzzle_rating)
+    );
+    const topSlice = sorted.slice(0, Math.min(4, sorted.length));
+    const chosen = topSlice[Math.floor(Math.random() * topSlice.length)] || sorted[0];
+    if (chosen) loadPuzzle(chosen);
+  }
+
+  async function submitPuzzleAttempt(didSolve: boolean, hinted: boolean) {
+    if (!user) return;
+    try {
+      const res = await apiRequest<{
+        puzzle_rating: number;
+        delta: number;
+        puzzle_streak: number;
+        best_puzzle_streak: number;
+      }>('/api/chess/puzzles/attempt', {
+        method: 'POST',
+        body: JSON.stringify({
+          puzzleId: activePuzzle.id,
+          puzzleRating: activePuzzle.rating,
+          solved: didSolve,
+          usedHint: hinted,
+        }),
+      });
+      setLastDelta(res.delta);
+      setStatus((prev) => ({
+        ...prev,
+        puzzle_rating: res.puzzle_rating,
+        puzzle_streak: res.puzzle_streak,
+        best_puzzle_streak: res.best_puzzle_streak,
+        solvedIds: didSolve && !prev.solvedIds.includes(activePuzzle.id)
+          ? [...prev.solvedIds, activePuzzle.id]
+          : prev.solvedIds,
+        dailySolvedToday:
+          didSolve && activePuzzle.id === daily.puzzle.id ? true : prev.dailySolvedToday,
+      }));
+    } catch {
+      // ignore non-blocking rating error
+    }
+  }
+
+  const legalMoves = useMemo(() => generateLegalMoves(boardState), [boardState]);
+  const selectedTargets = useMemo(() => {
+    if (!selectedSq || solvedState === 'solved' || solutionPreviewing) return [];
+    return legalMoves.filter((m) => m.fr === selectedSq[0] && m.fc === selectedSq[1]);
+  }, [legalMoves, selectedSq, solvedState, solutionPreviewing]);
+
+  function attemptMove(m: Move) {
+    if (solvedState === 'solved' || solutionPreviewing) return;
+    const expectedUci = activePuzzle.movesUci[stepIdx];
+    const playedUci = moveToUci(m);
+
+    if (playedUci !== expectedUci) {
+      if (prefs.soundEffects) arcadeAudio.playGameOver();
+      setSolvedState('wrong');
+      setSelectedSq(null);
+      setPendingPromo(null);
+      if (!failedOnce) {
+        setFailedOnce(true);
+        void submitPuzzleAttempt(false, usedHint);
+      }
+      pushToast('Not the winning tactical move. Try again or use Hint.', 'error');
+      return;
+    }
+
+    const next = applyMove(boardState, m);
+    const san = toAlgebraic(boardState, m, next);
+    if (prefs.soundEffects) {
+      if (san.includes('+')) arcadeAudio.playChessCheck();
+      else if (san.includes('x')) arcadeAudio.playChessCapture();
+      else arcadeAudio.playChessMove();
+    }
+
+    setBoardState(next);
+    setLastMove(m);
+    setSelectedSq(null);
+    setPendingPromo(null);
+    setHintArrow(null);
+    setSolvedState('playing');
+
+    const nextIdx = stepIdx + 1;
+    if (nextIdx >= activePuzzle.movesUci.length) {
+      setStepIdx(nextIdx);
+      setSolvedState('solved');
+      if (prefs.soundEffects) arcadeAudio.playWin();
+      if (!failedOnce) {
+        void submitPuzzleAttempt(true, usedHint);
+      }
+      return;
+    }
+
+    // Opponent forced reply at nextIdx
+    setStepIdx(nextIdx);
+    const oppUci = activePuzzle.movesUci[nextIdx];
+    replyTimerRef.current = window.setTimeout(() => {
+      const oppMove = parseUciMove(next, oppUci);
+      if (!oppMove) return;
+      const afterOpp = applyMove(next, oppMove);
+      if (prefs.soundEffects) arcadeAudio.playChessMove();
+      setBoardState(afterOpp);
+      setLastMove(oppMove);
+      setStepIdx(nextIdx + 1);
+    }, 340);
+  }
+
+  function handleSquareClick(r: number, c: number) {
+    if (solvedState === 'solved' || solutionPreviewing || pendingPromo) return;
+    if (boardState.turn !== activePuzzle.sideToMove) return;
+
+    const matching = selectedTargets.filter((m) => m.tr === r && m.tc === c);
+    if (matching.length > 0) {
+      if (matching.length > 1 && matching[0].promo) {
+        setPendingPromo(matching);
+      } else {
+        attemptMove(matching[0]);
+      }
+      return;
+    }
+
+    const p = boardState.board[r][c];
+    if (p && p.color === activePuzzle.sideToMove) {
+      setSelectedSq([r, c]);
+    } else {
+      setSelectedSq(null);
+    }
+  }
+
+  function handleShowHint() {
+    if (solvedState === 'solved') return;
+    const expectedUci = activePuzzle.movesUci[stepIdx];
+    if (!expectedUci) return;
+    const mv = parseUciMove(boardState, expectedUci);
+    if (!mv) return;
+    setUsedHint(true);
+    setHintArrow({ fr: mv.fr, fc: mv.fc, tr: mv.tr, tc: mv.tc, color: '#FBBF24' });
+  }
+
+  function handleShowSolution() {
+    if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+    setSolutionPreviewing(true);
+    setUsedHint(true);
+    if (!failedOnce && solvedState !== 'solved') {
+      setFailedOnce(true);
+      void submitPuzzleAttempt(false, true);
+    }
+
+    let cur = fenToState(activePuzzle.fen)!;
+    setBoardState(cur);
+    setLastMove(null);
+    setStepIdx(0);
+
+    activePuzzle.movesUci.forEach((uci, idx) => {
+      window.setTimeout(() => {
+        const mv = parseUciMove(cur, uci);
+        if (!mv) return;
+        cur = applyMove(cur, mv);
+        setBoardState(cur);
+        setLastMove(mv);
+        setStepIdx(idx + 1);
+        if (idx === activePuzzle.movesUci.length - 1) {
+          setSolutionPreviewing(false);
+          setSolvedState('solved');
+        }
+      }, (idx + 1) * 550);
+    });
+  }
+
+  const solutionSanList = useMemo(() => {
+    const out: string[] = [];
+    let cur = fenToState(activePuzzle.fen);
+    if (!cur) return out;
+    for (const uci of activePuzzle.movesUci) {
+      const mv = parseUciMove(cur, uci);
+      if (!mv) break;
+      const next = applyMove(cur, mv);
+      out.push(toAlgebraic(cur, mv, next));
+      cur = next;
+    }
+    return out;
+  }, [activePuzzle]);
+
+  return (
+    <div className="animate-panel-enter max-w-6xl mx-auto space-y-6">
+      {/* Header & Telemetry Bar */}
+      <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-violet-300">
+            <Puzzle className="h-4 w-4" />
+            <span>Tactical Training &amp; Daily Puzzles</span>
+          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+            CHESS VOID Puzzles
+          </h1>
+          <p className="text-xs text-slate-400">
+            32 verified tactical challenges from 740 to 2140 Elo with real puzzle rating progression.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="rounded-xl border border-white/10 bg-[#070910] px-4 py-2 text-xs">
+            <span className="block text-[10px] uppercase tracking-wider text-slate-400">Puzzle Rating</span>
+            <span className="font-mono text-base font-extrabold text-amber-300 tabular-nums">
+              {status.puzzle_rating}
+            </span>
+          </div>
+          <div className="rounded-xl border border-white/10 bg-[#070910] px-4 py-2 text-xs">
+            <span className="block text-[10px] uppercase tracking-wider text-slate-400">Streak</span>
+            <span className="inline-flex items-center gap-1 font-mono text-base font-extrabold text-emerald-300 tabular-nums">
+              <Flame className="h-4 w-4 text-orange-400" />
+              {status.puzzle_streak}
+            </span>
+          </div>
+          <div className="rounded-xl border border-white/10 bg-[#070910] px-4 py-2 text-xs">
+            <span className="block text-[10px] uppercase tracking-wider text-slate-400">Solved</span>
+            <span className="font-mono text-base font-extrabold text-white tabular-nums">
+              {status.solvedIds.length}/{CHESS_PUZZLES.length}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Mode Switch & Theme Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('daily');
+              loadPuzzle(daily.puzzle);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold border ${
+              mode === 'daily'
+                ? 'border-violet-400 bg-violet-500/20 text-white'
+                : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <Calendar className="h-3.5 w-3.5 text-violet-300" />
+            <span>Daily Puzzle ({daily.dateStr})</span>
+            {status.dailySolvedToday && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('queue');
+              pickNextQueuePuzzle(selectedTheme, activePuzzle.id);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold border ${
+              mode === 'queue'
+                ? 'border-violet-400 bg-violet-500/20 text-white'
+                : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <Trophy className="h-3.5 w-3.5 text-amber-300" />
+            <span>Rated Queue</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-1">
+          {(['All', ...PUZZLE_THEMES] as const).map((theme) => (
+            <button
+              key={theme}
+              type="button"
+              onClick={() => {
+                setSelectedTheme(theme);
+                setMode('queue');
+                pickNextQueuePuzzle(theme);
+              }}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold border whitespace-nowrap ${
+                selectedTheme === theme && mode === 'queue'
+                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                  : 'border-white/10 bg-[#101320] text-slate-400 hover:text-white'
+              }`}
+            >
+              {theme}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Interactive Puzzle Board + Sidebar */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start">
+        <div className="w-full max-w-[580px] mx-auto space-y-3">
+          <ChessBoardView
+            gameState={boardState}
+            config={prefs}
+            orientation={activePuzzle.sideToMove}
+            selected={selectedSq}
+            legalTargets={selectedTargets}
+            lastMove={lastMove}
+            pendingPromo={pendingPromo}
+            onSelectPromo={(m) => attemptMove(m)}
+            onCancelPromo={() => setPendingPromo(null)}
+            onSquareClick={handleSquareClick}
+            arrows={hintArrow ? [hintArrow] : []}
+            maxWidthClass="max-w-[580px]"
+          />
+        </div>
+
+        <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-xs text-violet-300 font-semibold">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{activePuzzle.id === daily.puzzle.id ? 'Daily Challenge' : 'Tactical Problem'}</span>
+              </div>
+              <h2 className="mt-0.5 font-display text-xl font-bold text-white">{activePuzzle.title}</h2>
+            </div>
+            <span className="font-mono text-xs font-bold text-amber-300 tabular-nums border border-amber-400/30 bg-amber-400/10 rounded-lg px-2.5 py-1">
+              {activePuzzle.rating} Elo
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-[#070910] p-3.5 flex items-center gap-3">
+            <span
+              className={`h-4 w-4 rounded-full shrink-0 border ${
+                activePuzzle.sideToMove === 'w'
+                  ? 'bg-slate-100 border-white/60'
+                  : 'bg-slate-900 border-white/40'
+              }`}
+            />
+            <p className="text-xs font-semibold text-white">{activePuzzle.prompt}</p>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {activePuzzle.themes.map((t) => (
+              <span
+                key={t}
+                className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] font-medium text-slate-300"
+              >
+                {t}
+              </span>
+            ))}
+          </div>
+
+          {solvedState === 'wrong' && (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/12 p-3 flex items-center gap-2 text-xs text-rose-200">
+              <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              <span>Incorrect move. Keep looking or tap Hint!</span>
+            </div>
+          )}
+
+          {solvedState === 'solved' && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/12 p-4 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>Puzzle Solved!</span>
+                </span>
+                {lastDelta !== null && (
+                  <span className="font-mono tabular-nums">
+                    {lastDelta >= 0 ? `+${lastDelta}` : lastDelta} Elo
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-200 leading-relaxed">{activePuzzle.explanation}</p>
+              <div className="pt-1 font-mono text-[11px] text-emerald-200">
+                Line: {solutionSanList.join(' ')}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={solvedState === 'solved'}
+              onClick={handleShowHint}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-400/10 hover:bg-amber-400/20 py-2.5 text-xs font-semibold text-amber-200 disabled:opacity-40"
+            >
+              <Lightbulb className="h-3.5 w-3.5" />
+              <span>Hint</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => loadPuzzle(activePuzzle)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 py-2.5 text-xs font-semibold text-white"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              disabled={solvedState === 'solved' || solutionPreviewing}
+              onClick={handleShowSolution}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#070910] hover:border-white/30 py-2.5 text-xs font-semibold text-slate-300 disabled:opacity-40"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>Solution</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('queue');
+                pickNextQueuePuzzle(selectedTheme, activePuzzle.id);
+              }}
+              className="nexus-cta-primary inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 py-2.5 text-xs font-bold text-white"
+            >
+              <span>Next Puzzle</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {!user && (
+            <div className="rounded-xl border border-white/10 bg-[#070910] p-3 flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-400">Sign in to save puzzle rating &amp; streaks.</span>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="font-bold text-violet-300 hover:text-violet-200 whitespace-nowrap"
+              >
+                Sign In
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

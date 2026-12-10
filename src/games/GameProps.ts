@@ -1,10 +1,13 @@
 import type { RoomPlayer } from '../types';
+import type { ChessBotProfile } from '../types/chess';
 
 export interface MultiplayerMatchContext {
   roomCode: string;
   myUserId: string;
   mySlot: 1 | 2;
   matchSeed: number;
+  timeControlId?: string;
+  rated?: boolean;
   opponent: RoomPlayer | null;
   latestState?: unknown;
   sendGameEvent: (event: unknown) => void;
@@ -13,6 +16,10 @@ export interface MultiplayerMatchContext {
   reportScore: (score: number, finished?: boolean) => void;
   reportMatchResult: (outcome: 'win' | 'loss' | 'draw') => void;
   requestRematch: () => void;
+  chessMove: (move: { fr: number; fc: number; tr: number; tc: number; promo?: 'q' | 'r' | 'b' | 'n' }) => void;
+  chessResign: () => void;
+  chessOfferDraw: () => void;
+  chessRespondDraw: (accept: boolean) => void;
 }
 
 export interface PlayableGameProps {
@@ -20,4 +27,12 @@ export interface PlayableGameProps {
   multiplayer?: MultiplayerMatchContext | null;
   paused?: boolean;
   onTogglePause?: () => void;
+  defaultTimeControlId?: string;
+  selectedBot?: ChessBotProfile | null;
+  defaultPlayerColor?: 'w' | 'b';
+  autoStartBot?: boolean;
+  isAuthed?: boolean;
+  onOpenCustomize?: () => void;
+  onOpenBots?: () => void;
+  onAnalyzePgn?: (pgn: string, title?: string) => void;
 }

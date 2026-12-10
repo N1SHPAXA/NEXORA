@@ -23,6 +23,7 @@ import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import { getGameMultiplayerInfo } from '../engine/multiplayerSdk';
 import { multiplayerClient, type NexusHubSnapshot } from '../services/multiplayerClient';
+import { TIME_CONTROLS } from '../types/chess';
 import { useToast } from './ToastContext';
 import type { FriendUser, GameRecord, RoomVisibility, UserProfile } from '../types';
 
@@ -31,6 +32,8 @@ interface PublicRoomSummary {
   hostUsername: string;
   playersCount: number;
   status: string;
+  timeControlId?: string;
+  rated?: boolean;
 }
 
 interface Props {
@@ -51,6 +54,8 @@ export function MultiplayerLobbyPanel({
   const { pushToast } = useToast();
   const [joinCode, setJoinCode] = useState('');
   const [createVisibility, setCreateVisibility] = useState<RoomVisibility>('private');
+  const [selectedTimeControlId, setSelectedTimeControlId] = useState<string>('5+0');
+  const [ratedMatch, setRatedMatch] = useState<boolean>(Boolean(user));
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [roomsError, setRoomsError] = useState<string | null>(null);
@@ -58,6 +63,10 @@ export function MultiplayerLobbyPanel({
   const [invitedIds, setInvitedIds] = useState<Record<string, boolean>>({});
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+
+  useEffect(() => {
+    if (!user) setRatedMatch(false);
+  }, [user]);
 
   const mpInfo = getGameMultiplayerInfo(game);
   const activeRoomForThisGame = hub.room && hub.room.gameId === game.id ? hub.room : null;
@@ -140,7 +149,9 @@ export function MultiplayerLobbyPanel({
     return (
       <div className="w-full max-w-2xl rounded-2xl border border-cyan-500/30 bg-[#121827] p-6 sm:p-8 text-center space-y-6">
         <div className="text-xs font-semibold uppercase tracking-widest text-cyan-300">
-          Match Starting · Room {activeRoomForThisGame.code}
+          Match Starting · Room {activeRoomForThisGame.code} ·{' '}
+          {activeRoomForThisGame.timeControlId || '5+0'} ·{' '}
+          {activeRoomForThisGame.rated ? 'Rated' : 'Casual'}
         </div>
         <div className="font-mono text-6xl font-extrabold text-white tabular-nums">
           {Math.max(1, activeRoomForThisGame.countdown)}
@@ -186,6 +197,14 @@ export function MultiplayerLobbyPanel({
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
               <span>Multiplayer Waiting Room</span>
+              <span>·</span>
+              <span className="font-mono text-white">
+                {activeRoomForThisGame.timeControlId || '5+0'}
+              </span>
+              <span>·</span>
+              <span className={activeRoomForThisGame.rated ? 'text-amber-300' : 'text-slate-300'}>
+                {activeRoomForThisGame.rated ? 'Rated' : 'Casual'}
+              </span>
               <span>·</span>
               <span className="font-mono text-slate-300">
                 {hub.connectionStatus === 'connected' ? 'Connected' : 'Reconnecting'}
@@ -529,6 +548,66 @@ export function MultiplayerLobbyPanel({
         </div>
       )}
 
+      {/* Chess Match Settings Bar */}
+      {!searchingThisGame && (
+        <div className="rounded-2xl border border-white/10 bg-[#121827] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Time Control &amp; Mode
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!user}
+                onClick={() => setRatedMatch(true)}
+                title={user ? 'Affects your NEXUS Chess Elo' : 'Sign in to play Rated'}
+                className={`rounded-lg px-3 py-1 text-xs font-bold border transition-colors ${
+                  ratedMatch && user
+                    ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                    : 'border-white/10 bg-slate-950 text-slate-400 disabled:opacity-45'
+                }`}
+              >
+                Rated
+              </button>
+              <button
+                type="button"
+                onClick={() => setRatedMatch(false)}
+                className={`rounded-lg px-3 py-1 text-xs font-bold border transition-colors ${
+                  !ratedMatch || !user
+                    ? 'border-violet-400 bg-violet-500/20 text-white'
+                    : 'border-white/10 bg-slate-950 text-slate-400'
+                }`}
+              >
+                Casual
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5">
+            {TIME_CONTROLS.map((tc) => (
+              <button
+                key={tc.id}
+                type="button"
+                onClick={() => setSelectedTimeControlId(tc.id)}
+                className={`rounded-lg py-1.5 px-2 text-center border transition-colors ${
+                  selectedTimeControlId === tc.id
+                    ? 'border-violet-400 bg-violet-500/25 text-white'
+                    : 'border-white/10 bg-slate-950 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <div className="font-mono text-xs font-bold">{tc.label}</div>
+                <div className="text-[10px] uppercase text-slate-400">{tc.category}</div>
+              </button>
+            ))}
+          </div>
+          {!user && (
+            <p className="text-[11px] text-slate-400">
+              Playing as Guest (Casual only). Sign in to play Rated matches and climb category leaderboards.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Searching for Players Banner */}
       {searchingThisGame ? (
         <div className="rounded-2xl border border-cyan-400/40 bg-[#121827] p-6 text-center space-y-4">
@@ -536,8 +615,11 @@ export function MultiplayerLobbyPanel({
           <div>
             <h3 className="font-display text-xl font-bold text-white">Searching for Players...</h3>
             <p className="mt-1 text-xs text-slate-400">
-              Pairing you by skill rating ({user?.skill_rating ?? 1000} ELO) for{' '}
-              <span className="text-slate-200 font-medium">{game.title}</span>.
+              Queue:{' '}
+              <span className="font-mono text-white font-semibold">
+                {hub.matchmaking.timeControlId || selectedTimeControlId}
+              </span>{' '}
+              · {hub.matchmaking.rated ? 'Rated' : 'Casual'} · Pairing by chess rating.
             </p>
           </div>
           <button
@@ -562,19 +644,24 @@ export function MultiplayerLobbyPanel({
                 <h3>Find Match</h3>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Automatic public matchmaking paired by skill rating with live opponent preview and synchronized countdown.
+                Automatic matchmaking in{' '}
+                <strong className="text-slate-200 font-mono">{selectedTimeControlId}</strong> (
+                {ratedMatch && user ? 'Rated' : 'Casual'}) with server-validated clocks.
               </p>
             </div>
             <button
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
-                multiplayerClient.findMatch(game.id, game.slug, game.title);
+                multiplayerClient.findMatch(game.id, game.slug, game.title, {
+                  timeControlId: selectedTimeControlId,
+                  rated: Boolean(ratedMatch && user),
+                });
               }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-4 py-2.5 text-xs font-bold text-slate-950"
             >
               <Search className="h-4 w-4" />
-              <span>Find Match</span>
+              <span>Find {selectedTimeControlId} Match</span>
             </button>
           </div>
 
@@ -586,7 +673,7 @@ export function MultiplayerLobbyPanel({
                 <h3>Create Room</h3>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Generate a unique room code for private play, friends-only squads, or open public lobbies.
+                Generate a private or public {selectedTimeControlId} room code for friends or challengers.
               </p>
               <select
                 aria-label="New room visibility"
@@ -603,12 +690,15 @@ export function MultiplayerLobbyPanel({
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
-                multiplayerClient.createRoom(game.id, game.slug, game.title, createVisibility);
+                multiplayerClient.createRoom(game.id, game.slug, game.title, createVisibility, {
+                  timeControlId: selectedTimeControlId,
+                  rated: Boolean(ratedMatch && user),
+                });
               }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-bold text-slate-950"
             >
               <Users className="h-4 w-4" />
-              <span>Create Room</span>
+              <span>Create {selectedTimeControlId} Room</span>
             </button>
           </div>
 
@@ -691,7 +781,7 @@ export function MultiplayerLobbyPanel({
                 <div>
                   <div className="font-mono text-sm font-bold text-white">{r.code}</div>
                   <div className="text-xs text-slate-400">
-                    Host: {r.hostUsername} · {r.playersCount}/2 players
+                    Host: {r.hostUsername} · {r.timeControlId || '5+0'} · {r.rated ? 'Rated' : 'Casual'} · {r.playersCount}/2
                   </div>
                 </div>
                 <button

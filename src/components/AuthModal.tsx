@@ -1,8 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { X, Lock } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Copy, Check, X, Lock } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
-import { checkExistingFirestoreBranchWallet, signInWithFirebaseGoogle } from '../services/firebaseBridge';
+import {
+  checkExistingFirestoreBranchWallet,
+  FirebaseAuthUiError,
+  signInWithFirebaseGoogle,
+} from '../services/firebaseBridge';
 import { isFirebaseConfigured } from '../firebase';
 import { NexusMark } from './NexusLogo';
 import type { UserProfile } from '../types';
@@ -25,6 +29,9 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
+  const authInFlightRef = useRef(false);
 
   useEffect(() => {
     arcadeAudio.playMenuOpen();
@@ -40,13 +47,16 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (authInFlightRef.current) return;
     setError('');
+    setUnauthorizedHost(null);
     const trimmedEmail = email.trim();
     const trimmedUsername = username.trim();
     if (!trimmedEmail || !password) {
       setError('Please enter your credentials.');
       return;
     }
+    authInFlightRef.current = true;
     setLoading(true);
     try {
       const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
@@ -73,15 +83,22 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
+      authInFlightRef.current = false;
       setLoading(false);
     }
   }
 
   async function handleGoogleAuth() {
+    if (authInFlightRef.current) return;
+    authInFlightRef.current = true;
     setError('');
+    setUnauthorizedHost(null);
     setLoading(true);
     try {
-      const { idToken } = await signInWithFirebaseGoogle();
+      const result = await signInWithFirebaseGoogle({ allowRedirectFallback: true });
+      if (result.redirectStarted || !result.idToken) {
+        return;
+      }
       const walletCheck = await checkExistingFirestoreBranchWallet();
       const res = await apiRequest<{
         token: string;
@@ -91,7 +108,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
       }>('/api/auth/firebase', {
         method: 'POST',
         body: JSON.stringify({
-          idToken,
+          idToken: result.idToken,
           hasExistingBranchWallet: walletCheck.exists,
         }),
       });
@@ -102,8 +119,12 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
         rewardGranted: res.rewardGranted,
       });
     } catch (err) {
+      if (err instanceof FirebaseAuthUiError && err.code === 'auth/unauthorized-domain' && err.hostname) {
+        setUnauthorizedHost(err.hostname);
+      }
       setError(err instanceof Error ? err.message : 'Google Firebase sign-in failed');
     } finally {
+      authInFlightRef.current = false;
       setLoading(false);
     }
   }
@@ -183,8 +204,26 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           {error && (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-              {error}
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-200 space-y-2">
+              <p className="leading-relaxed">{error}</p>
+              {unauthorizedHost && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-red-400/25 bg-[#070910] px-2.5 py-1.5">
+                  <code className="font-mono text-[11px] text-amber-300 truncate">{unauthorizedHost}</code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(unauthorizedHost).then(() => {
+                        setCopiedHost(true);
+                        window.setTimeout(() => setCopiedHost(false), 1800);
+                      }).catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1 shrink-0 rounded-md bg-white/10 hover:bg-white/15 px-2 py-1 text-[11px] font-semibold text-white"
+                  >
+                    {copiedHost ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedHost ? 'Copied' : 'Copy domain'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
