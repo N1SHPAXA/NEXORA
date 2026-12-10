@@ -165,24 +165,35 @@ function NexusArcadeApp() {
     setCatalogError(null);
     setLoadingGames(true);
     try {
-      const [serverRes, firestoreCommunity] = await Promise.all([
-        apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games'),
-        loadPublishedGamesFromFirestore().catch(() => [] as GameRecord[]),
-      ]);
+      const serverRes = await apiRequest<{ games: GameRecord[]; recentIds: string[] }>('/api/games');
       const baseGames = serverRes.games || [];
-      const seenIds = new Set(baseGames.map((g) => g.id));
-      const seenSlugs = new Set(baseGames.map((g) => g.slug));
-      const missingFromServer = firestoreCommunity.filter(
-        (g) => !seenIds.has(g.id) && !seenSlugs.has(g.slug)
-      );
-      if (missingFromServer.length > 0) {
-        void apiRequest('/api/games/sync-community', {
-          method: 'POST',
-          body: JSON.stringify({ games: missingFromServer }),
-        }).catch(() => {});
-      }
-      setGames([...baseGames, ...missingFromServer]);
+      setGames(baseGames);
       setRecentIds(serverRes.recentIds || []);
+
+      // Merge any extra Firestore community-published games in the background without blocking catalog render
+      void loadPublishedGamesFromFirestore()
+        .then((firestoreCommunity) => {
+          if (!firestoreCommunity.length) return;
+          const seenIds = new Set(baseGames.map((g) => g.id));
+          const seenSlugs = new Set(baseGames.map((g) => g.slug));
+          const missingFromServer = firestoreCommunity.filter(
+            (g) => !seenIds.has(g.id) && !seenSlugs.has(g.slug)
+          );
+          if (missingFromServer.length === 0) return;
+          void apiRequest('/api/games/sync-community', {
+            method: 'POST',
+            body: JSON.stringify({ games: missingFromServer }),
+          }).catch(() => {});
+          setGames((prev) => {
+            const prevIds = new Set(prev.map((g) => g.id));
+            const prevSlugs = new Set(prev.map((g) => g.slug));
+            const extra = missingFromServer.filter(
+              (g) => !prevIds.has(g.id) && !prevSlugs.has(g.slug)
+            );
+            return extra.length > 0 ? [...prev, ...extra] : prev;
+          });
+        })
+        .catch(() => {});
     } catch (err) {
       setCatalogError(err instanceof Error ? err.message : 'Unable to load NEXUS game catalog.');
     } finally {
@@ -244,7 +255,10 @@ function NexusArcadeApp() {
         return;
       }
     } catch (err) {
-      const firestoreGames = await loadPublishedGamesFromFirestore().catch(() => [] as GameRecord[]);
+      const firestoreGames = await Promise.race([
+        loadPublishedGamesFromFirestore().catch(() => [] as GameRecord[]),
+        new Promise<GameRecord[]>((resolve) => window.setTimeout(() => resolve([]), 3000)),
+      ]);
       const fbMatch = firestoreGames.find((g) => g.slug === slug || g.id === slug);
       if (fbMatch) {
         void apiRequest('/api/games/sync-community', {
@@ -608,7 +622,10 @@ function NexusArcadeApp() {
       setTargetGameSlug(null);
       setDirectGameError(null);
       const nextPath = VIEW_TO_PATH[target];
-      if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      if (
+        typeof window !== 'undefined' &&
+        window.location.pathname + window.location.search !== nextPath
+      ) {
         window.history.pushState({ view: target }, '', nextPath);
       }
     }
@@ -1063,6 +1080,23 @@ function NexusArcadeApp() {
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Retry</span>
+                </button>
+              </div>
+            ) : games.length === 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-[#101320] p-8 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-base font-bold text-white">No arcade games available yet</h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    The NEXUS catalog is currently empty. Retry loading or create the first game in Workshop.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadCatalog}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-4 py-2 text-xs font-bold text-white"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Refresh Catalog</span>
                 </button>
               </div>
             ) : (

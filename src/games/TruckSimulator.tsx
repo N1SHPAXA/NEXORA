@@ -62,6 +62,8 @@ export function TruckSimulator({ onScoreSubmit, paused = false }: PlayableGamePr
 
   const pausedRef = useRef(paused);
   const pauseStartedRef = useRef<number | null>(null);
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
   useEffect(() => {
     if (paused && !pausedRef.current) {
       pauseStartedRef.current = Date.now();
@@ -552,7 +554,7 @@ export function TruckSimulator({ onScoreSubmit, paused = false }: PlayableGamePr
         setDeliveries(s.deliveries);
         setMissionTitle(MISSIONS[s.missionIdx].title);
         arcadeAudio.playWin();
-        onScoreSubmit?.(s.cash, Date.now() - s.startedAt);
+        onScoreSubmitRef.current?.(s.cash, Date.now() - s.startedAt);
       }
 
       // Throttled React HUD updates (only on integer change)
@@ -570,7 +572,7 @@ export function TruckSimulator({ onScoreSubmit, paused = false }: PlayableGamePr
       if (s.hull <= 0 || (s.fuel <= 0 && Math.abs(s.speed) < 3)) {
         setPhase('over');
         arcadeAudio.playGameOver();
-        onScoreSubmit?.(s.cash, Date.now() - s.startedAt);
+        onScoreSubmitRef.current?.(s.cash, Date.now() - s.startedAt);
         return;
       }
 
@@ -580,7 +582,7 @@ export function TruckSimulator({ onScoreSubmit, paused = false }: PlayableGamePr
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, upgrades, onScoreSubmit]);
+  }, [phase, upgrades]);
 
   const bindTouchHold = (key: 'up' | 'down' | 'left' | 'right') => ({
     onPointerDown: () => {

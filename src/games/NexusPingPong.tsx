@@ -38,6 +38,10 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
   slotRef.current = multiplayer?.mySlot ?? 1;
   const pausedRef = useRef(paused);
   pausedRef.current = !isUniversalMp && paused;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
 
   const stateRef = useRef({
     p1Y: H / 2 - PADDLE_H / 2,
@@ -134,8 +138,9 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
 
   // Subscribe to Universal Multiplayer Ping Pong frames
   useEffect(() => {
-    if (!isUniversalMp || !multiplayer) return;
-    const unsub = multiplayer.subscribeGameEvents((_from, _slot, raw) => {
+    const mp = multiplayerRef.current;
+    if (!isUniversalMp || !mp) return;
+    const unsub = mp.subscribeGameEvents((_from, _slot, raw) => {
       const ev = raw as Record<string, unknown>;
       if (!ev || typeof ev !== 'object') return;
       if (ev.kind === 'pong_state') {
@@ -169,20 +174,19 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
         const bestR = typeof ev.bestRally === 'number' ? ev.bestRally : s.bestRally;
         const winSlot = Number(ev.winnerSlot);
         const iWon = winSlot === slotRef.current;
-        setWinner(iWon ? 'You' : multiplayer.opponent?.username || String(ev.winner || 'Opponent'));
+        setWinner(iWon ? 'You' : multiplayerRef.current?.opponent?.username || String(ev.winner || 'Opponent'));
         setPhase('over');
         if (iWon) {
           arcadeAudio.playWin();
-          onScoreSubmit?.((slotRef.current === 2 ? s.right : s.left) * 120 + bestR * 20 + 250, Date.now() - s.startedAt);
+          onScoreSubmitRef.current?.((slotRef.current === 2 ? s.right : s.left) * 120 + bestR * 20 + 250, Date.now() - s.startedAt);
         } else {
           arcadeAudio.playGameOver();
-          onScoreSubmit?.((slotRef.current === 2 ? s.right : s.left) * 100 + bestR * 15, Date.now() - s.startedAt);
+          onScoreSubmitRef.current?.((slotRef.current === 2 ? s.right : s.left) * 100 + bestR * 15, Date.now() - s.startedAt);
         }
       }
     });
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isUniversalMp, multiplayer]);
+  }, [isUniversalMp, multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -485,10 +489,11 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           s.right += 1;
           setScores({ left: s.left, right: s.right });
           arcadeAudio.playPongPoint(false);
-          if (mode === 'online' && multiplayer) {
-            multiplayer.sendStateSnapshot({
+          const mp = multiplayerRef.current;
+          if (mode === 'online' && mp) {
+            mp.sendStateSnapshot({
               kind: 'pong_snapshot',
-              seed: multiplayer.matchSeed,
+              seed: mp.matchSeed,
               left: s.left,
               right: s.right,
               bestRally: s.bestRally,
@@ -497,16 +502,16 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           if (s.right >= WIN_SCORE) {
             const winName =
               mode === 'online'
-                ? multiplayer?.opponent?.username || 'Player 2'
+                ? mp?.opponent?.username || 'Player 2'
                 : mode === 'ai'
                   ? `NEXUS ${difficulty.toUpperCase()} AI`
                   : 'Player 2';
             setWinner(winName);
             setPhase('over');
             arcadeAudio.playGameOver();
-            onScoreSubmit?.(s.left * 100 + s.bestRally * 15, Date.now() - s.startedAt);
-            if (mode === 'online' && multiplayer) {
-              multiplayer.sendGameEvent({
+            onScoreSubmitRef.current?.(s.left * 100 + s.bestRally * 15, Date.now() - s.startedAt);
+            if (mode === 'online' && mp) {
+              mp.sendGameEvent({
                 kind: 'pong_over',
                 winner: winName,
                 winnerSlot: 2,
@@ -514,7 +519,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
                 right: s.right,
                 bestRally: s.bestRally,
               });
-              multiplayer.reportMatchResult('loss');
+              mp.reportMatchResult('loss');
             }
             return;
           }
@@ -523,10 +528,11 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
           s.left += 1;
           setScores({ left: s.left, right: s.right });
           arcadeAudio.playPongPoint(true);
-          if (mode === 'online' && multiplayer) {
-            multiplayer.sendStateSnapshot({
+          const mp = multiplayerRef.current;
+          if (mode === 'online' && mp) {
+            mp.sendStateSnapshot({
               kind: 'pong_snapshot',
-              seed: multiplayer.matchSeed,
+              seed: mp.matchSeed,
               left: s.left,
               right: s.right,
               bestRally: s.bestRally,
@@ -538,9 +544,9 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
             setPhase('over');
             arcadeAudio.playWin();
             const bonus = difficulty === 'hard' ? 400 : difficulty === 'medium' ? 250 : 150;
-            onScoreSubmit?.(s.left * 120 + s.bestRally * 20 + bonus, Date.now() - s.startedAt);
-            if (mode === 'online' && multiplayer) {
-              multiplayer.sendGameEvent({
+            onScoreSubmitRef.current?.(s.left * 120 + s.bestRally * 20 + bonus, Date.now() - s.startedAt);
+            if (mode === 'online' && mp) {
+              mp.sendGameEvent({
                 kind: 'pong_over',
                 winner: 'Player 1',
                 winnerSlot: 1,
@@ -548,7 +554,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
                 right: s.right,
                 bestRally: s.bestRally,
               });
-              multiplayer.reportMatchResult('win');
+              mp.reportMatchResult('win');
             }
             return;
           }
@@ -563,11 +569,12 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
       s.trail.push({ x: s.ballX, y: s.ballY });
       if (s.trail.length > 10) s.trail.shift();
 
-      if (mode === 'online' && multiplayer) {
+      const mp = multiplayerRef.current;
+      if (mode === 'online' && mp) {
         netSyncAccum += dt;
         if (netSyncAccum >= 0.025) {
           netSyncAccum = 0;
-          multiplayer.sendGameEvent(
+          mp.sendGameEvent(
             slotRef.current === 1
               ? {
                   kind: 'pong_state',
@@ -593,7 +600,7 @@ export function NexusPingPong({ onScoreSubmit, multiplayer, paused = false }: Pl
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, difficulty, mode, multiplayer, onScoreSubmit]);
+  }, [phase, difficulty, mode]);
 
   function handlePointerMove(clientY: number) {
     if (pausedRef.current) return;

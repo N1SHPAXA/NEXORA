@@ -87,6 +87,10 @@ export function CarRacing({ onScoreSubmit, multiplayer, paused = false }: Playab
 
   const pausedRef = useRef(paused);
   const pauseStartedRef = useRef<number | null>(null);
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   useEffect(() => {
     if (paused && !pausedRef.current) {
       pauseStartedRef.current = Date.now();
@@ -389,10 +393,11 @@ export function CarRacing({ onScoreSubmit, multiplayer, paused = false }: Playab
       const targetWp = wps[s.pWp];
       if (Math.hypot(s.px - targetWp[0], s.py - targetWp[1]) < 56) {
         s.pWp = (s.pWp + 1) % wps.length;
-        if (multiplayer) {
+        const mp = multiplayerRef.current;
+        if (mp) {
           const racePts = (s.pLap - 1) * 350 + (s.pWp === 0 ? wps.length : s.pWp) * 50;
-          multiplayer.reportScore(racePts, false);
-          multiplayer.sendGameEvent({
+          mp.reportScore(racePts, false);
+          mp.sendGameEvent({
             kind: 'progress',
             detail: `Lap ${s.pLap}/3 · P${rank}`,
           });
@@ -405,7 +410,7 @@ export function CarRacing({ onScoreSubmit, multiplayer, paused = false }: Playab
             setPhase('over');
             arcadeAudio.playWin();
             const pts = Math.max(200, (5 - rank) * 350 - Math.floor(totalMs / 100));
-            onScoreSubmit?.(pts, totalMs);
+            onScoreSubmitRef.current?.(pts, totalMs);
             return;
           }
           s.pLap += 1;
@@ -434,7 +439,7 @@ export function CarRacing({ onScoreSubmit, multiplayer, paused = false }: Playab
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, trackIdx, onScoreSubmit, multiplayer]);
+  }, [phase, trackIdx]);
 
   const bindTouchHold = (key: 'up' | 'down' | 'left' | 'right' | 'boost') => ({
     onPointerDown: () => {

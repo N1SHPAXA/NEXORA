@@ -31,6 +31,10 @@ export function FootballPenalty({ onScoreSubmit, multiplayer, paused = false }: 
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const resolveTimerRef = useRef<number | null>(null);
   const rngRef = useRef<() => number>(
     multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
@@ -217,9 +221,10 @@ export function FootballPenalty({ onScoreSubmit, multiplayer, paused = false }: 
               arcadeAudio.playScore();
             }
 
-            if (multiplayer) {
-              multiplayer.reportScore(s.goals * 200, false);
-              multiplayer.sendGameEvent({
+            const mp = multiplayerRef.current;
+            if (mp) {
+              mp.reportScore(s.goals * 200, false);
+              mp.sendGameEvent({
                 kind: 'progress',
                 detail: `Kick ${s.round}/5 · ${s.goals}G`,
               });
@@ -232,7 +237,7 @@ export function FootballPenalty({ onScoreSubmit, multiplayer, paused = false }: 
                 setPhase('over');
                 if (s.goals >= 3) arcadeAudio.playWin();
                 else arcadeAudio.playGameOver();
-                onScoreSubmit?.(s.goals * 200, Date.now() - s.startedAt);
+                onScoreSubmitRef.current?.(s.goals * 200, Date.now() - s.startedAt);
               } else {
                 s.round += 1;
                 setRound(s.round);
@@ -382,7 +387,7 @@ export function FootballPenalty({ onScoreSubmit, multiplayer, paused = false }: 
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, difficulty, onScoreSubmit, multiplayer]);
+  }, [phase, difficulty]);
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">

@@ -544,7 +544,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
                     maxLength={64}
                     value={platformName}
                     onChange={(e) => setPlatformName(e.target.value)}
-                    placeholder="Aqueous Chess"
+                    placeholder="Nepexox"
                     className="w-full rounded-lg border border-white/10 bg-[#101320] px-3 py-2 text-xs text-white focus:border-violet-400 focus:outline-none"
                   />
                 </div>
@@ -556,7 +556,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
                     type="text"
                     value={platformSlug}
                     onChange={(e) => setPlatformSlug(e.target.value)}
-                    placeholder="aqueous-chess"
+                    placeholder="nepexox"
                     className="w-full rounded-lg border border-white/10 bg-[#101320] px-3 py-2 text-xs text-white focus:border-violet-400 focus:outline-none"
                   />
                 </div>
@@ -596,7 +596,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
                     type="text"
                     value={firebaseProjectId}
                     onChange={(e) => setFirebaseProjectId(e.target.value)}
-                    placeholder="aqueous-chess-6bpf3"
+                    placeholder="nepexox-firebase-project-id"
                     className="w-full rounded-lg border border-white/10 bg-[#101320] px-3 py-2 text-xs text-white focus:border-violet-400 focus:outline-none"
                   />
                 </div>
@@ -696,7 +696,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onGoCreator }: P
                 type="text"
                 value={mintTarget}
                 onChange={(e) => setMintTarget(e.target.value)}
-                placeholder="Target slug (e.g. aqueous-chess)"
+                placeholder="Target slug (e.g. nepexox)"
                 className="w-full rounded-lg border border-white/10 bg-[#101320] px-2.5 py-1.5 text-xs text-white focus:border-violet-400 focus:outline-none"
               />
               <button

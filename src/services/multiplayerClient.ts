@@ -1,4 +1,4 @@
-import { getAuthToken } from './api';
+import { getApiBaseUrl, getAuthToken } from './api';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import type { GameInviteNotification, RoomStateSnapshot, RoomVisibility } from '../types';
 
@@ -63,14 +63,27 @@ function saveStoredReconnect(info: StoredReconnectInfo | null) {
 }
 
 function resolveWebSocketUrl(token: string | null): string {
-  const envWsBase = (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
-  const envApiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
   const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-  if (envWsBase) {
-    return `${envWsBase}/ws/nexus${qs}`;
+  const winWs =
+    typeof window !== 'undefined'
+      ? (window as Window & { __NEXUS_WS_BASE__?: unknown }).__NEXUS_WS_BASE__
+      : undefined;
+  const metaWs =
+    typeof document !== 'undefined'
+      ? document.querySelector('meta[name="nexus-ws-base"]')?.getAttribute('content')
+      : undefined;
+  const rawWs =
+    (typeof winWs === 'string' && winWs.trim()) ||
+    (metaWs && metaWs.trim()) ||
+    (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim() ||
+    '';
+  const cleanWs = rawWs.replace(/\/+$/, '');
+  if (cleanWs && /^wss?:\/\//i.test(cleanWs)) {
+    return `${cleanWs}/ws/nexus${qs}`;
   }
-  if (envApiBase && /^https?:\/\//i.test(envApiBase)) {
-    const wsBase = envApiBase.replace(/^http/i, 'ws');
+  const apiBase = getApiBaseUrl();
+  if (apiBase && /^https?:\/\//i.test(apiBase)) {
+    const wsBase = apiBase.replace(/^http/i, 'ws');
     return `${wsBase}/ws/nexus${qs}`;
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

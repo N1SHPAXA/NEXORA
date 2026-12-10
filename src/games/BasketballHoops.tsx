@@ -26,6 +26,10 @@ export function BasketballHoops({ onScoreSubmit, multiplayer, paused = false }: 
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const rngRef = useRef<() => number>(
     multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
   );
@@ -279,7 +283,7 @@ export function BasketballHoops({ onScoreSubmit, multiplayer, paused = false }: 
       if (s.timeLeft <= 0) {
         setPhase('over');
         arcadeAudio.playWin();
-        onScoreSubmit?.(s.score * 50, 60000);
+        onScoreSubmitRef.current?.(s.score * 50, 60000);
         return;
       }
 
@@ -381,9 +385,10 @@ export function BasketballHoops({ onScoreSubmit, multiplayer, paused = false }: 
           setScore(s.score);
           setStreak(s.streak);
           arcadeAudio.playCombo(s.streak);
-          if (multiplayer) {
-            multiplayer.reportScore(s.score * 50, false);
-            multiplayer.sendGameEvent({
+          const mp = multiplayerRef.current;
+          if (mp) {
+            mp.reportScore(s.score * 50, false);
+            mp.sendGameEvent({
               kind: 'progress',
               detail: s.streak >= 2 ? `Fireball x${s.streak}` : `${Math.ceil(s.timeLeft)}s left`,
             });
@@ -404,7 +409,7 @@ export function BasketballHoops({ onScoreSubmit, multiplayer, paused = false }: 
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit, multiplayer]);
+  }, [phase]);
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">

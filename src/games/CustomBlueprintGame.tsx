@@ -40,6 +40,10 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, multiplayer, pau
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   useEffect(() => {
     if (paused) {
       pointerRef.current.active = false;
@@ -92,7 +96,8 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, multiplayer, pau
   }, []);
 
   useEffect(() => {
-    const rng = multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random;
+    const mp = multiplayerRef.current;
+    const rng = mp ? createSeededRng(mp.matchSeed) : Math.random;
     const mult = blueprint.specialRule === 'double_points' ? 2 : 1;
     const turboBoost = blueprint.specialRule === 'turbo' ? 1.38 : 1;
     const diffMult = blueprint.difficulty === 'hard' ? 1.35 : blueprint.difficulty === 'easy' ? 0.8 : 1;
@@ -176,7 +181,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, multiplayer, pau
       setStatus(won ? 'won' : 'lost');
       if (won) arcadeAudio.playWin();
       else arcadeAudio.playGameOver();
-      if (state.score > 0) onScoreSubmit?.(state.score);
+      if (state.score > 0) onScoreSubmitRef.current?.(state.score);
     }
 
     function damagePlayer() {
@@ -193,9 +198,10 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, multiplayer, pau
       state.score += pts * mult;
       setScore(state.score);
       arcadeAudio.playScore();
-      if (multiplayer) {
-        multiplayer.reportScore(state.score, false);
-        multiplayer.sendGameEvent({
+      const mp = multiplayerRef.current;
+      if (mp) {
+        mp.reportScore(state.score, false);
+        mp.sendGameEvent({
           kind: 'progress',
           detail: `${state.score}/${blueprint.targetScore} pts`,
         });
@@ -534,7 +540,7 @@ export function CustomBlueprintGame({ blueprint, onScoreSubmit, multiplayer, pau
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [blueprint, runSeed, onScoreSubmit, multiplayer]);
+  }, [blueprint, runSeed, multiplayer?.roomCode, multiplayer?.matchSeed]);
 
   const setHold = (k: string, down: boolean) => {
     keysRef.current[k] = down;

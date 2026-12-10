@@ -396,14 +396,17 @@ db.exec(`
 
 try {
   db.prepare(
+    `DELETE FROM trusted_firebase_projects WHERE id = 'fbp_aqueous_chess' OR project_id = 'aqueous-chess-6bpf3'`
+  ).run();
+  db.prepare(
     `INSERT OR IGNORE INTO trusted_firebase_projects (id, owner_id, project_id, auth_domain, label, status, created_at)
      VALUES (?, ?, ?, ?, ?, 'active', ?)`
   ).run(
-    'fbp_aqueous_chess',
+    'fbp_nepexox',
     'system',
-    'aqueous-chess-6bpf3',
-    'aqueous-chess-6bpf3.firebaseapp.com',
-    'Aqueous Chess Firebase Auth',
+    'nepexox',
+    'nepexox.firebaseapp.com',
+    'Nepexox Firebase Auth',
     new Date().toISOString()
   );
 } catch {

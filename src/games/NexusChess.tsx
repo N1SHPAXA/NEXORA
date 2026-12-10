@@ -144,6 +144,10 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
   const timeoutHandledRef = useRef(false);
   const difficultyRef = useRef(difficulty);
   difficultyRef.current = difficulty;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const onScoreSubmitRef = useRef(onScoreSubmit);
   onScoreSubmitRef.current = onScoreSubmit;
 
@@ -244,7 +248,7 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
       [posKey]: (posCountsRef.current[posKey] || 0) + 1,
     };
 
-    const nextHistory = [...history, notation];
+    const nextHistory = [...historyRef.current, notation];
     setGameState(next);
     setLastMove(m);
     setSelected(null);
@@ -329,8 +333,9 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
 
   // Subscribe to online Chess events
   useEffect(() => {
-    if (!isOnline || !multiplayer) return;
-    const unsub = multiplayer.subscribeGameEvents((_from, _slot, raw) => {
+    const mp = multiplayerRef.current;
+    if (!isOnline || !mp) return;
+    const unsub = mp.subscribeGameEvents((_from, _slot, raw) => {
       const ev = raw as Record<string, unknown>;
       if (!ev || typeof ev !== 'object') return;
       if (ev.kind === 'chess_move' && ev.move) {
@@ -355,7 +360,7 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
           commitMoveRef.current(verified, current, true);
         }
       } else if (ev.kind === 'chess_resign') {
-        setResult(`${multiplayer.opponent?.username || 'Opponent'} resigned — You Win!`);
+        setResult(`${multiplayerRef.current?.opponent?.username || 'Opponent'} resigned — You Win!`);
         arcadeAudio.playWin();
         onScoreSubmitRef.current?.(900, Date.now() - startTimeRef.current);
       } else if (ev.kind === 'chess_draw_offer') {
@@ -370,7 +375,7 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
       }
     });
     return () => unsub();
-  }, [isOnline, multiplayer, myOnlineColor]);
+  }, [isOnline, multiplayer?.roomCode, multiplayer?.matchSeed, myOnlineColor]);
 
   // Pure clock tick
   useEffect(() => {
@@ -395,15 +400,25 @@ export function NexusChess({ onScoreSubmit, multiplayer, paused = false }: Playa
       const winnerColor = timedOutColor === 'w' ? 'Black' : 'White';
       setResult(`Time Out — ${winnerColor} wins!`);
       const iWon = (timedOutColor === 'w' ? 'b' : 'w') === (isOnline ? myOnlineColor : playerColor);
+      const mp = multiplayerRef.current;
       if (iWon) {
         arcadeAudio.playWin();
-        if (isOnline) multiplayer?.reportMatchResult('win');
+        const pts = isOnline
+          ? 1000
+          : difficultyRef.current === 'master'
+            ? 1200
+            : difficultyRef.current === 'tactical'
+              ? 750
+              : 400;
+        onScoreSubmitRef.current?.(pts, Date.now() - startTimeRef.current);
+        if (isOnline) mp?.reportMatchResult('win');
       } else {
         arcadeAudio.playGameOver();
-        if (isOnline) multiplayer?.reportMatchResult('loss');
+        onScoreSubmitRef.current?.(100, Date.now() - startTimeRef.current);
+        if (isOnline) mp?.reportMatchResult('loss');
       }
     }
-  }, [timers.w, timers.b, started, result, isOnline, myOnlineColor, playerColor, multiplayer]);
+  }, [timers.w, timers.b, started, result, isOnline, myOnlineColor, playerColor]);
 
   // AI Turn (solo vs AI)
   useEffect(() => {

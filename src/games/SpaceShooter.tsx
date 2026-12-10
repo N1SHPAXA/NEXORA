@@ -50,6 +50,10 @@ export function SpaceShooter({ onScoreSubmit, multiplayer, paused = false }: Pla
   const [score, setScore] = useState(0);
   const [wave, setWave] = useState(1);
   const [hp, setHp] = useState(100);
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const rngRef = useRef<() => number>(
     multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
   );
@@ -418,9 +422,7 @@ export function SpaceShooter({ onScoreSubmit, multiplayer, paused = false }: Pla
               if (en.hp <= 0) {
                 s.score += en.kind === 'boss' ? 350 : 40;
                 setScore(s.score);
-                if (multiplayer) {
-                  multiplayer.reportScore(s.score, false);
-                }
+                multiplayerRef.current?.reportScore(s.score, false);
                 spawnExplosion(
                   en.x,
                   en.y,
@@ -475,7 +477,7 @@ export function SpaceShooter({ onScoreSubmit, multiplayer, paused = false }: Pla
       if (s.hp <= 0) {
         setPhase('over');
         arcadeAudio.playGameOver();
-        onScoreSubmit?.(s.score, Date.now() - s.startedAt);
+        onScoreSubmitRef.current?.(s.score, Date.now() - s.startedAt);
         return;
       }
 
@@ -483,9 +485,7 @@ export function SpaceShooter({ onScoreSubmit, multiplayer, paused = false }: Pla
         s.wave += 1;
         setWave(s.wave);
         spawnWave(s.wave);
-        if (multiplayer) {
-          multiplayer.sendGameEvent({ kind: 'progress', detail: `Stage ${s.wave}` });
-        }
+        multiplayerRef.current?.sendGameEvent({ kind: 'progress', detail: `Stage ${s.wave}` });
       }
 
       drawSpace(now);
@@ -494,7 +494,7 @@ export function SpaceShooter({ onScoreSubmit, multiplayer, paused = false }: Pla
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit, multiplayer]);
+  }, [phase]);
 
   function movePointer(clientX: number, clientY: number) {
     if (pausedRef.current) return;

@@ -43,6 +43,10 @@ export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: 
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const rngRef = useRef<() => number>(
     multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
   );
@@ -307,7 +311,7 @@ export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: 
         setPhase('over');
         saveBest(s.score);
         arcadeAudio.playGameOver();
-        onScoreSubmit?.(s.score * 20, Date.now() - s.startedAt);
+        onScoreSubmitRef.current?.(s.score * 20, Date.now() - s.startedAt);
         return;
       }
 
@@ -320,7 +324,7 @@ export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: 
             setPhase('over');
             saveBest(s.score);
             arcadeAudio.playGameOver();
-            onScoreSubmit?.(s.score * 20, Date.now() - s.startedAt);
+            onScoreSubmitRef.current?.(s.score * 20, Date.now() - s.startedAt);
             return;
           }
         }
@@ -330,7 +334,7 @@ export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: 
           g.starTaken = true;
           s.score += 3;
           setScore(s.score);
-          if (multiplayer) multiplayer.reportScore(s.score * 20, false);
+          multiplayerRef.current?.reportScore(s.score * 20, false);
           for (let i = 0; i < 10; i++) {
             s.puffs.push({
               x: g.x + 28 + (Math.random() - 0.5) * 14,
@@ -353,9 +357,10 @@ export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: 
             s.level = nextLvl;
             setLevel(nextLvl);
           }
-          if (multiplayer) {
-            multiplayer.reportScore(s.score * 20, false);
-            multiplayer.sendGameEvent({ kind: 'progress', detail: `Stage ${nextLvl}` });
+          const mp = multiplayerRef.current;
+          if (mp) {
+            mp.reportScore(s.score * 20, false);
+            mp.sendGameEvent({ kind: 'progress', detail: `Stage ${nextLvl}` });
           }
           arcadeAudio.playScore();
         }
@@ -373,7 +378,7 @@ export function FlappyChallenge({ onScoreSubmit, multiplayer, paused = false }: 
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit, multiplayer]);
+  }, [phase]);
 
   const medal = score >= 35 ? 'Platinum' : score >= 20 ? 'Gold' : score >= 10 ? 'Silver' : 'Bronze';
 

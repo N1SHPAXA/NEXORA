@@ -13,12 +13,34 @@ export function onUnauthorizedResponse(handler: (() => void) | null) {
   unauthorizedHandler = handler;
 }
 
-const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
+function normalizeBaseUrl(raw?: string | null): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return '';
+}
+
+export function getApiBaseUrl(): string {
+  if (typeof window !== 'undefined') {
+    const winCfg = (window as Window & { __NEXUS_API_BASE__?: unknown }).__NEXUS_API_BASE__;
+    if (typeof winCfg === 'string') {
+      const normalized = normalizeBaseUrl(winCfg);
+      if (normalized) return normalized;
+    }
+    if (typeof document !== 'undefined') {
+      const meta = document.querySelector('meta[name="nexus-api-base"]')?.getAttribute('content');
+      const normalized = normalizeBaseUrl(meta);
+      if (normalized) return normalized;
+    }
+  }
+  return normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL as string | undefined);
+}
 
 export function resolveApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  return RAW_API_BASE ? `${RAW_API_BASE}${cleanPath}` : cleanPath;
+  const base = getApiBaseUrl();
+  return base ? `${base}${cleanPath}` : cleanPath;
 }
 
 export async function apiRequest<T>(
@@ -71,6 +93,12 @@ export async function apiRequest<T>(
       }
     } catch {
       if (res.ok) {
+        const trimmedOk = rawText.trim();
+        if (trimmedOk.startsWith('<')) {
+          throw new Error(
+            `Unexpected HTML response from server for ${path}. Ensure the NEXUS backend server is serving /api routes.`
+          );
+        }
         throw new Error(`Invalid JSON response from server (${res.status}).`);
       }
     }

@@ -171,7 +171,7 @@ app.set('trust proxy', 1);
 const EXPLICIT_CORS_ORIGINS = new Set(
   String(process.env.CORS_ALLOWED_ORIGIN || '')
     .split(',')
-    .map((s) => s.trim().toLowerCase())
+    .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
     .filter(Boolean)
 );
 
@@ -181,8 +181,16 @@ app.use('/api', (req, res, next) => {
     let allow = false;
     try {
       const originUrl = new URL(origin);
-      const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
-      if (originUrl.host.toLowerCase() === hostHeader || EXPLICIT_CORS_ORIGINS.has(origin.toLowerCase())) {
+      const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const normalizedOrigin = origin.replace(/\/+$/, '').toLowerCase();
+      if (
+        originUrl.host.toLowerCase() === hostHeader ||
+        EXPLICIT_CORS_ORIGINS.has('*') ||
+        EXPLICIT_CORS_ORIGINS.has(normalizedOrigin)
+      ) {
         allow = true;
       }
     } catch {
@@ -818,7 +826,8 @@ app.get('/api/auth/me', (req: AuthedRequest, res) => {
 
 app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), (req: AuthedRequest, res) => {
   const user = req.user!;
-  const bioRaw = sanitizeString(req.body?.bio, 240);
+  const bioRaw =
+    req.body?.bio !== undefined ? sanitizeString(req.body.bio, 240) : user.bio;
   const { clean: bio } = moderateText(bioRaw, 'strict');
 
   let updatedUsername = user.username;
@@ -1766,7 +1775,7 @@ app.post('/api/nepexo/platforms', requireAuth, rateLimit('nepexo_platform_create
   }
   const platformSlug = normalizePlatformSlug(req.body?.platformSlug || nameMod.clean, '');
   if (!platformSlug || platformSlug === DEFAULT_PLATFORM_SLUG) {
-    res.status(400).json({ error: 'Please provide a unique platform slug (e.g. aqueous-chess).' });
+    res.status(400).json({ error: 'Please provide a unique platform slug (e.g. nepexox).' });
     return;
   }
   const existingSlug = db
@@ -2567,18 +2576,13 @@ async function start() {
   });
 
   const distDir = path.resolve(process.cwd(), 'dist');
+  const distIndex = path.join(distDir, 'index.html');
   const shouldServeBuiltDist =
     process.env.NODE_ENV === 'production' ||
-    (process.env.SERVE_DIST === 'true' && fs.existsSync(distDir));
+    process.env.SERVE_DIST === 'true' ||
+    (process.env.NODE_ENV !== 'development' && fs.existsSync(distIndex));
 
-  if (!shouldServeBuiltDist) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
+  const mountProductionStatic = () => {
     const srcAssetsDir = path.resolve(process.cwd(), 'src/assets');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir, { index: 'index.html', maxAge: '1h' }));
@@ -2595,18 +2599,53 @@ async function start() {
         res.status(404).send('Asset not found');
         return;
       }
-      const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
+      if (fs.existsSync(distIndex)) {
+        res.sendFile(distIndex);
       } else {
         res.status(503).send('NEXUS frontend build (dist/index.html) not found. Run npm run build.');
       }
     });
+  };
+
+  if (!shouldServeBuiltDist) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch (err) {
+      if (fs.existsSync(distIndex)) {
+        console.warn('Vite dev middleware unavailable; serving production dist/ bundle instead.');
+        mountProductionStatic();
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    mountProductionStatic();
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`NEXUS Arcade platform running at http://0.0.0.0:${PORT}`);
+  let cliPort = 0;
+  let cliHost = '';
+  for (let i = 2; i < process.argv.length; i++) {
+    const arg = process.argv[i];
+    if (arg === '--port' && process.argv[i + 1]) {
+      cliPort = Number(process.argv[++i]) || 0;
+    } else if (arg.startsWith('--port=')) {
+      cliPort = Number(arg.slice(7)) || 0;
+    } else if (arg === '--host' && process.argv[i + 1]) {
+      cliHost = process.argv[++i];
+    } else if (arg.startsWith('--host=')) {
+      cliHost = arg.slice(7);
+    }
+  }
+
+  const PORT = cliPort || Number(process.env.PORT) || 3000;
+  const HOST = cliHost || process.env.HOST || '0.0.0.0';
+  server.listen(PORT, HOST, () => {
+    console.log(`NEXUS Arcade platform running at http://${HOST}:${PORT}`);
   });
 }
 

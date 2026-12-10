@@ -332,6 +332,18 @@ export function GameDetailView({
     [game.id]
   );
 
+  const mpMe = activeRoom?.players.find((p) => p.userId === hub.sessionUserId) || null;
+  const mpOpp = activeRoom?.players.find((p) => p.userId !== hub.sessionUserId) || null;
+  const mpMeSlot = mpMe?.slot || 1;
+  const mpOppUserId = mpOpp?.userId || '';
+  const mpOppUsername = mpOpp?.username || '';
+  const mpOppRating = mpOpp?.skillRating ?? 1000;
+  const mpOppReady = mpOpp?.ready ?? false;
+  const mpOppScore = mpOpp?.score ?? 0;
+  const mpOppFinished = mpOpp?.finished ?? false;
+  const mpOppConnected = mpOpp?.connected ?? true;
+  const mpOppIsHost = mpOpp?.isHost ?? (mpMeSlot !== 1);
+
   const mpContext = useMemo<MultiplayerMatchContext | null>(() => {
     if (
       playMode !== 'multiplayer' ||
@@ -340,15 +352,28 @@ export function GameDetailView({
     ) {
       return null;
     }
-    const me = activeRoom.players.find((p) => p.userId === hub.sessionUserId);
-    const opponent = activeRoom.players.find((p) => p.userId !== hub.sessionUserId) || null;
+    const opponent = mpOppUserId
+      ? {
+          userId: mpOppUserId,
+          username: mpOppUsername,
+          slot: (mpMeSlot === 1 ? 2 : 1) as 1 | 2,
+          ready: mpOppReady,
+          score: mpOppScore,
+          finished: mpOppFinished,
+          connected: mpOppConnected,
+          isHost: mpOppIsHost,
+          skillRating: mpOppRating,
+        }
+      : null;
     return {
       roomCode: activeRoom.code,
       myUserId: hub.sessionUserId,
-      mySlot: me?.slot || 1,
+      mySlot: mpMeSlot,
       matchSeed: activeRoom.matchSeed,
       opponent,
-      latestState: activeRoom.latestState,
+      get latestState() {
+        return activeRoomRef.current?.latestState;
+      },
       sendGameEvent: (event: unknown) => multiplayerClient.sendGameEvent(event),
       subscribeGameEvents: (fn) => multiplayerClient.subscribeGameEvents(fn),
       sendStateSnapshot: (state: unknown) => multiplayerClient.sendStateSnapshot(state),
@@ -362,9 +387,11 @@ export function GameDetailView({
     activeRoom?.code,
     activeRoom?.status,
     activeRoom?.matchSeed,
-    activeRoom?.players,
-    activeRoom?.latestState,
     hub.sessionUserId,
+    mpMeSlot,
+    mpOppUserId,
+    mpOppUsername,
+    mpOppRating,
   ]);
 
   const related = allGames

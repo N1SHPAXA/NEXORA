@@ -114,6 +114,8 @@ export function CarParkingMaster({ onScoreSubmit, paused = false }: PlayableGame
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
 
   const keysRef = useRef<Record<string, boolean>>({});
   const stateRef = useRef({
@@ -264,7 +266,7 @@ export function CarParkingMaster({ onScoreSubmit, paused = false }: PlayableGame
             if (st.damage >= 3) {
               setPhase('crashed');
               arcadeAudio.playGameOver();
-              if (st.totalScore > 0) onScoreSubmit?.(st.totalScore);
+              if (st.totalScore > 0) onScoreSubmitRef.current?.(st.totalScore);
             }
           }
         }
@@ -293,7 +295,7 @@ export function CarParkingMaster({ onScoreSubmit, paused = false }: PlayableGame
             arcadeAudio.playWin();
             if (levelIdx + 1 >= LEVELS.length) {
               setPhase('won');
-              onScoreSubmit?.(st.totalScore, Math.round(st.elapsed * 1000));
+              onScoreSubmitRef.current?.(st.totalScore, Math.round(st.elapsed * 1000));
             } else {
               setPhase('parked');
             }
@@ -462,7 +464,7 @@ export function CarParkingMaster({ onScoreSubmit, paused = false }: PlayableGame
 
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [levelIdx, phase, onScoreSubmit]);
+  }, [levelIdx, phase]);
 
   const setHold = (key: string, down: boolean) => {
     keysRef.current[key] = down;

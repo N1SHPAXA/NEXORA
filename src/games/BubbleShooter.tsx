@@ -29,6 +29,10 @@ export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: Pl
   pausedRef.current = paused;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const rngRef = useRef<() => number>(
     multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
   );
@@ -213,7 +217,7 @@ export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: Pl
       if (bestR >= g.grid.length - 1) {
         setPhase('lost');
         arcadeAudio.playGameOver();
-        if (g.score > 0) onScoreSubmit?.(g.score);
+        if (g.score > 0) onScoreSubmitRef.current?.(g.score);
         return;
       }
 
@@ -277,9 +281,10 @@ export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: Pl
         const gained = popped * 20 + dropped * 40;
         g.score += gained;
         setScore(g.score);
-        if (multiplayer) {
-          multiplayer.reportScore(g.score, false);
-          multiplayer.sendGameEvent({ kind: 'progress', detail: `Stage ${g.stage}` });
+        const mp = multiplayerRef.current;
+        if (mp) {
+          mp.reportScore(g.score, false);
+          mp.sendGameEvent({ kind: 'progress', detail: `Stage ${g.stage}` });
         }
         arcadeAudio.playCombo(Math.min(10, popped + dropped));
       } else {
@@ -292,7 +297,7 @@ export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: Pl
         setScore(g.score);
         setPhase('won');
         arcadeAudio.playWin();
-        onScoreSubmit?.(g.score);
+        onScoreSubmitRef.current?.(g.score);
         return;
       }
 
@@ -303,7 +308,7 @@ export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: Pl
         if (lastRowOccupied) {
           setPhase('lost');
           arcadeAudio.playGameOver();
-          onScoreSubmit?.(g.score);
+          onScoreSubmitRef.current?.(g.score);
           return;
         }
         for (let r = g.grid.length - 1; r > 0; r--) {
@@ -532,7 +537,7 @@ export function BubbleShooter({ onScoreSubmit, multiplayer, paused = false }: Pl
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [onScoreSubmit, multiplayer]);
+  }, []);
 
   function updateAim(clientX: number, clientY: number) {
     if (pausedRef.current) return;

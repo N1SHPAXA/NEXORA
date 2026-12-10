@@ -1,11 +1,11 @@
 {
-  "projectId": "aqueous-chess-6bpf3",
-  "appId": "1:378090898289:web:f6491283aa1747e1082cd0",
-  "apiKey": "AIzaSyBh-2ZwhZP3H2tWPttuNJui7BA7Bo5ooZA",
-  "authDomain": "aqueous-chess-6bpf3.firebaseapp.com",
-  "firestoreDatabaseId": "(default)",
-  "storageBucket": "aqueous-chess-6bpf3.firebasestorage.app",
-  "messagingSenderId": "378090898289",
+  "projectId": "nepexox",
+  "appId": "1:301220412053:web:93126a4b2c88e71d90399c",
+  "apiKey": "AIzaSyAZRc8zFPkuNukGYyBK7di4N09LykkuTbU",
+  "authDomain": "nepexox.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-net-9358f751-33af-4522-bdd3-873e20a37f25",
+  "storageBucket": "nepexox.firebasestorage.app",
+  "messagingSenderId": "301220412053",
   "measurementId": "",
   "oAuthClientId": "",
   "recaptchaSiteKey": ""

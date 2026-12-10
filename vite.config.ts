@@ -2,9 +2,15 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import {fileURLToPath} from 'url';
 import {defineConfig} from 'vite';
 
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
 export default defineConfig(() => {
+  const rawApiBase = process.env.VITE_API_BASE_URL?.trim() || '';
+  const apiProxyTarget = /^https?:\/\//i.test(rawApiBase) ? rawApiBase : 'http://127.0.0.1:3000';
+
   return {
     plugins: [
       react(),
@@ -19,8 +25,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(ROOT_DIR, 'dist');
+          const srcAssets = path.resolve(ROOT_DIR, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -30,7 +36,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
       },
     },
     server: {
@@ -47,6 +53,17 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       port: 3000,
       allowedHosts: true as const,
+      proxy: {
+        '/api': {
+          target: apiProxyTarget,
+          changeOrigin: true,
+        },
+        '/ws': {
+          target: apiProxyTarget,
+          ws: true,
+          changeOrigin: true,
+        },
+      },
     },
   };
 });

@@ -38,6 +38,10 @@ export function SnakeArena({ onScoreSubmit, multiplayer, paused = false }: Playa
 
   const pausedRef = useRef(paused);
   const pauseStartedRef = useRef<number | null>(null);
+  const onScoreSubmitRef = useRef(onScoreSubmit);
+  onScoreSubmitRef.current = onScoreSubmit;
+  const multiplayerRef = useRef(multiplayer);
+  multiplayerRef.current = multiplayer;
   const rngRef = useRef<() => number>(
     multiplayer ? createSeededRng(multiplayer.matchSeed) : Math.random
   );
@@ -217,7 +221,7 @@ export function SnakeArena({ onScoreSubmit, multiplayer, paused = false }: Playa
               return nb;
             });
             arcadeAudio.playGameOver();
-            onScoreSubmit?.(s.score, Date.now() - s.startedAt);
+            onScoreSubmitRef.current?.(s.score, Date.now() - s.startedAt);
             return;
           }
 
@@ -237,9 +241,10 @@ export function SnakeArena({ onScoreSubmit, multiplayer, paused = false }: Playa
               arcadeAudio.playCombo(s.level);
             }
 
-            if (multiplayer) {
-              multiplayer.reportScore(s.score, false);
-              multiplayer.sendGameEvent({
+            const mp = multiplayerRef.current;
+            if (mp) {
+              mp.reportScore(s.score, false);
+              mp.sendGameEvent({
                 kind: 'progress',
                 detail: `Lv.${s.level} · Len ${s.snake.length}`,
               });
@@ -261,9 +266,7 @@ export function SnakeArena({ onScoreSubmit, multiplayer, paused = false }: Playa
             setScore(s.score);
             spawnParticles(head[0], head[1], '#F59E0B');
             s.bonusFood = null;
-            if (multiplayer) {
-              multiplayer.reportScore(s.score, false);
-            }
+            multiplayerRef.current?.reportScore(s.score, false);
             arcadeAudio.playWin();
           } else {
             s.snake.pop();
@@ -402,7 +405,7 @@ export function SnakeArena({ onScoreSubmit, multiplayer, paused = false }: Playa
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, onScoreSubmit, multiplayer]);
+  }, [phase]);
 
   return (
     <div className="flex flex-col items-center gap-3 w-full">
