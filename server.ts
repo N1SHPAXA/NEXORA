@@ -3,11 +3,14 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import { initializeApp as initFirebaseAdmin, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
 import { db } from './server/db.ts';
 import { seedDatabase } from './server/seed.ts';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 import {
   setupMultiplayerHub,
   isBlockedEitherWay,
@@ -59,7 +62,7 @@ let fbAdminAuth: AdminAuth | null = null;
 const extAdminAuthCache = new Map<string, AdminAuth>();
 
 try {
-  const fbCfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  const fbCfgPath = path.resolve(ROOT_DIR, 'firebase-applet-config.json');
   if (fs.existsSync(fbCfgPath)) {
     const raw = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8')) as Record<string, string>;
     if (raw.projectId && raw.projectId !== 'remixed-project-id') {
@@ -962,55 +965,66 @@ function getUserFavSet(userId?: string): Set<string> {
 }
 
 app.get('/api/games', (req: AuthedRequest, res) => {
-  const search = sanitizeString(req.query.q, 64).toLowerCase();
-  const category = sanitizeString(req.query.category, 32);
-  const mine = req.query.mine === 'true';
-  const favoritesOnly = req.query.favorites === 'true';
+  try {
+    const search = sanitizeString(req.query.q, 64).toLowerCase();
+    const category = sanitizeString(req.query.category, 32);
+    const mine = req.query.mine === 'true';
+    const favoritesOnly = req.query.favorites === 'true';
 
-  const favSet = getUserFavSet(req.user?.id);
+    const favSet = getUserFavSet(req.user?.id);
 
-  let rows: Array<Record<string, unknown>>;
-  if (mine) {
-    if (!req.user) {
-      res.status(401).json({ error: 'Authentication required to access your saved games.' });
-      return;
+    let rows: Array<Record<string, unknown>>;
+    if (mine) {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required to access your saved games.' });
+        return;
+      }
+      rows = db
+        .prepare('SELECT * FROM games WHERE creator_id = ? ORDER BY updated_at DESC')
+        .all(req.user.id) as Array<Record<string, unknown>>;
+    } else {
+      rows = db
+        .prepare('SELECT * FROM games WHERE is_published = 1 ORDER BY featured_rank ASC, plays_count DESC, created_at DESC')
+        .all() as Array<Record<string, unknown>>;
+      if (rows.length === 0) {
+        seedDatabase();
+        rows = db
+          .prepare('SELECT * FROM games WHERE is_published = 1 ORDER BY featured_rank ASC, plays_count DESC, created_at DESC')
+          .all() as Array<Record<string, unknown>>;
+      }
     }
-    rows = db
-      .prepare('SELECT * FROM games WHERE creator_id = ? ORDER BY updated_at DESC')
-      .all(req.user.id) as Array<Record<string, unknown>>;
-  } else {
-    rows = db
-      .prepare('SELECT * FROM games WHERE is_published = 1 ORDER BY featured_rank ASC, plays_count DESC, created_at DESC')
-      .all() as Array<Record<string, unknown>>;
-  }
 
-  let games = rows.map((r) => formatGameRow(r, favSet));
+    let games = rows.map((r) => formatGameRow(r, favSet));
 
-  if (favoritesOnly) {
-    games = games.filter((g) => g.favorited);
-  }
-  if (category && category !== 'All') {
-    games = games.filter((g) => g.category === category);
-  }
-  if (search) {
-    games = games.filter(
-      (g) =>
-        g.title.toLowerCase().includes(search) ||
-        g.description.toLowerCase().includes(search) ||
-        g.creator_name.toLowerCase().includes(search) ||
-        g.category.toLowerCase().includes(search)
-    );
-  }
+    if (favoritesOnly) {
+      games = games.filter((g) => g.favorited);
+    }
+    if (category && category !== 'All') {
+      games = games.filter((g) => g.category === category);
+    }
+    if (search) {
+      games = games.filter(
+        (g) =>
+          g.title.toLowerCase().includes(search) ||
+          g.description.toLowerCase().includes(search) ||
+          g.creator_name.toLowerCase().includes(search) ||
+          g.category.toLowerCase().includes(search)
+      );
+    }
 
-  let recentIds: string[] = [];
-  if (req.user) {
-    const recRows = db
-      .prepare('SELECT game_id FROM recent_plays WHERE user_id = ? ORDER BY last_played_at DESC LIMIT 12')
-      .all(req.user.id) as Array<{ game_id: string }>;
-    recentIds = recRows.map((r) => r.game_id);
-  }
+    let recentIds: string[] = [];
+    if (req.user) {
+      const recRows = db
+        .prepare('SELECT game_id FROM recent_plays WHERE user_id = ? ORDER BY last_played_at DESC LIMIT 12')
+        .all(req.user.id) as Array<{ game_id: string }>;
+      recentIds = recRows.map((r) => r.game_id);
+    }
 
-  res.json({ games, recentIds });
+    res.json({ games, recentIds });
+  } catch (err) {
+    console.error('Failed to query /api/games:', err);
+    res.status(500).json({ error: 'Unable to load the NEXUS game catalog.' });
+  }
 });
 
 app.post('/api/games/sync-community', (_req, res) => {
@@ -1018,32 +1032,44 @@ app.post('/api/games/sync-community', (_req, res) => {
 });
 
 app.get('/api/games/:id', (req: AuthedRequest, res) => {
-  const rawId = sanitizeString(req.params.id, 64);
-  const gameId = rawId === 'nexus-chess' || rawId === 'game_nexus_chess' ? 'chess-void' : rawId;
-  const row = db.prepare('SELECT * FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
-    | Record<string, unknown>
-    | undefined;
+  try {
+    const rawId = sanitizeString(req.params.id, 64);
+    const gameId = rawId === 'nexus-chess' || rawId === 'game_nexus_chess' ? 'chess-void' : rawId;
+    let row = db.prepare('SELECT * FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
+      | Record<string, unknown>
+      | undefined;
 
-  if (!row || (!row.is_published && row.creator_id !== req.user?.id)) {
-    res.status(404).json({ error: 'Game not found.' });
-    return;
+    if (!row && (gameId === 'chess-void' || gameId === 'game_chess_void')) {
+      seedDatabase();
+      row = db.prepare('SELECT * FROM games WHERE id = ? OR slug = ?').get(gameId, gameId) as
+        | Record<string, unknown>
+        | undefined;
+    }
+
+    if (!row || (!row.is_published && row.creator_id !== req.user?.id)) {
+      res.status(404).json({ error: 'Game not found.' });
+      return;
+    }
+
+    const favSet = getUserFavSet(req.user?.id);
+    const game = formatGameRow(row, favSet);
+
+    const leaderboard = db
+      .prepare(
+        `SELECT gs.user_id, u.username, gs.score, gs.best_time_ms, gs.updated_at
+         FROM game_scores gs
+         JOIN users u ON u.id = gs.user_id
+         WHERE gs.game_id = ?
+         ORDER BY gs.score DESC, COALESCE(gs.best_time_ms, 99999999) ASC
+         LIMIT 10`
+      )
+      .all(game.id);
+
+    res.json({ game, leaderboard });
+  } catch (err) {
+    console.error('Failed to query /api/games/:id:', err);
+    res.status(500).json({ error: 'Unable to load game details.' });
   }
-
-  const favSet = getUserFavSet(req.user?.id);
-  const game = formatGameRow(row, favSet);
-
-  const leaderboard = db
-    .prepare(
-      `SELECT gs.user_id, u.username, gs.score, gs.best_time_ms, gs.updated_at
-       FROM game_scores gs
-       JOIN users u ON u.id = gs.user_id
-       WHERE gs.game_id = ?
-       ORDER BY gs.score DESC, COALESCE(gs.best_time_ms, 99999999) ASC
-       LIMIT 10`
-    )
-    .all(game.id);
-
-  res.json({ game, leaderboard });
 });
 
 app.post('/api/games/:id/play', rateLimit('record_play', 40, 60_000), (req: AuthedRequest, res) => {
@@ -2667,8 +2693,8 @@ async function start() {
     }
   });
 
-  const distDir = path.resolve(process.cwd(), 'dist');
-  const publicDir = path.resolve(process.cwd(), 'public');
+  const distDir = path.resolve(ROOT_DIR, 'dist');
+  const publicDir = path.resolve(ROOT_DIR, 'public');
   const distIndex = path.join(distDir, 'index.html');
   const shouldServeBuiltDist =
     process.env.NODE_ENV === 'production' ||
@@ -2676,7 +2702,7 @@ async function start() {
     (process.env.NODE_ENV !== 'development' && fs.existsSync(distIndex));
 
   const mountProductionStatic = () => {
-    const srcAssetsDir = path.resolve(process.cwd(), 'src/assets');
+    const srcAssetsDir = path.resolve(ROOT_DIR, 'src/assets');
     if (fs.existsSync(distDir)) {
       app.use(
         express.static(distDir, {

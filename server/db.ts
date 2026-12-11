@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const DB_PATH = path.resolve(process.cwd(), 'nexus.db');
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DB_PATH = path.resolve(SERVER_DIR, '..', 'nexus.db');
 
 export const db = new DatabaseSync(DB_PATH);
 

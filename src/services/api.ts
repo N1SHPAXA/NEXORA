@@ -64,6 +64,10 @@ export async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${memoryToken}`;
   }
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('You appear to be offline. Reconnect to the internet and retry.');
+  }
+
   const targetUrl = resolveApiUrl(path);
   let res: Response;
   try {
@@ -73,6 +77,9 @@ export async function apiRequest<T>(
       credentials: 'include',
     });
   } catch (err) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Connection lost while contacting the NEXUS server.');
+    }
     throw new Error(
       err instanceof Error && err.message
         ? `Network error: ${err.message}`

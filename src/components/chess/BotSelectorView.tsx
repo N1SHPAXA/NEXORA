@@ -1,7 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Bot, Clock, Play, Search, Shield, Sparkles, Swords } from 'lucide-react';
 import { CHESS_BOTS } from '../../data/chessBots';
-import { TIME_CONTROLS, type BotDifficultyTier, type ChessBotProfile } from '../../types/chess';
+import {
+  NO_TIME_CONTROL,
+  TIMED_CHESS_CONTROLS,
+  getTimeControlPreset,
+  type BotDifficultyTier,
+  type ChessBotProfile,
+} from '../../types/chess';
 import { BotAvatarSvg } from './BotAvatarSvg';
 
 interface Props {
@@ -137,11 +143,13 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
               <Clock className="h-3.5 w-3.5 text-violet-400" />
               <span>Clock Preset</span>
             </span>
-            <span className="font-mono text-violet-300 font-bold">{timeControlId}</span>
+            <span className="font-mono text-violet-300 font-bold">
+              {getTimeControlPreset(timeControlId).label}
+            </span>
           </div>
 
           <div className="grid grid-cols-5 gap-1.5">
-            {TIME_CONTROLS.slice(0, 5).map((tc) => (
+            {TIMED_CHESS_CONTROLS.map((tc) => (
               <button
                 key={tc.id}
                 type="button"
@@ -156,22 +164,19 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {TIME_CONTROLS.slice(5).map((tc) => (
-              <button
-                key={tc.id}
-                type="button"
-                onClick={() => setTimeControlId(tc.id)}
-                className={`rounded-lg py-1.5 font-mono text-[11px] font-bold border transition-colors ${
-                  timeControlId === tc.id
-                    ? 'border-violet-400 bg-violet-500/25 text-white'
-                    : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
-                }`}
-              >
-                {tc.label}
-              </button>
-            ))}
-          </div>
+
+          <button
+            type="button"
+            onClick={() => setTimeControlId(NO_TIME_CONTROL.id)}
+            className={`w-full rounded-lg py-1.5 px-3 text-xs font-semibold border transition-colors flex items-center justify-between ${
+              timeControlId === NO_TIME_CONTROL.id
+                ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <span>No Time (Unlimited)</span>
+            <span className="font-mono text-cyan-300">∞</span>
+          </button>
 
           <div className="grid grid-cols-3 gap-2 pt-1">
             <button

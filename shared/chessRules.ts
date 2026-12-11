@@ -56,7 +56,7 @@ export type TerminationReason =
   | 'insufficient_material'
   | 'abandonment';
 
-export type ChessTimeCategory = 'bullet' | 'blitz' | 'rapid' | 'classical';
+export type ChessTimeCategory = 'bullet' | 'blitz' | 'rapid' | 'classical' | 'untimed';
 
 export interface TimeControlPreset {
   id: string;
@@ -64,22 +64,38 @@ export interface TimeControlPreset {
   category: ChessTimeCategory;
   initialSec: number;
   incrementSec: number;
+  untimed?: boolean;
 }
 
-export const CHESS_TIME_CONTROLS: TimeControlPreset[] = [
+export const TIMED_CHESS_CONTROLS: TimeControlPreset[] = [
   { id: '1+0', label: '1+0', category: 'bullet', initialSec: 60, incrementSec: 0 },
   { id: '2+1', label: '2+1', category: 'bullet', initialSec: 120, incrementSec: 1 },
   { id: '3+0', label: '3+0', category: 'blitz', initialSec: 180, incrementSec: 0 },
   { id: '3+2', label: '3+2', category: 'blitz', initialSec: 180, incrementSec: 2 },
   { id: '5+0', label: '5+0', category: 'blitz', initialSec: 300, incrementSec: 0 },
+  { id: '5+3', label: '5+3', category: 'blitz', initialSec: 300, incrementSec: 3 },
   { id: '10+0', label: '10+0', category: 'rapid', initialSec: 600, incrementSec: 0 },
+  { id: '10+5', label: '10+5', category: 'rapid', initialSec: 600, incrementSec: 5 },
   { id: '15+10', label: '15+10', category: 'rapid', initialSec: 900, incrementSec: 10 },
   { id: '30+0', label: '30+0', category: 'classical', initialSec: 1800, incrementSec: 0 },
-  { id: '30+20', label: '30+20', category: 'classical', initialSec: 1800, incrementSec: 20 },
+];
+
+export const NO_TIME_CONTROL: TimeControlPreset = {
+  id: 'untimed',
+  label: 'No Time',
+  category: 'untimed',
+  initialSec: 0,
+  incrementSec: 0,
+  untimed: true,
+};
+
+export const CHESS_TIME_CONTROLS: TimeControlPreset[] = [
+  ...TIMED_CHESS_CONTROLS,
+  NO_TIME_CONTROL,
 ];
 
 export function getTimeControlPreset(id?: string | null): TimeControlPreset {
-  return CHESS_TIME_CONTROLS.find((t) => t.id === id) || CHESS_TIME_CONTROLS[4];
+  return CHESS_TIME_CONTROLS.find((t) => t.id === id) || TIMED_CHESS_CONTROLS[4];
 }
 
 export const PIECE_VALUES: Record<PieceType, number> = {

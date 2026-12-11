@@ -73,11 +73,15 @@ export const DEFAULT_CHESS_CUSTOMIZATION: ChessCustomizationConfig = {
 
 import {
   CHESS_TIME_CONTROLS,
+  NO_TIME_CONTROL,
+  TIMED_CHESS_CONTROLS,
+  getTimeControlPreset,
   type ChessTimeCategory,
   type TimeControlPreset,
 } from '../../shared/chessRules';
 
 export type { ChessTimeCategory, TimeControlPreset };
+export { TIMED_CHESS_CONTROLS, NO_TIME_CONTROL, getTimeControlPreset };
 export const TIME_CONTROLS: TimeControlPreset[] = CHESS_TIME_CONTROLS;
 
 export type BotDifficultyTier = 'Beginner' | 'Intermediate' | 'Advanced' | 'Master' | 'Grandmaster';

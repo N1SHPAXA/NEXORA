@@ -23,7 +23,7 @@ import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import { getGameMultiplayerInfo } from '../engine/multiplayerSdk';
 import { multiplayerClient, type NexusHubSnapshot } from '../services/multiplayerClient';
-import { TIME_CONTROLS } from '../types/chess';
+import { NO_TIME_CONTROL, TIMED_CHESS_CONTROLS, getTimeControlPreset } from '../types/chess';
 import { useToast } from './ToastContext';
 import type { FriendUser, GameRecord, RoomVisibility, UserProfile } from '../types';
 
@@ -65,8 +65,11 @@ export function MultiplayerLobbyPanel({
   const [copiedInvite, setCopiedInvite] = useState(false);
 
   useEffect(() => {
-    if (!user) setRatedMatch(false);
-  }, [user]);
+    if (!user || selectedTimeControlId === 'untimed') setRatedMatch(false);
+  }, [user, selectedTimeControlId]);
+
+  const activeTimePreset = getTimeControlPreset(selectedTimeControlId);
+  const timeControlDisplay = activeTimePreset.label;
 
   const mpInfo = getGameMultiplayerInfo(game);
   const activeRoomForThisGame = hub.room && hub.room.gameId === game.id ? hub.room : null;
@@ -558,11 +561,17 @@ export function MultiplayerLobbyPanel({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={!user}
+                disabled={!user || Boolean(activeTimePreset.untimed)}
                 onClick={() => setRatedMatch(true)}
-                title={user ? 'Affects your NEXUS Chess Elo' : 'Sign in to play Rated'}
+                title={
+                  activeTimePreset.untimed
+                    ? 'No Time games are Casual'
+                    : user
+                      ? 'Affects your NEXUS Chess Elo'
+                      : 'Sign in to play Rated'
+                }
                 className={`rounded-lg px-3 py-1 text-xs font-bold border transition-colors ${
-                  ratedMatch && user
+                  ratedMatch && user && !activeTimePreset.untimed
                     ? 'border-amber-400 bg-amber-400/20 text-amber-200'
                     : 'border-white/10 bg-slate-950 text-slate-400 disabled:opacity-45'
                 }`}
@@ -573,7 +582,7 @@ export function MultiplayerLobbyPanel({
                 type="button"
                 onClick={() => setRatedMatch(false)}
                 className={`rounded-lg px-3 py-1 text-xs font-bold border transition-colors ${
-                  !ratedMatch || !user
+                  !ratedMatch || !user || activeTimePreset.untimed
                     ? 'border-violet-400 bg-violet-500/20 text-white'
                     : 'border-white/10 bg-slate-950 text-slate-400'
                 }`}
@@ -583,8 +592,8 @@ export function MultiplayerLobbyPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5">
-            {TIME_CONTROLS.map((tc) => (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            {TIMED_CHESS_CONTROLS.map((tc) => (
               <button
                 key={tc.id}
                 type="button"
@@ -600,6 +609,25 @@ export function MultiplayerLobbyPanel({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setSelectedTimeControlId(NO_TIME_CONTROL.id)}
+            className={`w-full rounded-xl px-3.5 py-2 border flex items-center justify-between gap-2 text-left transition-colors ${
+              selectedTimeControlId === NO_TIME_CONTROL.id
+                ? 'border-cyan-400 bg-cyan-500/15 text-white'
+                : 'border-white/10 bg-slate-950 text-slate-300 hover:border-white/25'
+            }`}
+          >
+            <div>
+              <div className="text-xs font-bold">No Time (Untimed Match)</div>
+              <div className="text-[11px] text-slate-400">
+                Play without countdown clocks or time pressure · Casual full FIDE rules
+              </div>
+            </div>
+            <span className="font-mono text-sm font-bold text-cyan-300 shrink-0">∞</span>
+          </button>
+
           {!user && (
             <p className="text-[11px] text-slate-400">
               Playing as Guest (Casual only). Sign in to play Rated matches and climb category leaderboards.
@@ -645,8 +673,9 @@ export function MultiplayerLobbyPanel({
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Automatic matchmaking in{' '}
-                <strong className="text-slate-200 font-mono">{selectedTimeControlId}</strong> (
-                {ratedMatch && user ? 'Rated' : 'Casual'}) with server-validated clocks.
+                <strong className="text-slate-200 font-mono">{timeControlDisplay}</strong> (
+                {ratedMatch && user && !activeTimePreset.untimed ? 'Rated' : 'Casual'}){' '}
+                {activeTimePreset.untimed ? 'without clocks.' : 'with server-validated clocks.'}
               </p>
             </div>
             <button
@@ -655,13 +684,13 @@ export function MultiplayerLobbyPanel({
                 arcadeAudio.playClick();
                 multiplayerClient.findMatch(game.id, game.slug, game.title, {
                   timeControlId: selectedTimeControlId,
-                  rated: Boolean(ratedMatch && user),
+                  rated: Boolean(ratedMatch && user && !activeTimePreset.untimed),
                 });
               }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-4 py-2.5 text-xs font-bold text-slate-950"
             >
               <Search className="h-4 w-4" />
-              <span>Find {selectedTimeControlId} Match</span>
+              <span>Find {timeControlDisplay} Match</span>
             </button>
           </div>
 
@@ -673,7 +702,7 @@ export function MultiplayerLobbyPanel({
                 <h3>Create Room</h3>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Generate a private or public {selectedTimeControlId} room code for friends or challengers.
+                Generate a private or public {timeControlDisplay} room code for friends or challengers.
               </p>
               <select
                 aria-label="New room visibility"
@@ -692,13 +721,13 @@ export function MultiplayerLobbyPanel({
                 arcadeAudio.playClick();
                 multiplayerClient.createRoom(game.id, game.slug, game.title, createVisibility, {
                   timeControlId: selectedTimeControlId,
-                  rated: Boolean(ratedMatch && user),
+                  rated: Boolean(ratedMatch && user && !activeTimePreset.untimed),
                 });
               }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-bold text-slate-950"
             >
               <Users className="h-4 w-4" />
-              <span>Create {selectedTimeControlId} Room</span>
+              <span>Create {timeControlDisplay} Room</span>
             </button>
           </div>
 

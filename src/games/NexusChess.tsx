@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
@@ -9,10 +10,15 @@ import {
   Download,
   Flag,
   FlipVertical2,
+  Globe,
   Handshake,
+  Infinity as InfinityIcon,
   Microscope,
   Palette,
+  Play,
   RotateCcw,
+  Shuffle,
+  SlidersHorizontal,
   Users,
 } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
@@ -42,7 +48,13 @@ import { BotAvatarSvg } from '../components/chess/BotAvatarSvg';
 import { ChessBoardView } from '../components/chess/ChessBoardView';
 import { ChessPieceSvg } from '../components/chess/ChessPieceSvg';
 import { useChessPreferences } from '../services/chessPreferences';
-import { TIME_CONTROLS, type ChessBotProfile, type TimeControlPreset } from '../types/chess';
+import {
+  NO_TIME_CONTROL,
+  TIMED_CHESS_CONTROLS,
+  getTimeControlPreset,
+  type ChessBotProfile,
+  type TimeControlPreset,
+} from '../types/chess';
 import { useToast } from '../components/ToastContext';
 import type { PlayableGameProps } from './GameProps';
 
@@ -59,12 +71,20 @@ interface ExtendedChessProps extends PlayableGameProps {
   onSelectBot?: (bot: ChessBotProfile | null) => void;
 }
 
-function formatClock(sec: number): string {
+function formatClock(sec: number, untimed = false): string {
+  if (untimed) return 'No Time';
   const s = Math.max(0, Math.floor(sec));
   const mins = Math.floor(s / 60);
   const rem = s % 60;
   return `${mins}:${String(rem).padStart(2, '0')}`;
 }
+
+const QUICK_BOT_IDS = [
+  'bot_tara_680',
+  'bot_vera_1250',
+  'bot_freya_1850',
+  'bot_viktor_2400',
+];
 
 export function NexusChess({
   onScoreSubmit,
@@ -74,6 +94,7 @@ export function NexusChess({
   onOpenCustomize,
   onOpenBots,
   onAnalyzePgn,
+  onSwitchToMultiplayer,
   selectedBot = null,
   defaultPlayerColor = 'w',
   autoStartBot = false,
@@ -94,13 +115,14 @@ export function NexusChess({
 
   const effectiveDefaultTc = (isOnline && multiplayer?.timeControlId) || defaultTimeControlId;
   const initialPreset = useMemo<TimeControlPreset>(
-    () => TIME_CONTROLS.find((t) => t.id === effectiveDefaultTc) || TIME_CONTROLS[4],
+    () => getTimeControlPreset(effectiveDefaultTc),
     [effectiveDefaultTc]
   );
 
   const [timePreset, setTimePreset] = useState<TimeControlPreset>(initialPreset);
-  const [difficulty, setDifficulty] = useState<'casual' | 'tactical' | 'master'>('tactical');
+  const [chosenBot, setChosenBot] = useState<ChessBotProfile | null>(() => selectedBot);
   const [playMode, setPlayMode] = useState<'ai' | 'local'>('ai');
+  const [colorPreference, setColorPreference] = useState<'w' | 'b' | 'random'>(defaultPlayerColor);
   const [playerColor, setPlayerColor] = useState<Color>(isOnline ? myOnlineColor : defaultPlayerColor);
   const [flippedOverride, setFlippedOverride] = useState(false);
 
@@ -128,6 +150,20 @@ export function NexusChess({
   const [sentDrawOffer, setSentDrawOffer] = useState(false);
   const [rematchRequested, setRematchRequested] = useState(false);
 
+  const soloClockRef = useRef<{
+    wMs: number;
+    bMs: number;
+    turn: Color;
+    turnStartedAtMs: number;
+    active: boolean;
+  }>({
+    wMs: initialPreset.initialSec * 1000,
+    bMs: initialPreset.initialSec * 1000,
+    turn: 'w',
+    turnStartedAtMs: Date.now(),
+    active: Boolean(autoStartBot && selectedBot && !initialPreset.untimed),
+  });
+
   const onlineClockRef = useRef<{
     wMs: number;
     bMs: number;
@@ -145,6 +181,7 @@ export function NexusChess({
   const lastOnlineSeedRef = useRef<number | null>(null);
   const onlineResultAnnouncedRef = useRef<string | null>(null);
   const savedSoloGameRef = useRef(false);
+  const wasPausedRef = useRef(paused);
 
   const startTimeRef = useRef(Date.now());
   const stateRef = useRef(gameState);
@@ -154,8 +191,6 @@ export function NexusChess({
   const posCountsRef = useRef(positionCounts);
   posCountsRef.current = positionCounts;
   const timeoutHandledRef = useRef(false);
-  const difficultyRef = useRef(difficulty);
-  difficultyRef.current = difficulty;
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const multiplayerRef = useRef(multiplayer);
@@ -166,11 +201,24 @@ export function NexusChess({
   prefsRef.current = prefs;
   const timePresetRef = useRef(timePreset);
   timePresetRef.current = timePreset;
+  const playerColorRef = useRef(playerColor);
+  playerColorRef.current = playerColor;
+
+  useEffect(() => {
+    setChosenBot(selectedBot);
+  }, [selectedBot]);
 
   useEffect(() => {
     setTimePreset(initialPreset);
     if (!started && !isOnline) {
       setTimers({ w: initialPreset.initialSec, b: initialPreset.initialSec });
+      soloClockRef.current = {
+        wMs: initialPreset.initialSec * 1000,
+        bMs: initialPreset.initialSec * 1000,
+        turn: 'w',
+        turnStartedAtMs: Date.now(),
+        active: false,
+      };
     }
   }, [initialPreset, started, isOnline]);
 
@@ -245,25 +293,42 @@ export function NexusChess({
         }
       }
 
+      const isSnapUntimed = Boolean(snap.untimed) || Boolean(getTimeControlPreset(typeof snap.timeControlId === 'string' ? snap.timeControlId : effectiveDefaultTc).untimed);
       const tMs = (snap.timersMs as { w?: number; b?: number } | undefined) || null;
       const tSec = (snap.timers as { w?: number; b?: number } | undefined) || {};
       const serverNow = typeof snap.serverNowMs === 'number' ? snap.serverNowMs : Date.now();
       const turnStartedAt =
         typeof snap.turnStartedAtMs === 'number' ? snap.turnStartedAtMs : serverNow;
       const elapsedOnServer = Math.max(0, serverNow - turnStartedAt);
-      const rawWMs =
-        typeof tMs?.w === 'number' ? tMs.w : (typeof tSec.w === 'number' ? tSec.w : 300) * 1000;
-      const rawBMs =
-        typeof tMs?.b === 'number' ? tMs.b : (typeof tSec.b === 'number' ? tSec.b : 300) * 1000;
-      const adjWMs = nextState.turn === 'w' && !snap.result ? Math.max(0, rawWMs - elapsedOnServer) : rawWMs;
-      const adjBMs = nextState.turn === 'b' && !snap.result ? Math.max(0, rawBMs - elapsedOnServer) : rawBMs;
+      const rawWMs = isSnapUntimed
+        ? 0
+        : typeof tMs?.w === 'number'
+          ? tMs.w
+          : (typeof tSec.w === 'number' ? tSec.w : 300) * 1000;
+      const rawBMs = isSnapUntimed
+        ? 0
+        : typeof tMs?.b === 'number'
+          ? tMs.b
+          : (typeof tSec.b === 'number' ? tSec.b : 300) * 1000;
+      const adjWMs =
+        isSnapUntimed
+          ? 0
+          : nextState.turn === 'w' && !snap.result
+            ? Math.max(0, rawWMs - elapsedOnServer)
+            : rawWMs;
+      const adjBMs =
+        isSnapUntimed
+          ? 0
+          : nextState.turn === 'b' && !snap.result
+            ? Math.max(0, rawBMs - elapsedOnServer)
+            : rawBMs;
 
       onlineClockRef.current = {
         wMs: adjWMs,
         bMs: adjBMs,
         turn: nextState.turn,
         receivedAtMs: Date.now(),
-        active: !snap.result,
+        active: !snap.result && !isSnapUntimed,
       };
       setTimers({ w: Math.ceil(adjWMs / 1000), b: Math.ceil(adjBMs / 1000) });
 
@@ -313,18 +378,19 @@ export function NexusChess({
       }
     } else if (isNewMatch) {
       const init = createInitialChessState();
+      const isInitUntimed = Boolean(initialPreset.untimed);
       setGameState(init);
       setLastMove(null);
       setCaptureFlashSquare(null);
       setTimeline([]);
       setPositionCounts({ [getPositionKey(init)]: 1 });
-      setTimers({ w: initialPreset.initialSec, b: initialPreset.initialSec });
+      setTimers({ w: isInitUntimed ? 0 : initialPreset.initialSec, b: isInitUntimed ? 0 : initialPreset.initialSec });
       onlineClockRef.current = {
-        wMs: initialPreset.initialSec * 1000,
-        bMs: initialPreset.initialSec * 1000,
+        wMs: isInitUntimed ? 0 : initialPreset.initialSec * 1000,
+        bMs: isInitUntimed ? 0 : initialPreset.initialSec * 1000,
         turn: 'w',
         receivedAtMs: Date.now(),
-        active: true,
+        active: !isInitUntimed,
       };
       setResult(null);
       setResultCode('*');
@@ -366,16 +432,30 @@ export function NexusChess({
     return legalMoves.filter((m) => m.fr === selected[0] && m.fc === selected[1]);
   }, [legalMoves, selected, isInspectingHistory]);
 
+  const activeBotProfile = useMemo<ChessBotProfile>(() => {
+    if (chosenBot) return chosenBot;
+    return CHESS_BOTS.find((b) => b.id === 'bot_vera_1250') || CHESS_BOTS[9];
+  }, [chosenBot]);
+
+  const activeBotRef = useRef(activeBotProfile);
+  activeBotRef.current = activeBotProfile;
+
+  const isUntimed = isOnline
+    ? Boolean(rawSnap?.untimed) || Boolean(timePreset.untimed)
+    : Boolean(timePreset.untimed);
+
   function startNewGame(
     color: Color = playerColor,
-    diff: 'casual' | 'tactical' | 'master' = difficulty,
+    botToUse: ChessBotProfile | null = chosenBot,
     mode: 'ai' | 'local' = playMode,
     preset: TimeControlPreset = timePreset
   ) {
     const init = createInitialChessState();
+    const isNoTime = Boolean(preset.untimed);
+    const initSec = isNoTime ? 0 : preset.initialSec;
     setPlayMode(mode);
     setPlayerColor(color);
-    setDifficulty(diff);
+    if (botToUse !== undefined) setChosenBot(botToUse);
     setTimePreset(preset);
     setFlippedOverride(false);
     setGameState(init);
@@ -386,7 +466,14 @@ export function NexusChess({
     setTimeline([]);
     setViewPly(null);
     setPositionCounts({ [getPositionKey(init)]: 1 });
-    setTimers({ w: preset.initialSec, b: preset.initialSec });
+    setTimers({ w: initSec, b: initSec });
+    soloClockRef.current = {
+      wMs: initSec * 1000,
+      bMs: initSec * 1000,
+      turn: 'w',
+      turnStartedAtMs: Date.now(),
+      active: !isNoTime,
+    };
     setResult(null);
     setResultCode('*');
     setIncomingDrawOffer(false);
@@ -396,6 +483,26 @@ export function NexusChess({
     savedSoloGameRef.current = false;
     startTimeRef.current = Date.now();
     if (prefsRef.current.soundEffects) arcadeAudio.playClick();
+  }
+
+  function triggerSoloTimeout(timedOutColor: Color) {
+    if (timeoutHandledRef.current) return;
+    timeoutHandledRef.current = true;
+    soloClockRef.current.active = false;
+    const winnerColor: Color = timedOutColor === 'w' ? 'b' : 'w';
+    setTimers((prev) => ({ ...prev, [timedOutColor]: 0 }));
+    setResult(`Time Out — ${winnerColor === 'w' ? 'White' : 'Black'} wins`);
+    setResultCode(winnerColor === 'w' ? '1-0' : '0-1');
+    const iWon = winnerColor === playerColorRef.current;
+    if (iWon) {
+      if (prefsRef.current.soundEffects) arcadeAudio.playWin();
+      const rating = activeBotRef.current.rating;
+      const pts = rating >= 2000 ? 1200 : rating >= 1200 ? 750 : 400;
+      onScoreSubmitRef.current?.(pts, Date.now() - startTimeRef.current);
+    } else {
+      if (prefsRef.current.soundEffects) arcadeAudio.playGameOver();
+      onScoreSubmitRef.current?.(100, Date.now() - startTimeRef.current);
+    }
   }
 
   function commitMove(m: Move, st: ChessState, fromRemote = false) {
@@ -424,14 +531,24 @@ export function NexusChess({
     };
     const nextTimeline = [...timelineRef.current, nextEntry];
 
-    // Apply time increment for the side that just moved
-    const incSec = isOnline ? 0 : timePresetRef.current.incrementSec;
-    const nextTimers =
-      incSec > 0
-        ? { ...timersRef.current, [st.turn]: timersRef.current[st.turn] + incSec }
-        : timersRef.current;
-
-    if (incSec > 0) {
+    // Solo clock update: subtract elapsed from moving side, add increment, start next turn clock
+    let nextTimers = timersRef.current;
+    if (!isOnline && !timePresetRef.current.untimed) {
+      const now = Date.now();
+      const clock = soloClockRef.current;
+      const elapsed = Math.max(0, now - clock.turnStartedAtMs);
+      const currentSideMs = st.turn === 'w' ? clock.wMs : clock.bMs;
+      const remainingBeforeInc = Math.max(0, currentSideMs - elapsed);
+      const incMs = timePresetRef.current.incrementSec * 1000;
+      const updatedSideMs = remainingBeforeInc + incMs;
+      if (st.turn === 'w') clock.wMs = updatedSideMs;
+      else clock.bMs = updatedSideMs;
+      clock.turn = next.turn;
+      clock.turnStartedAtMs = now;
+      nextTimers = {
+        w: Math.ceil(clock.wMs / 1000),
+        b: Math.ceil(clock.bMs / 1000),
+      };
       setTimers(nextTimers);
     }
 
@@ -468,13 +585,15 @@ export function NexusChess({
 
     const term = evaluateTerminalState(next, nextPosCounts);
     if (term.over && term.label && term.result) {
+      soloClockRef.current.active = false;
       setResult(term.label);
       setResultCode(term.result);
       if (term.winnerColor) {
         const iWon = term.winnerColor === (isOnline ? myOnlineColor : playerColor);
         if (iWon) {
           if (prefsRef.current.soundEffects) arcadeAudio.playWin();
-          const pts = isOnline ? 1000 : difficulty === 'master' ? 1200 : difficulty === 'tactical' ? 750 : 400;
+          const rating = activeBotRef.current.rating;
+          const pts = isOnline ? 1000 : rating >= 2000 ? 1200 : rating >= 1200 ? 750 : 400;
           onScoreSubmit?.(pts, Date.now() - startTimeRef.current);
           if (isOnline && !fromRemote) multiplayer?.reportMatchResult('win');
         } else {
@@ -497,9 +616,30 @@ export function NexusChess({
   const commitMoveRef = useRef(commitMove);
   commitMoveRef.current = commitMove;
 
-  // Clock tick (server-interpolated for online, authoritative 1s tick for solo)
+  // Bank/resume solo clock cleanly across pause transitions
   useEffect(() => {
-    if (!started || result || (paused && !isOnline)) return;
+    if (isOnline || !started || result || isUntimed) {
+      wasPausedRef.current = paused;
+      return;
+    }
+    const clock = soloClockRef.current;
+    const now = Date.now();
+    if (paused && !wasPausedRef.current) {
+      const elapsed = Math.max(0, now - clock.turnStartedAtMs);
+      if (clock.turn === 'w') clock.wMs = Math.max(0, clock.wMs - elapsed);
+      else clock.bMs = Math.max(0, clock.bMs - elapsed);
+      clock.active = false;
+    } else if (!paused && wasPausedRef.current) {
+      clock.turnStartedAtMs = now;
+      clock.active = true;
+    }
+    wasPausedRef.current = paused;
+  }, [paused, isOnline, started, result, isUntimed]);
+
+  // Smooth timestamp-based clock tick (server-interpolated for online, 100ms millisecond-accurate for solo)
+  useEffect(() => {
+    if (!started || result || isUntimed || (paused && !isOnline)) return;
+
     if (isOnline) {
       const id = window.setInterval(() => {
         const ref = onlineClockRef.current;
@@ -508,57 +648,26 @@ export function NexusChess({
         const wSec = Math.ceil(Math.max(0, ref.turn === 'w' ? ref.wMs - elapsed : ref.wMs) / 1000);
         const bSec = Math.ceil(Math.max(0, ref.turn === 'b' ? ref.bMs - elapsed : ref.bMs) / 1000);
         setTimers((prev) => (prev.w === wSec && prev.b === bSec ? prev : { w: wSec, b: bSec }));
-      }, 200);
+      }, 150);
       return () => clearInterval(id);
     }
 
     const id = window.setInterval(() => {
-      setTimers((prev) => {
-        const turn = stateRef.current.turn;
-        const nextVal = Math.max(0, prev[turn] - 1);
-        if (nextVal === prev[turn]) return prev;
-        return { ...prev, [turn]: nextVal };
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [started, result, paused, isOnline]);
-
-  // Solo Timeout check (online timeouts are decided authoritatively on server)
-  useEffect(() => {
-    if (isOnline || !started || result || timeoutHandledRef.current) return;
-    if (timers.w === 0 || timers.b === 0) {
-      timeoutHandledRef.current = true;
-      const timedOutColor: Color = timers.w === 0 ? 'w' : 'b';
-      const winnerColor: Color = timedOutColor === 'w' ? 'b' : 'w';
-      setResult(`Time Out — ${winnerColor === 'w' ? 'White' : 'Black'} wins`);
-      setResultCode(winnerColor === 'w' ? '1-0' : '0-1');
-      const iWon = winnerColor === playerColor;
-      if (iWon) {
-        if (prefsRef.current.soundEffects) arcadeAudio.playWin();
-        const pts =
-          difficultyRef.current === 'master'
-            ? 1200
-            : difficultyRef.current === 'tactical'
-              ? 750
-              : 400;
-        onScoreSubmitRef.current?.(pts, Date.now() - startTimeRef.current);
-      } else {
-        if (prefsRef.current.soundEffects) arcadeAudio.playGameOver();
-        onScoreSubmitRef.current?.(100, Date.now() - startTimeRef.current);
+      const clock = soloClockRef.current;
+      if (!clock.active) return;
+      const now = Date.now();
+      const elapsed = Math.max(0, now - clock.turnStartedAtMs);
+      const wMs = clock.turn === 'w' ? Math.max(0, clock.wMs - elapsed) : clock.wMs;
+      const bMs = clock.turn === 'b' ? Math.max(0, clock.bMs - elapsed) : clock.bMs;
+      const wSec = Math.ceil(wMs / 1000);
+      const bSec = Math.ceil(bMs / 1000);
+      setTimers((prev) => (prev.w === wSec && prev.b === bSec ? prev : { w: wSec, b: bSec }));
+      if ((clock.turn === 'w' ? wMs : bMs) <= 0) {
+        triggerSoloTimeout(clock.turn);
       }
-    }
-  }, [timers.w, timers.b, started, result, isOnline, playerColor]);
-
-  const activeBotProfile = useMemo<ChessBotProfile>(() => {
-    if (selectedBot) return selectedBot;
-    if (difficulty === 'casual') {
-      return CHESS_BOTS.find((b) => b.id === 'bot_tara_680') || CHESS_BOTS[3];
-    }
-    if (difficulty === 'master') {
-      return CHESS_BOTS.find((b) => b.id === 'bot_freya_1850') || CHESS_BOTS[15];
-    }
-    return CHESS_BOTS.find((b) => b.id === 'bot_vera_1250') || CHESS_BOTS[9];
-  }, [selectedBot, difficulty]);
+    }, 100);
+    return () => clearInterval(id);
+  }, [started, result, paused, isOnline, isUntimed]);
 
   // AI Turn (solo vs Stockfish WASM bot)
   useEffect(() => {
@@ -667,9 +776,7 @@ export function NexusChess({
       ? 'White'
       : playerColor === 'w'
         ? 'You'
-        : selectedBot
-          ? selectedBot.name
-          : `Void AI (${difficulty})`;
+        : `${activeBotProfile.name} (${activeBotProfile.rating})`;
 
   const blackName = isOnline
     ? myOnlineColor === 'b'
@@ -679,9 +786,7 @@ export function NexusChess({
       ? 'Black'
       : playerColor === 'b'
         ? 'You'
-        : selectedBot
-          ? selectedBot.name
-          : `Void AI (${difficulty})`;
+        : `${activeBotProfile.name} (${activeBotProfile.rating})`;
 
   const currentPgn = useMemo(
     () =>
@@ -776,6 +881,296 @@ export function NexusChess({
   }
 
   const effectiveViewPly = viewPly ?? timeline.length;
+  const quickBots = useMemo(
+    () => CHESS_BOTS.filter((b) => QUICK_BOT_IDS.includes(b.id)),
+    []
+  );
+
+  // Clean, spacious CHESS VOID Game-Mode Selection screen before starting a solo game
+  if (!started && !isOnline) {
+    const resolvedPreviewColor: Color =
+      colorPreference === 'random' ? 'w' : colorPreference;
+    return (
+      <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start">
+        {/* Live Board Preview Card */}
+        <div className="rounded-2xl border border-white/10 bg-[#101320] p-4 space-y-3">
+          <ChessBoardView
+            gameState={gameState}
+            config={prefs}
+            orientation={resolvedPreviewColor}
+            interactive={false}
+            maxWidthClass="max-w-[400px]"
+          />
+          <div className="flex items-center justify-between text-xs px-1">
+            <span className="text-slate-400">
+              Active Theme · <span className="text-slate-200 font-semibold capitalize">{prefs.boardTheme.replace(/_/g, ' ')}</span>
+            </span>
+            {onOpenCustomize && (
+              <button
+                type="button"
+                onClick={onOpenCustomize}
+                className="inline-flex items-center gap-1 font-semibold text-violet-300 hover:text-violet-200"
+              >
+                <Palette className="h-3.5 w-3.5" />
+                <span>Customize Board</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Dedicated Match & Mode Setup Panel */}
+        <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 sm:p-6 space-y-5">
+          <div className="space-y-1">
+            <h2 className="font-display text-2xl font-extrabold text-white tracking-tight">
+              CHESS VOID · Match Setup
+            </h2>
+            <p className="text-xs text-slate-400">
+              Choose your game mode, opponent, side, and timed or untimed clock before starting.
+            </p>
+          </div>
+
+          {/* 1. Primary Game Mode */}
+          <div className="space-y-2">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Game Mode
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setPlayMode('ai')}
+                className={`rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                  playMode === 'ai'
+                    ? 'border-violet-400 bg-violet-500/20 text-white'
+                    : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-display text-sm font-bold">
+                  <Bot className="h-4 w-4 text-violet-400 shrink-0" />
+                  <span>Play vs Bot</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">Calibrated Stockfish AI</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPlayMode('local')}
+                className={`rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                  playMode === 'local'
+                    ? 'border-cyan-400 bg-cyan-500/15 text-white'
+                    : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-display text-sm font-bold">
+                  <Users className="h-4 w-4 text-cyan-400 shrink-0" />
+                  <span>Pass &amp; Play</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">Local 2-player board</p>
+              </button>
+
+              {onSwitchToMultiplayer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    arcadeAudio.playClick();
+                    onSwitchToMultiplayer();
+                  }}
+                  className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-2.5 text-left transition-all text-white"
+                >
+                  <div className="flex items-center gap-2 font-display text-sm font-bold">
+                    <Globe className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <span>Online Match</span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-emerald-200/80">Ranked, Casual &amp; Rooms</p>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Bot Opponent + Color (when Play vs Bot) */}
+          {playMode === 'ai' && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Bot Opponent
+                  </span>
+                  {onOpenBots && (
+                    <button
+                      type="button"
+                      onClick={onOpenBots}
+                      className="text-xs font-semibold text-violet-300 hover:text-violet-200"
+                    >
+                      Browse All 26 Bots →
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(chosenBot && !QUICK_BOT_IDS.includes(chosenBot.id)
+                    ? [chosenBot, ...quickBots.slice(0, 3)]
+                    : quickBots
+                  ).map((bot) => {
+                    const isPicked = activeBotProfile.id === bot.id;
+                    return (
+                      <button
+                        key={bot.id}
+                        type="button"
+                        onClick={() => setChosenBot(bot)}
+                        className={`rounded-xl border p-2.5 text-left flex items-center gap-3 transition-all ${
+                          isPicked
+                            ? 'border-violet-400 bg-violet-500/20 text-white'
+                            : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <BotAvatarSvg bot={bot} className="w-10 h-10 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-display text-xs font-bold text-white truncate">
+                              {bot.name}
+                            </span>
+                            <span className="font-mono text-[11px] font-bold text-violet-300 tabular-nums">
+                              {bot.rating}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {bot.tier} · {bot.style}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Play As
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setColorPreference('w')}
+                    className={`rounded-xl border py-2 px-3 text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                      colorPreference === 'w'
+                        ? 'border-violet-400 bg-violet-500/20 text-white'
+                        : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <span className="h-3 w-3 rounded-full bg-slate-100 ring-1 ring-white/40" />
+                    <span>White</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setColorPreference('random')}
+                    className={`rounded-xl border py-2 px-3 text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                      colorPreference === 'random'
+                        ? 'border-violet-400 bg-violet-500/20 text-white'
+                        : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <Shuffle className="h-3.5 w-3.5 text-violet-300" />
+                    <span>Random</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setColorPreference('b')}
+                    className={`rounded-xl border py-2 px-3 text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+                      colorPreference === 'b'
+                        ? 'border-violet-400 bg-violet-500/20 text-white'
+                        : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <span className="h-3 w-3 rounded-full bg-slate-800 ring-1 ring-white/40" />
+                    <span>Black</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. Timed Games & No Time Option */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Time Control
+              </span>
+              <span className="font-mono text-xs font-bold text-violet-300">
+                {timePreset.untimed ? 'No Time (Untimed)' : `${timePreset.label} · ${timePreset.category}`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+              {TIMED_CHESS_CONTROLS.map((tc) => (
+                <button
+                  key={tc.id}
+                  type="button"
+                  onClick={() => {
+                    setTimePreset(tc);
+                    setTimers({ w: tc.initialSec, b: tc.initialSec });
+                  }}
+                  className={`rounded-xl py-2 px-2 border text-center transition-colors ${
+                    timePreset.id === tc.id
+                      ? 'border-violet-400 bg-violet-500/25 text-white'
+                      : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                  }`}
+                >
+                  <div className="font-mono text-xs font-bold tabular-nums">{tc.label}</div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    {tc.category}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTimePreset(NO_TIME_CONTROL);
+                setTimers({ w: 0, b: 0 });
+              }}
+              className={`w-full rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-3 text-left transition-colors ${
+                timePreset.id === NO_TIME_CONTROL.id
+                  ? 'border-cyan-400 bg-cyan-500/15 text-white'
+                  : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+              }`}
+            >
+              <div>
+                <div className="text-xs font-bold">No Time (Untimed Game)</div>
+                <div className="text-[11px] text-slate-400">
+                  Play at your own pace with no countdown clock or timeout
+                </div>
+              </div>
+              <InfinityIcon className="h-4 w-4 text-cyan-300 shrink-0" />
+            </button>
+          </div>
+
+          {/* 4. Start Game CTA */}
+          <button
+            type="button"
+            onClick={() => {
+              const finalColor: Color =
+                playMode === 'local'
+                  ? 'w'
+                  : colorPreference === 'random'
+                    ? Math.random() < 0.5
+                      ? 'w'
+                      : 'b'
+                    : colorPreference;
+              startNewGame(finalColor, chosenBot, playMode, timePreset);
+            }}
+            className="nexus-cta-primary w-full rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 py-3 px-5 text-sm font-bold text-white shadow-[0_12px_28px_-8px_rgba(124,58,237,0.75)] inline-flex items-center justify-center gap-2"
+          >
+            <Play className="h-4 w-4 fill-white" />
+            <span>
+              {playMode === 'local'
+                ? `Start Pass & Play (${timePreset.label})`
+                : `Start vs ${activeBotProfile.name} (${timePreset.label})`}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_330px] gap-5 items-start">
@@ -814,10 +1209,10 @@ export function NexusChess({
               gameState.turn === topColor && started && !result
                 ? 'border-violet-400/50 bg-violet-500/15 text-white'
                 : 'border-white/10 bg-[#070910] text-slate-300'
-            } ${timers[topColor] <= 20 ? 'text-rose-400 border-rose-500/40' : ''}`}
+            } ${!isUntimed && timers[topColor] <= 20 ? 'text-rose-400 border-rose-500/40' : ''}`}
           >
-            <Clock className="h-3.5 w-3.5 opacity-75" />
-            <span>{formatClock(timers[topColor])}</span>
+            {isUntimed ? <InfinityIcon className="h-3.5 w-3.5 text-cyan-300" /> : <Clock className="h-3.5 w-3.5 opacity-75" />}
+            <span>{formatClock(timers[topColor], isUntimed)}</span>
           </div>
         </div>
 
@@ -847,110 +1242,6 @@ export function NexusChess({
             maxWidthClass="max-w-[580px]"
           />
 
-          {/* Pre-Game Launcher Overlay (Solo / Local 2P / Time Controls) */}
-          {!started && !isOnline && (
-            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center rounded-2xl bg-[#070910]/92 backdrop-blur-sm p-5 sm:p-6 text-center">
-              <h3 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                CHESS VOID
-              </h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Full FIDE Rules · Live Board Customization ·{' '}
-                {selectedBot
-                  ? `${selectedBot.name} (${selectedBot.rating} Elo · ${selectedBot.style})`
-                  : 'Stockfish 17.1 AI or Local 2P'}
-              </p>
-
-              {/* Time Control Selector */}
-              <div className="mt-4 w-full max-w-md space-y-1.5">
-                <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Time Control
-                </span>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {TIME_CONTROLS.slice(0, 5).map((tc) => (
-                    <button
-                      key={tc.id}
-                      type="button"
-                      onClick={() => {
-                        setTimePreset(tc);
-                        setTimers({ w: tc.initialSec, b: tc.initialSec });
-                      }}
-                      className={`rounded-lg py-1.5 font-mono text-xs font-bold border transition-colors ${
-                        timePreset.id === tc.id
-                          ? 'border-violet-400 bg-violet-500/25 text-white'
-                          : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      {tc.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {TIME_CONTROLS.slice(5).map((tc) => (
-                    <button
-                      key={tc.id}
-                      type="button"
-                      onClick={() => {
-                        setTimePreset(tc);
-                        setTimers({ w: tc.initialSec, b: tc.initialSec });
-                      }}
-                      className={`rounded-lg py-1.5 font-mono text-xs font-bold border transition-colors ${
-                        timePreset.id === tc.id
-                          ? 'border-violet-400 bg-violet-500/25 text-white'
-                          : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      {tc.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {!selectedBot && (
-                <div className="mt-4 flex gap-2">
-                  {(['casual', 'tactical', 'master'] as const).map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setDifficulty(d)}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize border ${
-                        difficulty === d
-                          ? 'border-violet-400 bg-violet-500/20 text-white'
-                          : 'border-white/15 bg-white/5 text-slate-300'
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => startNewGame('w', difficulty, 'ai', timePreset)}
-                  className="nexus-cta-primary rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-4 py-2.5 text-xs font-bold text-white shadow-[0_8px_20px_-6px_rgba(124,58,237,0.75)]"
-                >
-                  Play White
-                </button>
-                <button
-                  type="button"
-                  onClick={() => startNewGame('b', difficulty, 'ai', timePreset)}
-                  className="rounded-xl border border-white/15 bg-[#101320] hover:border-white/30 px-4 py-2.5 text-xs font-bold text-white"
-                >
-                  Play Black
-                </button>
-                <button
-                  type="button"
-                  onClick={() => startNewGame('w', difficulty, 'local', timePreset)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25"
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  <span>Pass &amp; Play 2P</span>
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Post-Game Result Overlay */}
           {result && (
             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center rounded-2xl bg-[#070910]/88 backdrop-blur-xs p-6 text-center">
@@ -970,13 +1261,27 @@ export function NexusChess({
                       setRematchRequested(true);
                       multiplayer?.requestRematch();
                     } else {
-                      startNewGame(playerColor, difficulty, playMode, timePreset);
+                      startNewGame(playerColor, chosenBot, playMode, timePreset);
                     }
                   }}
                   className="nexus-cta-primary rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-5 py-2.5 text-xs font-bold text-white disabled:opacity-60"
                 >
                   {isOnline ? (rematchRequested ? 'Waiting for Opponent...' : 'Rematch') : 'Play Again'}
                 </button>
+                {!isOnline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soloClockRef.current.active = false;
+                      setStarted(false);
+                      setResult(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#101320] hover:border-white/30 px-4 py-2.5 text-xs font-bold text-white"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Change Mode</span>
+                  </button>
+                )}
                 {onAnalyzePgn && timeline.length > 0 && (
                   <button
                     type="button"
@@ -1046,10 +1351,10 @@ export function NexusChess({
                 gameState.turn === bottomColor && started && !result
                   ? 'border-violet-400/50 bg-violet-500/15 text-white'
                   : 'border-white/10 bg-[#070910] text-slate-300'
-              } ${timers[bottomColor] <= 20 ? 'text-rose-400 border-rose-500/40' : ''}`}
+              } ${!isUntimed && timers[bottomColor] <= 20 ? 'text-rose-400 border-rose-500/40' : ''}`}
             >
-              <Clock className="h-3.5 w-3.5 opacity-75" />
-              <span>{formatClock(timers[bottomColor])}</span>
+              {isUntimed ? <InfinityIcon className="h-3.5 w-3.5 text-cyan-300" /> : <Clock className="h-3.5 w-3.5 opacity-75" />}
+              <span>{formatClock(timers[bottomColor], isUntimed)}</span>
             </div>
           </div>
         </div>
@@ -1248,14 +1553,28 @@ export function NexusChess({
               <span>{sentDrawOffer ? 'Draw Sent' : 'Offer Draw'}</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => startNewGame(playerColor, difficulty, playMode, timePreset)}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-semibold text-white hover:bg-white/10"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>New Game</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => startNewGame(playerColor, chosenBot, playMode, timePreset)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 py-2 text-xs font-semibold text-white hover:bg-white/10"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Restart</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soloClockRef.current.active = false;
+                  setStarted(false);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
+                title="Change mode, bot, or clock"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Setup</span>
+              </button>
+            </>
           )}
           <button
             type="button"

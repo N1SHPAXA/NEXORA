@@ -56,6 +56,7 @@ export interface AuthoritativeChessMatch {
   whiteTimeMs: number;
   blackTimeMs: number;
   incrementMs: number;
+  untimed: boolean;
   turnStartedAtMs: number;
   startedAtMs: number;
   pendingDrawFromUserId: string | null;
@@ -222,7 +223,8 @@ export function ensureChessRatingsRow(userId: string): {
 function getChessCategoryRating(userId: string, category: ChessTimeCategory): number {
   if (userId.startsWith('guest_')) return 1200;
   const row = ensureChessRatingsRow(userId);
-  return Number(row[category] ?? 1200);
+  const ratingCol = category === 'untimed' ? 'rapid' : category;
+  return Number(row[ratingCol] ?? 1200);
 }
 
 export function isBlockedEitherWay(userA: string, userB: string): boolean {
@@ -362,6 +364,7 @@ function buildChessSnapshotPayload(room: ServerRoom): Record<string, unknown> | 
     blackUserId: c.blackUserId,
     timersMs: { w: c.whiteTimeMs, b: c.blackTimeMs },
     timers: { w: Math.ceil(c.whiteTimeMs / 1000), b: Math.ceil(c.blackTimeMs / 1000) },
+    untimed: c.untimed,
     turnStartedAtMs: c.turnStartedAtMs,
     serverNowMs: now,
     pendingDrawFromUserId: c.pendingDrawFromUserId,
@@ -392,6 +395,7 @@ function initChessMatch(room: ServerRoom) {
 
   const initState = createInitialChessState();
   const now = Date.now();
+  const isUntimed = Boolean(preset.untimed);
   room.chess = {
     state: initState,
     history: [],
@@ -399,9 +403,10 @@ function initChessMatch(room: ServerRoom) {
     lastMove: null,
     whiteUserId: whitePlayer.userId,
     blackUserId: blackPlayer.userId,
-    whiteTimeMs: preset.initialSec * 1000,
-    blackTimeMs: preset.initialSec * 1000,
-    incrementMs: preset.incrementSec * 1000,
+    whiteTimeMs: isUntimed ? 0 : preset.initialSec * 1000,
+    blackTimeMs: isUntimed ? 0 : preset.initialSec * 1000,
+    incrementMs: isUntimed ? 0 : preset.incrementSec * 1000,
+    untimed: isUntimed,
     turnStartedAtMs: now,
     startedAtMs: now,
     pendingDrawFromUserId: null,
@@ -538,6 +543,7 @@ function finishChessMatch(
 
   const preset = getTimeControlPreset(room.timeControlId);
   const category = preset.category;
+  const isRatedMatch = Boolean(room.rated && !preset.untimed && category !== 'untimed');
 
   const whiteAuthed = !chess.whiteUserId.startsWith('guest_');
   const blackAuthed = !chess.blackUserId.startsWith('guest_');
@@ -548,7 +554,7 @@ function finishChessMatch(
   let whiteDelta = 0;
   let blackDelta = 0;
 
-  if (room.rated && whiteAuthed && blackAuthed) {
+  if (isRatedMatch && whiteAuthed && blackAuthed) {
     const wRow = ensureChessRatingsRow(chess.whiteUserId);
     const bRow = ensureChessRatingsRow(chess.blackUserId);
     const expectedW = 1 / (1 + Math.pow(10, (blackCurrentRating - whiteCurrentRating) / 400));
@@ -622,7 +628,7 @@ function finishChessMatch(
     const drew = winnerColor === null ? 1 : 0;
     const lost = winnerColor !== null && winnerColor !== color ? 1 : 0;
 
-    if (room.rated && whiteAuthed && blackAuthed) {
+    if (isRatedMatch && whiteAuthed && blackAuthed && category !== 'untimed') {
       db.prepare(
         `UPDATE chess_ratings
          SET ${category} = ?,
@@ -866,7 +872,7 @@ export function setupMultiplayerHub(): WebSocketServer {
   setInterval(() => {
     const now = Date.now();
     for (const room of rooms.values()) {
-      if (room.status !== 'playing' || !room.chess) continue;
+      if (room.status !== 'playing' || !room.chess || room.chess.untimed) continue;
       const c = room.chess;
       const elapsed = Math.max(0, now - c.turnStartedAtMs);
       const activeMs = (c.state.turn === 'w' ? c.whiteTimeMs : c.blackTimeMs) - elapsed;
@@ -1118,7 +1124,7 @@ export function setupMultiplayerHub(): WebSocketServer {
           return;
         }
         const preset = getTimeControlPreset(sanitizeString(msg.timeControlId, 16) || '5+0');
-        const rated = msg.rated === false ? false : !session.isGuest;
+        const rated = preset.untimed ? false : msg.rated === false ? false : !session.isGuest;
         const skill = getGameSkill(session.userId, resolved.slug, session.skillRating, preset.id);
         matchQueue.set(session.userId, {
           userId: session.userId,
@@ -1169,7 +1175,7 @@ export function setupMultiplayerHub(): WebSocketServer {
         const visibility: RoomVisibility =
           visRaw === 'public' || visRaw === 'friends' ? visRaw : 'private';
         const preset = getTimeControlPreset(sanitizeString(msg.timeControlId, 16) || '5+0');
-        const rated = msg.rated === true;
+        const rated = preset.untimed ? false : msg.rated === true;
 
         if (session.roomCode) {
           const prev = rooms.get(session.roomCode);
@@ -1510,7 +1516,7 @@ export function setupMultiplayerHub(): WebSocketServer {
         const now = Date.now();
         const elapsed = Math.max(0, now - c.turnStartedAtMs);
         const prevRemaining = c.state.turn === 'w' ? c.whiteTimeMs : c.blackTimeMs;
-        if (prevRemaining - elapsed <= 0) {
+        if (!c.untimed && prevRemaining - elapsed <= 0) {
           if (c.state.turn === 'w') c.whiteTimeMs = 0;
           else c.blackTimeMs = 0;
           const winnerColor: Color = c.state.turn === 'w' ? 'b' : 'w';
@@ -1540,10 +1546,12 @@ export function setupMultiplayerHub(): WebSocketServer {
           return;
         }
 
-        // Deduct elapsed time and add increment for side that moved
-        const updatedMs = Math.max(0, prevRemaining - elapsed) + c.incrementMs;
-        if (c.state.turn === 'w') c.whiteTimeMs = updatedMs;
-        else c.blackTimeMs = updatedMs;
+        // Deduct elapsed time and add increment for side that moved (timed matches only)
+        if (!c.untimed) {
+          const updatedMs = Math.max(0, prevRemaining - elapsed) + c.incrementMs;
+          if (c.state.turn === 'w') c.whiteTimeMs = updatedMs;
+          else c.blackTimeMs = updatedMs;
+        }
         c.turnStartedAtMs = now;
         c.pendingDrawFromUserId = null;
 

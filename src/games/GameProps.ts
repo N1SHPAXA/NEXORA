@@ -35,4 +35,5 @@ export interface PlayableGameProps {
   onOpenCustomize?: () => void;
   onOpenBots?: () => void;
   onAnalyzePgn?: (pgn: string, title?: string) => void;
+  onSwitchToMultiplayer?: () => void;
 }

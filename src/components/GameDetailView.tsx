@@ -798,6 +798,7 @@ export function GameDetailView({
                   onOpenCustomize={onOpenCustomize}
                   onOpenBots={onOpenBots}
                   onAnalyzePgn={onAnalyzePgn}
+                  onSwitchToMultiplayer={() => setPlayMode('multiplayer')}
                 />
 
                 {playMode === 'solo' && paused && (
