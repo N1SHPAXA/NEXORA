@@ -8,6 +8,7 @@ export function SoundMixerPopover() {
   const [volume, setVolume] = useState(Math.round(arcadeAudio.volume * 100));
   const [uiSounds, setUiSounds] = useState(arcadeAudio.uiSoundsEnabled);
   const [hoverSounds, setHoverSounds] = useState(arcadeAudio.hoverSoundsEnabled);
+  const [voidAmbience, setVoidAmbience] = useState(arcadeAudio.voidAmbienceEnabled);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -53,7 +54,10 @@ export function SoundMixerPopover() {
     arcadeAudio.muted = next;
     setMuted(next);
     arcadeAudio.savePrefs();
-    if (!next) arcadeAudio.playNotification();
+    if (!next) {
+      arcadeAudio.playNotification();
+      if (arcadeAudio.voidAmbienceEnabled) arcadeAudio.startVoidAmbience();
+    }
   }
 
   return (
@@ -141,8 +145,22 @@ export function SoundMixerPopover() {
               className="accent-violet-500"
             />
           </label>
+
+          <label className="flex items-center justify-between text-xs text-violet-200 cursor-pointer">
+            <span>Chess Void Ambience</span>
+            <input
+              type="checkbox"
+              checked={voidAmbience}
+              onChange={(e) => {
+                setVoidAmbience(e.target.checked);
+                arcadeAudio.setVoidAmbience(e.target.checked);
+              }}
+              className="accent-violet-500"
+            />
+          </label>
         </div>
       )}
     </div>
   );
 }
+

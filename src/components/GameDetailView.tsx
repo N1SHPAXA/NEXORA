@@ -52,7 +52,11 @@ interface Props {
   onBalanceUpdate: (credits: number) => void;
   onOpenCustomize?: () => void;
   onOpenBots?: () => void;
+  onOpenCustomBoard?: () => void;
   onAnalyzePgn?: (pgn: string, title?: string) => void;
+  initialFen?: string | null;
+  isExperimental?: boolean;
+  customSetupLabel?: string | null;
 }
 
 export function GameDetailView({
@@ -74,7 +78,11 @@ export function GameDetailView({
   onBalanceUpdate,
   onOpenCustomize,
   onOpenBots,
+  onOpenCustomBoard,
   onAnalyzePgn,
+  initialFen = null,
+  isExperimental = false,
+  customSetupLabel = null,
 }: Props) {
   const { pushToast } = useToast();
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -783,7 +791,7 @@ export function GameDetailView({
                   key={
                     mpContext
                       ? `${game.id}-${mpContext.roomCode}-${mpContext.matchSeed}`
-                      : `${game.id}-run-${runKey}-${selectedBot?.id || 'default'}-${defaultPlayerColor}`
+                      : `${game.id}-run-${runKey}-${selectedBot?.id || 'default'}-${defaultPlayerColor}-${initialFen || 'std'}-${isExperimental ? 'exp' : 'std'}`
                   }
                   game={game}
                   multiplayer={mpContext}
@@ -797,8 +805,12 @@ export function GameDetailView({
                   isAuthed={Boolean(user)}
                   onOpenCustomize={onOpenCustomize}
                   onOpenBots={onOpenBots}
+                  onOpenCustomBoard={onOpenCustomBoard}
                   onAnalyzePgn={onAnalyzePgn}
                   onSwitchToMultiplayer={() => setPlayMode('multiplayer')}
+                  initialFen={initialFen}
+                  isExperimental={isExperimental}
+                  customSetupLabel={customSetupLabel}
                 />
 
                 {playMode === 'solo' && paused && (

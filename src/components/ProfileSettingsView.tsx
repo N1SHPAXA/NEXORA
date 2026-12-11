@@ -480,29 +480,32 @@ export function ProfileSettingsView({
         <div className="border-t border-white/10 pt-4 space-y-3">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
             <KeyRound className="h-3.5 w-3.5" />
-            <span>Change Password (Optional)</span>
+            <span>Change Password &amp; Recovery</span>
           </div>
           {user.firebase_uid ? (
             <p className="text-xs text-slate-400">
               Your account is signed in with Google Firebase. Manage your password directly through your Google account settings.
             </p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <input
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Current password"
-                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
-              />
-              <input
-                type="password"
-                minLength={8}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password (min 8 chars)"
-                className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
-              />
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Current password"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                />
+                <input
+                  type="password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (min 8 chars)"
+                  className="w-full rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+              <RecoveryCodeGenerator />
             </div>
           )}
         </div>
@@ -519,3 +522,49 @@ export function ProfileSettingsView({
     </div>
   );
 }
+
+function RecoveryCodeGenerator() {
+  const { pushToast } = useToast();
+  const [code, setCode] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function generateCode() {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ recoveryCode: string }>('/api/auth/recovery-code', {
+        method: 'POST',
+      });
+      setCode(res.recoveryCode);
+      pushToast('Single-use NEXUS recovery code generated. Save it securely.', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to generate recovery code', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-white/10 bg-slate-950 p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-0.5">
+        <div className="text-xs font-semibold text-white">Account Recovery Key</div>
+        <div className="text-[11px] text-slate-400">
+          Generate a single-use key to reset your password if you are locked out.
+        </div>
+        {code && (
+          <div className="pt-1 font-mono text-sm font-bold text-amber-300 select-all">
+            {code}
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={generateCode}
+        className="rounded-lg border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-1.5 text-xs font-bold text-violet-200 whitespace-nowrap"
+      >
+        {busy ? 'Generating...' : code ? 'Rotate Key' : 'Generate Recovery Key'}
+      </button>
+    </div>
+  );
+}
+

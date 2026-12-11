@@ -84,7 +84,16 @@ export type { ChessTimeCategory, TimeControlPreset };
 export { TIMED_CHESS_CONTROLS, NO_TIME_CONTROL, getTimeControlPreset };
 export const TIME_CONTROLS: TimeControlPreset[] = CHESS_TIME_CONTROLS;
 
-export type BotDifficultyTier = 'Beginner' | 'Intermediate' | 'Advanced' | 'Master' | 'Grandmaster';
+export type BotDifficultyTier =
+  | 'Beginner'
+  | 'Casual'
+  | 'Intermediate'
+  | 'Advanced'
+  | 'Expert'
+  | 'Master'
+  | 'Grandmaster'
+  | 'Elite'
+  | 'FINAL BOSS';
 
 export type BotPlayStyle =
   | 'Casual'
@@ -94,7 +103,8 @@ export type BotPlayStyle =
   | 'Gambiteer'
   | 'Endgame Specialist'
   | 'Solid'
-  | 'Hypermodern';
+  | 'Hypermodern'
+  | 'Omniscient';
 
 export interface ChessBotProfile {
   id: string;
@@ -104,14 +114,17 @@ export interface ChessBotProfile {
   tier: BotDifficultyTier;
   style: BotPlayStyle;
   personality: string;
+  difficultySummary?: string;
   avatarAccent: string;
   avatarSecondary: string;
   avatarMotif: 'pawn' | 'knight' | 'bishop' | 'rook' | 'queen' | 'king' | 'crown' | 'void';
+  avatarImage?: string;
+  isFinalBoss?: boolean;
   skillLevel: number; // 0..20 Stockfish Skill Level
-  limitStrengthElo: number; // 400..3200 target calibrated Elo
+  limitStrengthElo: number; // 400..3500 target calibrated Elo
   moveTimeMs: number;
   maxDepth: number;
-  blunderRate: number; // 0..0.45 calibrated low-Elo imperfection for sub-1320 bots
+  blunderRate: number; // 0..0.45 calibrated imperfection for sub-1320 bots
   contempt: number;
   preferredOpenings: string[]; // UCI sequences
 }
@@ -132,7 +145,7 @@ export interface ChessRatingsSummary {
 
 export interface StoredChessGameSummary {
   id: string;
-  mode: 'online' | 'bot' | 'local';
+  mode: 'online' | 'bot' | 'local' | 'custom' | 'experimental';
   time_control: string;
   rated: boolean;
   white_user_id: string | null;
@@ -147,9 +160,39 @@ export interface StoredChessGameSummary {
   winner_color: 'w' | 'b' | null;
   white_delta: number;
   black_delta: number;
+  initial_fen?: string | null;
   final_fen: string;
-  moves_json: string;
+  is_saved?: number | boolean;
   pgn: string;
   duration_ms: number;
   created_at: string;
 }
+
+export interface CustomPositionRecord {
+  id: string;
+  name: string;
+  fen: string;
+  mode: 'standard' | 'experimental';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotVictoryRecord {
+  bot_id: string;
+  wins: number;
+  losses: number;
+  draws: number;
+  fastest_win_moves: number | null;
+  best_time_ms: number | null;
+  first_beaten_at: string | null;
+  last_played_at: string;
+}
+
+export interface ChessProgressionSummary {
+  ratings: ChessRatingsSummary;
+  botRecords: BotVictoryRecord[];
+  recentGames: StoredChessGameSummary[];
+  customPositionsCount: number;
+  savedGamesCount: number;
+}
+

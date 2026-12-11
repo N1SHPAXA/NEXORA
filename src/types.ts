@@ -236,13 +236,18 @@ export interface AchievementItem {
 
 export type AppView =
   | 'home'
+  | 'chess-home'
   | 'play'
   | 'bots'
+  | 'custom-board'
+  | 'chess-void'
   | 'puzzles'
   | 'openings'
   | 'analysis'
+  | 'history'
   | 'leaderboard'
   | 'customize'
   | 'friends'
   | 'wallet'
   | 'profile';
+

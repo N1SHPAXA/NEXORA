@@ -9,6 +9,7 @@ import {
   Copy,
   FileText,
   FlipVertical2,
+  GitBranch,
   Loader2,
   Microscope,
   Play,
@@ -16,6 +17,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  PIECE_VALUES,
   applyMove,
   createInitialChessState,
   fenToState,
@@ -34,7 +36,14 @@ import { useChessPreferences } from '../../services/chessPreferences';
 import { ChessBoardView, type BoardArrow } from './ChessBoardView';
 import { useToast } from '../ToastContext';
 
-type MoveQuality = 'Best' | 'Excellent' | 'Good' | 'Inaccuracy' | 'Mistake' | 'Blunder';
+type MoveQuality =
+  | 'Brilliant'
+  | 'Best'
+  | 'Excellent'
+  | 'Good'
+  | 'Inaccuracy'
+  | 'Mistake'
+  | 'Blunder';
 
 interface AnalysisPly {
   ply: number;
@@ -48,6 +57,11 @@ interface AnalysisPly {
   mateAfter?: number | null;
   quality?: MoveQuality;
   winLossPct?: number;
+}
+
+interface VariationBranch {
+  branchPly: number; // mainline ply index before the branch starts
+  plies: AnalysisPly[];
 }
 
 interface GameReviewSummary {
@@ -73,7 +87,21 @@ function cpToWhiteWinPct(cp: number | null | undefined, mateIn: number | null | 
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * clamped)) - 1);
 }
 
-function classifyLoss(lossPct: number): MoveQuality {
+function materialForColor(st: ChessState, color: Color): number {
+  let sum = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = st.board[r][c];
+      if (p && p.color === color && p.type !== 'k') {
+        sum += PIECE_VALUES[p.type];
+      }
+    }
+  }
+  return sum;
+}
+
+function classifyLoss(lossPct: number, isTacticalSacrifice = false): MoveQuality {
+  if (lossPct <= 1.2 && isTacticalSacrifice) return 'Brilliant';
   if (lossPct <= 1.5) return 'Best';
   if (lossPct <= 4.5) return 'Excellent';
   if (lossPct <= 9.5) return 'Good';
@@ -91,6 +119,7 @@ function formatScore(cp: number | null, mateIn: number | null): string {
 }
 
 const QUALITY_COLORS: Record<MoveQuality, string> = {
+  Brilliant: 'text-cyan-300',
   Best: 'text-emerald-300',
   Excellent: 'text-teal-300',
   Good: 'text-slate-300',
@@ -112,8 +141,9 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
   const prefs = useChessPreferences();
 
   const [initialState, setInitialState] = useState<ChessState>(() => createInitialChessState());
-  const [plies, setPlies] = useState<AnalysisPly[]>([]);
-  const [currentPly, setCurrentPly] = useState(0);
+  const [mainlinePlies, setMainlinePlies] = useState<AnalysisPly[]>([]);
+  const [variation, setVariation] = useState<VariationBranch | null>(null);
+  const [currentPly, setCurrentPly] = useState(0); // when variation != null, index within [0..branchPly + variation.plies.length]
   const [orientation, setOrientation] = useState<Color>('w');
   const [gameLabel, setGameLabel] = useState<string>(initialTitle || 'Free Analysis Board');
   const [selectedSq, setSelectedSq] = useState<[number, number] | null>(null);
@@ -134,21 +164,21 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
     reviewAbortRef.current = true;
     setReviewingGame(false);
     setReviewSummary(null);
+    setVariation(null);
     const trimmed = text.trim();
     if (!trimmed) {
       setInitialState(createInitialChessState());
-      setPlies([]);
+      setMainlinePlies([]);
       setCurrentPly(0);
       setGameLabel(customTitle || 'Free Analysis Board');
       return;
     }
 
-    // Check if input is a single FEN string
     if (trimmed.split(/\s+/).length >= 4 && trimmed.includes('/') && !trimmed.includes('[')) {
       const fenSt = fenToState(trimmed);
       if (fenSt) {
         setInitialState(fenSt);
-        setPlies([]);
+        setMainlinePlies([]);
         setCurrentPly(0);
         setGameLabel(customTitle || 'Custom FEN Position');
         setShowImport(false);
@@ -168,7 +198,7 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
     const w = parsed.headers.White || 'White';
     const b = parsed.headers.Black || 'Black';
     setInitialState(parsed.initialState);
-    setPlies(
+    setMainlinePlies(
       parsed.plies.map((p) => ({
         ply: p.ply,
         san: p.san,
@@ -199,16 +229,22 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
     };
   }, []);
 
+  // Combined active sequence for navigation without ever erasing mainlinePlies
+  const activePlies = useMemo(() => {
+    if (!variation) return mainlinePlies;
+    return [...mainlinePlies.slice(0, variation.branchPly), ...variation.plies];
+  }, [mainlinePlies, variation]);
+
   const currentState = useMemo(() => {
-    if (currentPly <= 0 || plies.length === 0) return initialState;
-    return plies[Math.min(currentPly, plies.length) - 1]?.stateAfter || initialState;
-  }, [currentPly, plies, initialState]);
+    if (currentPly <= 0 || activePlies.length === 0) return initialState;
+    return activePlies[Math.min(currentPly, activePlies.length) - 1]?.stateAfter || initialState;
+  }, [currentPly, activePlies, initialState]);
 
   const currentFen = useMemo(() => stateToFen(currentState), [currentState]);
   const lastMove = useMemo(() => {
-    if (currentPly <= 0 || plies.length === 0) return null;
-    return plies[Math.min(currentPly, plies.length) - 1]?.move || null;
-  }, [currentPly, plies]);
+    if (currentPly <= 0 || activePlies.length === 0) return null;
+    return activePlies[Math.min(currentPly, activePlies.length) - 1]?.move || null;
+  }, [currentPly, activePlies]);
 
   // Live Stockfish evaluation on current position
   useEffect(() => {
@@ -261,21 +297,77 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
     const next = applyMove(currentState, m);
     const san = toAlgebraic(currentState, m, next);
     const uci = moveToUci(m);
-    const base = plies.slice(0, currentPly);
-    const nextEntry: AnalysisPly = {
-      ply: base.length + 1,
-      san,
-      uci,
-      move: m,
-      stateBefore: currentState,
-      stateAfter: next,
-      fenAfter: stateToFen(next),
-    };
-    setPlies([...base, nextEntry]);
-    setCurrentPly(base.length + 1);
+
+    // If continuing straight along the mainline at the current ply, just advance!
+    if (!variation && mainlinePlies[currentPly]?.uci === uci) {
+      setCurrentPly(currentPly + 1);
+      setSelectedSq(null);
+      setPendingPromo(null);
+      return;
+    }
+
+    // If starting from an empty board or extending the end of mainline with no variation active, append to mainline when board is empty
+    if (!variation && mainlinePlies.length === 0) {
+      const nextEntry: AnalysisPly = {
+        ply: 1,
+        san,
+        uci,
+        move: m,
+        stateBefore: currentState,
+        stateAfter: next,
+        fenAfter: stateToFen(next),
+      };
+      setMainlinePlies([nextEntry]);
+      setCurrentPly(1);
+      setSelectedSq(null);
+      setPendingPromo(null);
+      return;
+    }
+
+    if (!variation) {
+      const newEntry: AnalysisPly = {
+        ply: currentPly + 1,
+        san,
+        uci,
+        move: m,
+        stateBefore: currentState,
+        stateAfter: next,
+        fenAfter: stateToFen(next),
+      };
+      setVariation({
+        branchPly: currentPly,
+        plies: [newEntry],
+      });
+      setCurrentPly(currentPly + 1);
+    } else {
+      const relIdx = Math.max(0, currentPly - variation.branchPly);
+      const baseVar = variation.plies.slice(0, relIdx);
+      const nextEntry: AnalysisPly = {
+        ply: variation.branchPly + baseVar.length + 1,
+        san,
+        uci,
+        move: m,
+        stateBefore: currentState,
+        stateAfter: next,
+        fenAfter: stateToFen(next),
+      };
+      setVariation({
+        branchPly: variation.branchPly,
+        plies: [...baseVar, nextEntry],
+      });
+      setCurrentPly(variation.branchPly + baseVar.length + 1);
+    }
     setSelectedSq(null);
     setPendingPromo(null);
-    setReviewSummary(null);
+  }
+
+  function returnToMainline() {
+    if (!variation) return;
+    const targetPly = Math.min(variation.branchPly, mainlinePlies.length);
+    setVariation(null);
+    setCurrentPly(targetPly);
+    setSelectedSq(null);
+    setPendingPromo(null);
   }
 
   function handleSquareClick(r: number, c: number) {
@@ -297,16 +389,29 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
     }
   }
 
+  function handleMoveDrop(fr: number, fc: number, tr: number, tc: number) {
+    if (pendingPromo || reviewingGame || (fr === tr && fc === tc)) return;
+    const matching = legalMoves.filter(
+      (m) => m.fr === fr && m.fc === fc && m.tr === tr && m.tc === tc
+    );
+    if (matching.length > 1 && matching[0].promo) {
+      setPendingPromo(matching);
+    } else if (matching.length > 0) {
+      exploreMove(matching[0]);
+    }
+  }
+
   async function runFullGameReview() {
-    if (plies.length === 0 || reviewingGame) return;
+    if (mainlinePlies.length === 0 || reviewingGame) return;
     reviewAbortRef.current = false;
+    setVariation(null);
     setReviewingGame(true);
     setReviewProgress(0);
     setReviewSummary(null);
 
     try {
       const positions: Array<{ fen: string }> = [{ fen: stateToFen(initialState) }];
-      for (const p of plies) positions.push({ fen: p.fenAfter });
+      for (const p of mainlinePlies) positions.push({ fen: p.fenAfter });
 
       const evals: Array<{ cp: number | null; mate: number | null }> = [];
       for (let i = 0; i < positions.length; i++) {
@@ -323,20 +428,26 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
       if (reviewAbortRef.current) return;
 
       const counts: GameReviewSummary['counts'] = {
-        w: { Best: 0, Excellent: 0, Good: 0, Inaccuracy: 0, Mistake: 0, Blunder: 0 },
-        b: { Best: 0, Excellent: 0, Good: 0, Inaccuracy: 0, Mistake: 0, Blunder: 0 },
+        w: { Brilliant: 0, Best: 0, Excellent: 0, Good: 0, Inaccuracy: 0, Mistake: 0, Blunder: 0 },
+        b: { Brilliant: 0, Best: 0, Excellent: 0, Good: 0, Inaccuracy: 0, Mistake: 0, Blunder: 0 },
       };
       const wAccScores: number[] = [];
       const bAccScores: number[] = [];
 
-      const annotated = plies.map((p, idx) => {
+      const annotated = mainlinePlies.map((p, idx) => {
         const beforeWinW = cpToWhiteWinPct(evals[idx].cp, evals[idx].mate);
         const afterWinW = cpToWhiteWinPct(evals[idx + 1].cp, evals[idx + 1].mate);
         const moverColor = p.stateBefore.turn;
+        const oppColor: Color = moverColor === 'w' ? 'b' : 'w';
         const beforeForMover = moverColor === 'w' ? beforeWinW : 100 - beforeWinW;
         const afterForMover = moverColor === 'w' ? afterWinW : 100 - afterWinW;
         const loss = Math.max(0, beforeForMover - afterForMover);
-        const quality = classifyLoss(loss);
+
+        const netBefore = materialForColor(p.stateBefore, moverColor) - materialForColor(p.stateBefore, oppColor);
+        const netAfter = materialForColor(p.stateAfter, moverColor) - materialForColor(p.stateAfter, oppColor);
+        const isSacrifice = netAfter <= netBefore - 200 || (p.san.includes('+') && netAfter <= netBefore);
+        const quality = classifyLoss(loss, isSacrifice && afterForMover >= 45);
+
         const moveAcc = Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669));
 
         counts[moverColor][quality] += 1;
@@ -355,7 +466,7 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
       const avg = (arr: number[]) =>
         arr.length > 0 ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : 100;
 
-      setPlies(annotated);
+      setMainlinePlies(annotated);
       setReviewSummary({
         whiteAccuracy: avg(wAccScores),
         blackAccuracy: avg(bAccScores),
@@ -376,13 +487,13 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-violet-300">
             <Microscope className="h-4 w-4" />
-            <span>Stockfish 17.1 Engine Studio</span>
+            <span>Analysis Lab · Stockfish 17.1 Engine Studio</span>
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white truncate max-w-xl">
             {gameLabel}
           </h1>
           <p className="text-xs text-slate-400">
-            Live Multi-PV evaluations, best-move arrows, accuracy scoring, and blunder detection.
+            Live Multi-PV evaluations, best-move arrows, Brilliant (!!) &amp; blunder detection, and side variations that preserve your mainline.
           </p>
         </div>
 
@@ -459,7 +570,6 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,600px)_minmax(0,1fr)] gap-6 items-start">
         {/* Evaluation Bar + Board */}
         <div className="flex items-stretch gap-3">
-          {/* Vertical Eval Bar */}
           <div className="w-8 sm:w-9 rounded-xl border border-white/15 bg-[#0A0C12] overflow-hidden flex flex-col justify-between relative shrink-0 select-none">
             <div
               style={{
@@ -491,6 +601,24 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
           </div>
 
           <div className="flex-1 min-w-0 space-y-3">
+            {variation && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3.5 py-2 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-cyan-200">
+                  <GitBranch className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Variation from ply {variation.branchPly} ({variation.plies.map((p) => p.san).join(' ')})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={returnToMainline}
+                  className="rounded-lg bg-cyan-400 hover:bg-cyan-300 px-3 py-1 text-xs font-bold text-slate-950"
+                >
+                  Return to Mainline
+                </button>
+              </div>
+            )}
+
             <ChessBoardView
               gameState={currentState}
               config={prefs}
@@ -502,6 +630,13 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
               onSelectPromo={(m) => exploreMove(m)}
               onCancelPromo={() => setPendingPromo(null)}
               onSquareClick={handleSquareClick}
+              onMoveDrop={handleMoveDrop}
+              onDragStartSquare={(r, c) => setSelectedSq([r, c])}
+              canDragPiece={(r, c) => {
+                if (pendingPromo || reviewingGame) return false;
+                const p = currentState.board[r][c];
+                return Boolean(p && p.color === currentState.turn);
+              }}
               arrows={engineArrows}
               maxWidthClass="max-w-[540px]"
             />
@@ -529,8 +664,8 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
                 </button>
                 <button
                   type="button"
-                  disabled={currentPly >= plies.length}
-                  onClick={() => setCurrentPly((p) => Math.min(plies.length, p + 1))}
+                  disabled={currentPly >= activePlies.length}
+                  onClick={() => setCurrentPly((p) => Math.min(activePlies.length, p + 1))}
                   aria-label="Next move"
                   className="rounded-lg border border-white/10 bg-[#070910] p-2 text-slate-300 hover:border-white/25 disabled:opacity-35"
                 >
@@ -538,8 +673,8 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
                 </button>
                 <button
                   type="button"
-                  disabled={currentPly >= plies.length}
-                  onClick={() => setCurrentPly(plies.length)}
+                  disabled={currentPly >= activePlies.length}
+                  onClick={() => setCurrentPly(activePlies.length)}
                   aria-label="Final move"
                   className="rounded-lg border border-white/10 bg-[#070910] p-2 text-slate-300 hover:border-white/25 disabled:opacity-35"
                 >
@@ -584,9 +719,8 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
           </div>
         </div>
 
-        {/* Right Side: Engine Lines + Full Game Review + Annotated Move List */}
+        {/* Right Side: Engine Lines + Full Game Review + Mainline Notation */}
         <div className="space-y-4">
-          {/* Stockfish Top 3 Lines */}
           <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 space-y-3">
             <div className="flex items-center justify-between text-xs">
               <div className="flex items-center gap-2 font-bold text-white">
@@ -637,18 +771,17 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
             </div>
           </div>
 
-          {/* Full Game Review */}
           <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-base font-bold text-white">Full Game Review</h2>
                 <p className="text-[11px] text-slate-400">
-                  Calculate accuracy % and tag inaccuracies, mistakes, and blunders across every ply.
+                  Calculate accuracy %, Brilliant (!!), Best, Mistake &amp; Blunder annotations.
                 </p>
               </div>
               <button
                 type="button"
-                disabled={plies.length === 0 || reviewingGame}
+                disabled={mainlinePlies.length === 0 || reviewingGame}
                 onClick={() => void runFullGameReview()}
                 className="nexus-cta-primary inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-4 py-2 text-xs font-bold text-white disabled:opacity-45"
               >
@@ -685,6 +818,9 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2 font-mono text-[10px] tabular-nums">
+                      {side.c.Brilliant > 0 && (
+                        <span className="text-cyan-300">{side.c.Brilliant} !!</span>
+                      )}
                       <span className="text-amber-300">{side.c.Inaccuracy} Inacc</span>
                       <span className="text-orange-400">{side.c.Mistake} Mist</span>
                       <span className="text-rose-400">{side.c.Blunder} Blund</span>
@@ -695,23 +831,22 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
             )}
           </div>
 
-          {/* Annotated Move List */}
           <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">Move Notation &amp; Quality</span>
+              <span className="font-semibold text-slate-300">Mainline Notation &amp; Quality</span>
               <span className="font-mono text-slate-400 tabular-nums">
-                Ply {currentPly}/{plies.length}
+                Ply {currentPly}/{activePlies.length}
               </span>
             </div>
             <div className="h-64 overflow-y-auto rounded-xl border border-white/10 bg-[#070910] p-2.5 font-mono text-xs space-y-1">
-              {plies.length === 0 ? (
+              {mainlinePlies.length === 0 ? (
                 <p className="text-slate-500 py-3">
-                  Play moves directly on the board or load a PGN / Master Game above.
+                  Drag pieces directly on the board or load a PGN / Master Game above.
                 </p>
               ) : (
-                Array.from({ length: Math.ceil(plies.length / 2) }).map((_, rowIdx) => {
-                  const wPly = plies[rowIdx * 2];
-                  const bPly = plies[rowIdx * 2 + 1];
+                Array.from({ length: Math.ceil(mainlinePlies.length / 2) }).map((_, rowIdx) => {
+                  const wPly = mainlinePlies[rowIdx * 2];
+                  const bPly = mainlinePlies[rowIdx * 2 + 1];
                   return (
                     <div key={rowIdx} className="grid grid-cols-[32px_1fr_1fr] gap-1.5 items-center tabular-nums">
                       <span className="text-slate-500">{rowIdx + 1}.</span>
@@ -720,9 +855,12 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
                           <button
                             key={entry.ply}
                             type="button"
-                            onClick={() => setCurrentPly(entry.ply)}
+                            onClick={() => {
+                              setVariation(null);
+                              setCurrentPly(entry.ply);
+                            }}
                             className={`flex items-center justify-between gap-1 rounded px-2 py-1 text-left transition-colors ${
-                              currentPly === entry.ply
+                              !variation && currentPly === entry.ply
                                 ? 'bg-violet-600/35 text-white font-bold'
                                 : 'hover:bg-white/10 text-slate-200'
                             }`}
@@ -733,15 +871,17 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
                                 {entry.quality === 'Blunder' && (
                                   <AlertTriangle className="inline h-3 w-3 mr-0.5" />
                                 )}
-                                {entry.quality === 'Best'
-                                  ? '★'
-                                  : entry.quality === 'Inaccuracy'
-                                    ? '?!'
-                                    : entry.quality === 'Mistake'
-                                      ? '?'
-                                      : entry.quality === 'Blunder'
-                                        ? '??'
-                                        : ''}
+                                {entry.quality === 'Brilliant'
+                                  ? '!!'
+                                  : entry.quality === 'Best'
+                                    ? '★'
+                                    : entry.quality === 'Inaccuracy'
+                                      ? '?!'
+                                      : entry.quality === 'Mistake'
+                                        ? '?'
+                                        : entry.quality === 'Blunder'
+                                          ? '??'
+                                          : ''}
                               </span>
                             )}
                           </button>

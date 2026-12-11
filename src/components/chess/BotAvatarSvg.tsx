@@ -1,11 +1,29 @@
 import type { ChessBotProfile } from '../../types/chess';
 
 interface Props {
-  bot: Pick<ChessBotProfile, 'avatarAccent' | 'avatarSecondary' | 'avatarMotif' | 'name'>;
+  bot: Pick<ChessBotProfile, 'avatarAccent' | 'avatarSecondary' | 'avatarMotif' | 'name' | 'avatarImage' | 'isFinalBoss'>;
   className?: string;
 }
 
 export function BotAvatarSvg({ bot, className = 'w-11 h-11' }: Props) {
+  if (bot.avatarImage) {
+    return (
+      <div
+        className={`${className} shrink-0 overflow-hidden rounded-2xl border ${
+          bot.isFinalBoss
+            ? 'border-violet-400/70 shadow-[0_0_24px_-4px_rgba(168,85,247,0.75)]'
+            : 'border-white/20'
+        } bg-[#090B14]`}
+      >
+        <img
+          src={bot.avatarImage}
+          alt={bot.name}
+          className="h-full w-full object-cover"
+        />
+      </div>
+    );
+  }
+
   const gradId = `botgrad-${bot.name.replace(/[^a-zA-Z0-9]/g, '')}-${bot.avatarMotif}`;
   return (
     <svg

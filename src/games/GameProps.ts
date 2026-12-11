@@ -34,6 +34,11 @@ export interface PlayableGameProps {
   isAuthed?: boolean;
   onOpenCustomize?: () => void;
   onOpenBots?: () => void;
+  onOpenCustomBoard?: () => void;
   onAnalyzePgn?: (pgn: string, title?: string) => void;
   onSwitchToMultiplayer?: () => void;
+  initialFen?: string | null;
+  isExperimental?: boolean;
+  customSetupLabel?: string | null;
+  voidFocusMode?: boolean;
 }

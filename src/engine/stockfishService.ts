@@ -50,6 +50,7 @@ class StockfishService {
   } | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private workerBroken = false;
+  private searchEpoch = 0;
 
   private ensureWorker(): Promise<void> {
     if (typeof window === 'undefined' || typeof Worker === 'undefined' || this.workerBroken) {
@@ -136,7 +137,6 @@ class StockfishService {
       const scoreMatch = line.match(/\bscore (cp|mate) (-?\d+)\b/);
       const pvIndex = line.indexOf(' pv ');
       if (!scoreMatch || pvIndex === -1) return;
-      // Ignore lowerbound/upperbound provisional Aspiration fail lines if a fuller PV exists
       if (/\b(lowerbound|upperbound)\b/.test(line)) return;
 
       const depth = depthMatch ? Number.parseInt(depthMatch[1], 10) : 1;
@@ -176,6 +176,7 @@ class StockfishService {
   }
 
   public stopActiveSearch() {
+    this.searchEpoch += 1;
     if (this.worker && this.activeJob) {
       this.worker.postMessage('stop');
     }
@@ -198,8 +199,15 @@ class StockfishService {
     skillLevel: number;
     depth?: number;
     movetimeMs: number;
+    epoch: number;
   }): Promise<{ bestMove: string | null; lines: SearchLineParsed[]; depth: number }> {
+    if (params.epoch !== this.searchEpoch) {
+      return { bestMove: null, lines: [], depth: 0 };
+    }
     await this.ensureWorker();
+    if (params.epoch !== this.searchEpoch) {
+      return { bestMove: null, lines: [], depth: 0 };
+    }
     const w = this.worker;
     if (!w) throw new Error('Stockfish worker missing');
 
@@ -215,6 +223,10 @@ class StockfishService {
       w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
     }
     await this.waitReady();
+
+    if (params.epoch !== this.searchEpoch) {
+      return { bestMove: null, lines: [], depth: 0 };
+    }
 
     return new Promise((resolve, reject) => {
       const timeoutId = window.setTimeout(() => {
@@ -243,15 +255,22 @@ class StockfishService {
   public async getBotMove(
     fen: string,
     bot: ChessBotProfile,
-    playedMovesUci: string[] = []
-  ): Promise<{ uci: string | null; evalCp: number | null; source: 'stockfish' | 'fallback' | 'book' }> {
+    playedMovesUci: string[] = [],
+    options?: { isCustomStart?: boolean }
+  ): Promise<{ uci: string | null; evalCp: number | null; source: 'stockfish' | 'fallback' | 'book'; aborted?: boolean }> {
+    const epochAtStart = this.searchEpoch;
     const st = fenToState(fen);
     if (!st) return { uci: null, evalCp: null, source: 'fallback' };
     const legal = generateLegalMoves(st);
     if (legal.length === 0) return { uci: null, evalCp: 0, source: 'fallback' };
 
-    // 1. Opening repertoire probe for early moves
-    if (playedMovesUci.length < 10 && bot.preferredOpenings.length > 0 && Math.random() < 0.85) {
+    // 1. Opening repertoire probe for early moves from standard starting setup only
+    if (
+      !options?.isCustomStart &&
+      playedMovesUci.length < 10 &&
+      bot.preferredOpenings.length > 0 &&
+      Math.random() < 0.85
+    ) {
       const candidates: string[] = [];
       for (const line of bot.preferredOpenings) {
         const tokens = line.trim().split(/\s+/);
@@ -276,7 +295,7 @@ class StockfishService {
       }
     }
 
-    // 2. Calibrated Stockfish search
+    // 2. Calibrated Stockfish search (unrestricted Skill Level 20 for Elite / 3500 Final Boss)
     try {
       const searchResult = await this.runSerialized(async () => {
         const isSub1320 = bot.rating < 1320;
@@ -289,14 +308,17 @@ class StockfishService {
           skillLevel: bot.skillLevel,
           depth: bot.maxDepth > 0 ? bot.maxDepth : undefined,
           movetimeMs: bot.moveTimeMs,
+          epoch: epochAtStart,
         });
       });
 
-      // Calibrated human-like inaccuracy / blunder model for sub-1320 bots
+      if (epochAtStart !== this.searchEpoch) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true };
+      }
+
       if (bot.rating < 1320 && searchResult.lines.length > 1) {
         const roll = Math.random();
         if (roll < bot.blunderRate) {
-          // Pick from weaker MultiPV candidates weighted by rating
           const pool = searchResult.lines.slice(1);
           const pick =
             bot.rating < 650
@@ -321,7 +343,9 @@ class StockfishService {
         };
       }
     } catch {
-      // Fall through to deterministic JS minimax fallback
+      if (epochAtStart !== this.searchEpoch) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true };
+      }
     }
 
     const fb = pickFallbackAiMove(st, bot.rating);
@@ -342,6 +366,7 @@ class StockfishService {
     const depth = options?.depth ?? 14;
     const movetimeMs = options?.movetimeMs ?? 650;
 
+    const epochAtStart = this.searchEpoch;
     try {
       const raw = await this.runSerialized(() =>
         this.executeSearch({
@@ -352,6 +377,7 @@ class StockfishService {
           skillLevel: 20,
           depth,
           movetimeMs,
+          epoch: epochAtStart,
         })
       );
 

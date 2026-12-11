@@ -3,8 +3,15 @@ class ArcadeAudioEngine {
   public muted = false;
   public uiSoundsEnabled = true;
   public hoverSoundsEnabled = true;
+  public voidAmbienceEnabled = false;
   public volume = 0.34;
   private lastHoverAt = 0;
+  private voidNodes: {
+    osc1: OscillatorNode;
+    osc2: OscillatorNode;
+    lfo: OscillatorNode;
+    master: GainNode;
+  } | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -15,6 +22,7 @@ class ArcadeAudioEngine {
             muted: boolean;
             uiSoundsEnabled: boolean;
             hoverSoundsEnabled: boolean;
+            voidAmbienceEnabled: boolean;
             volume: number;
           }>;
           if (typeof parsed.muted === 'boolean') this.muted = parsed.muted;
@@ -22,6 +30,8 @@ class ArcadeAudioEngine {
             this.uiSoundsEnabled = parsed.uiSoundsEnabled;
           if (typeof parsed.hoverSoundsEnabled === 'boolean')
             this.hoverSoundsEnabled = parsed.hoverSoundsEnabled;
+          if (typeof parsed.voidAmbienceEnabled === 'boolean')
+            this.voidAmbienceEnabled = parsed.voidAmbienceEnabled;
           if (typeof parsed.volume === 'number')
             this.volume = Math.max(0, Math.min(1, parsed.volume));
         }
@@ -40,12 +50,14 @@ class ArcadeAudioEngine {
           muted: this.muted,
           uiSoundsEnabled: this.uiSoundsEnabled,
           hoverSoundsEnabled: this.hoverSoundsEnabled,
+          voidAmbienceEnabled: this.voidAmbienceEnabled,
           volume: this.volume,
         })
       );
     } catch {
       // ignore
     }
+    this.syncVoidAmbienceVolume();
   }
 
   private ensureContext(): AudioContext | null {
@@ -61,6 +73,89 @@ class ArcadeAudioEngine {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  public syncVoidAmbienceVolume() {
+    if (!this.ctx || !this.voidNodes) return;
+    const target =
+      this.muted || !this.voidAmbienceEnabled ? 0.0001 : Math.max(0.008, this.volume * 0.085);
+    this.voidNodes.master.gain.setTargetAtTime(target, this.ctx.currentTime, 0.25);
+    if (!this.voidAmbienceEnabled || this.muted) {
+      this.stopVoidAmbience();
+    }
+  }
+
+  public startVoidAmbience() {
+    if (this.muted || !this.voidAmbienceEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx || this.voidNodes) return;
+
+    try {
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const master = ctx.createGain();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+
+      osc1.type = 'sine';
+      osc1.frequency.value = 55;
+      osc2.type = 'triangle';
+      osc2.frequency.value = 82.41;
+
+      filter.type = 'lowpass';
+      filter.frequency.value = 210;
+      filter.Q.value = 1.4;
+
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.14;
+      lfoGain.gain.value = 45;
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+
+      const level = Math.max(0.008, this.volume * 0.085);
+      master.gain.setValueAtTime(0.0001, ctx.currentTime);
+      master.gain.linearRampToValueAtTime(level, ctx.currentTime + 0.6);
+
+      osc1.connect(filter);
+      osc2.connect(filter);
+      filter.connect(master);
+      master.connect(ctx.destination);
+
+      osc1.start();
+      osc2.start();
+      lfo.start();
+      this.voidNodes = { osc1, osc2, lfo, master };
+    } catch {
+      // ignore audio node errors
+    }
+  }
+
+  public stopVoidAmbience() {
+    if (!this.voidNodes) return;
+    const nodes = this.voidNodes;
+    this.voidNodes = null;
+    try {
+      nodes.osc1.stop();
+      nodes.osc2.stop();
+      nodes.lfo.stop();
+      nodes.osc1.disconnect();
+      nodes.osc2.disconnect();
+      nodes.lfo.disconnect();
+      nodes.master.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+
+  public setVoidAmbience(enabled: boolean) {
+    this.voidAmbienceEnabled = enabled;
+    this.savePrefs();
+    if (enabled && !this.muted) {
+      this.startVoidAmbience();
+    } else {
+      this.stopVoidAmbience();
+    }
   }
 
   public tone(

@@ -907,6 +907,68 @@ app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), 
   });
 });
 
+app.post('/api/auth/recovery-code', requireAuth, rateLimit('auth_recovery_gen', 10, 60_000), (req: AuthedRequest, res) => {
+  const bytes = crypto.randomBytes(6).toString('hex').toUpperCase();
+  const recoveryCode = `NX-${bytes.slice(0, 4)}-${bytes.slice(4, 8)}-${bytes.slice(8, 12)}`;
+  const hashed = hashPassword(recoveryCode);
+  db.prepare('UPDATE users SET recovery_code_hash = ? WHERE id = ?').run(hashed, req.user!.id);
+  res.json({ recoveryCode });
+});
+
+app.post('/api/auth/recover', rateLimit('auth_recover', 8, 60_000), (req, res) => {
+  const email = sanitizeString(req.body?.email, 120).toLowerCase();
+  const recoveryCode = sanitizeString(req.body?.recoveryCode, 32).toUpperCase();
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!email || !recoveryCode || !newPassword) {
+    res.status(400).json({ error: 'Email, recovery code, and new password are required.' });
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({ error: 'New password must be 8–128 characters long.' });
+    return;
+  }
+
+  const row = db
+    .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
+    .get(email) as Record<string, unknown> | undefined;
+
+  if (!row || !row.recovery_code_hash || !verifyPassword(recoveryCode, String(row.recovery_code_hash))) {
+    res.status(401).json({ error: 'Invalid email or recovery code.' });
+    return;
+  }
+
+  const userId = String(row.id);
+  const newHash = hashPassword(newPassword);
+  const rawToken = generateSessionToken(userId);
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('UPDATE users SET password_hash = ?, recovery_code_hash = NULL WHERE id = ?').run(newHash, userId);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(
+      hashToken(rawToken),
+      userId,
+      Date.now() + 1000 * 60 * 60 * 24 * 7
+    );
+    db.exec('COMMIT');
+  } catch {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    res.status(500).json({ error: 'Password recovery failed. Please try again.' });
+    return;
+  }
+
+  setSessionCookie(req, res, rawToken);
+  res.json({
+    token: rawToken,
+    user: formatUserResponse(row),
+  });
+});
+
 // ---------------- GAMES DISCOVERY, PLAY & FAVORITES ----------------
 
 const VALID_CATEGORIES: GameCategory[] = [
@@ -1353,7 +1415,8 @@ app.get('/api/chess/profile/:username?', (req: AuthedRequest, res) => {
     .prepare(
       `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
               black_user_id, black_name, black_rating, bot_id, result, termination,
-              winner_color, white_delta, black_delta, final_fen, pgn, duration_ms, created_at
+              winner_color, white_delta, black_delta, initial_fen, final_fen, is_saved,
+              pgn, duration_ms, created_at
        FROM chess_games
        WHERE white_user_id = ? OR black_user_id = ?
        ORDER BY created_at DESC
@@ -1374,17 +1437,134 @@ app.get('/api/chess/profile/:username?', (req: AuthedRequest, res) => {
   });
 });
 
+app.get('/api/chess/progression', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const ratings = ensureChessRatingsRow(userId);
+  const botRecords = db
+    .prepare(
+      `SELECT bot_id, wins, losses, draws, fastest_win_moves, best_time_ms, first_beaten_at, last_played_at
+       FROM chess_bot_records
+       WHERE user_id = ?
+       ORDER BY last_played_at DESC`
+    )
+    .all(userId) as Array<Record<string, unknown>>;
+
+  const recentGames = db
+    .prepare(
+      `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
+              black_user_id, black_name, black_rating, bot_id, result, termination,
+              winner_color, white_delta, black_delta, initial_fen, final_fen, is_saved,
+              pgn, duration_ms, created_at
+       FROM chess_games
+       WHERE white_user_id = ? OR black_user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 60`
+    )
+    .all(userId, userId);
+
+  const customPositionsCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM custom_positions WHERE user_id = ?')
+    .get(userId) as { cnt: number };
+
+  const savedGamesCountRow = db
+    .prepare(
+      'SELECT COUNT(*) AS cnt FROM chess_games WHERE (white_user_id = ? OR black_user_id = ?) AND is_saved = 1'
+    )
+    .get(userId, userId) as { cnt: number };
+
+  res.json({
+    ratings,
+    botRecords,
+    recentGames,
+    customPositionsCount: Number(customPositionsCountRow?.cnt ?? 0),
+    savedGamesCount: Number(savedGamesCountRow?.cnt ?? 0),
+  });
+});
+
+app.get('/api/chess/custom-positions', requireAuth, (req: AuthedRequest, res) => {
+  const rows = db
+    .prepare(
+      `SELECT id, name, fen, mode, created_at, updated_at
+       FROM custom_positions
+       WHERE user_id = ?
+       ORDER BY updated_at DESC
+       LIMIT 60`
+    )
+    .all(req.user!.id);
+  res.json({ positions: rows });
+});
+
+app.post('/api/chess/custom-positions', requireAuth, rateLimit('save_custom_pos', 30, 60_000), (req: AuthedRequest, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const nameRaw = sanitizeString(body.name, 48);
+  const fen = sanitizeString(body.fen, 128);
+  const mode = body.mode === 'experimental' ? 'experimental' : 'standard';
+
+  if (!nameRaw || nameRaw.length < 2) {
+    res.status(400).json({ error: 'Position name must be at least 2 characters.' });
+    return;
+  }
+  const { clean: name } = moderateText(nameRaw, 'strict');
+  const fenBoard = fen.split(/\s+/)[0] || '';
+  if (fenBoard.split('/').length !== 8) {
+    res.status(400).json({ error: 'Invalid FEN board string.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const existingId = typeof body.id === 'string' ? sanitizeString(body.id, 64) : '';
+  if (existingId) {
+    const owned = db
+      .prepare('SELECT id FROM custom_positions WHERE id = ? AND user_id = ?')
+      .get(existingId, req.user!.id);
+    if (owned) {
+      db.prepare(
+        'UPDATE custom_positions SET name = ?, fen = ?, mode = ?, updated_at = ? WHERE id = ? AND user_id = ?'
+      ).run(name, fen, mode, now, existingId, req.user!.id);
+      const updated = db
+        .prepare('SELECT id, name, fen, mode, created_at, updated_at FROM custom_positions WHERE id = ?')
+        .get(existingId);
+      res.json({ ok: true, position: updated });
+      return;
+    }
+  }
+
+  const id = `cp_${crypto.randomUUID().slice(0, 12)}`;
+  db.prepare(
+    `INSERT INTO custom_positions (id, user_id, name, fen, mode, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, req.user!.id, name, fen, mode, now, now);
+
+  res.status(201).json({
+    ok: true,
+    position: { id, name, fen, mode, created_at: now, updated_at: now },
+  });
+});
+
+app.delete('/api/chess/custom-positions/:id', requireAuth, (req: AuthedRequest, res) => {
+  const posId = sanitizeString(req.params.id, 64);
+  const result = db
+    .prepare('DELETE FROM custom_positions WHERE id = ? AND user_id = ?')
+    .run(posId, req.user!.id);
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Saved position not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 app.get('/api/chess/games', requireAuth, (req: AuthedRequest, res) => {
-  const limit = Math.round(clampNum(req.query.limit, 1, 60, 30));
+  const limit = Math.round(clampNum(req.query.limit, 1, 100, 40));
   const modeFilter = sanitizeString(req.query.mode, 16).toLowerCase();
-  const hasMode = modeFilter === 'online' || modeFilter === 'bot' || modeFilter === 'local';
+  const hasMode = ['online', 'bot', 'local', 'custom', 'experimental'].includes(modeFilter);
 
   const rows = hasMode
     ? db
         .prepare(
           `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
                   black_user_id, black_name, black_rating, bot_id, result, termination,
-                  winner_color, white_delta, black_delta, final_fen, pgn, duration_ms, created_at
+                  winner_color, white_delta, black_delta, initial_fen, final_fen, is_saved,
+                  pgn, duration_ms, created_at
            FROM chess_games
            WHERE (white_user_id = ? OR black_user_id = ?) AND mode = ?
            ORDER BY created_at DESC
@@ -1395,7 +1575,8 @@ app.get('/api/chess/games', requireAuth, (req: AuthedRequest, res) => {
         .prepare(
           `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
                   black_user_id, black_name, black_rating, bot_id, result, termination,
-                  winner_color, white_delta, black_delta, final_fen, pgn, duration_ms, created_at
+                  winner_color, white_delta, black_delta, initial_fen, final_fen, is_saved,
+                  pgn, duration_ms, created_at
            FROM chess_games
            WHERE white_user_id = ? OR black_user_id = ?
            ORDER BY created_at DESC
@@ -1412,7 +1593,8 @@ app.get('/api/chess/games/:id', (req, res) => {
     .prepare(
       `SELECT id, mode, time_control, rated, white_user_id, white_name, white_rating,
               black_user_id, black_name, black_rating, bot_id, result, termination,
-              winner_color, white_delta, black_delta, final_fen, moves_json, pgn, duration_ms, created_at
+              winner_color, white_delta, black_delta, initial_fen, final_fen, is_saved,
+              moves_json, pgn, duration_ms, created_at
        FROM chess_games
        WHERE id = ?`
     )
@@ -1424,10 +1606,24 @@ app.get('/api/chess/games/:id', (req, res) => {
   res.json({ game: row });
 });
 
+app.patch('/api/chess/games/:id/save', requireAuth, (req: AuthedRequest, res) => {
+  const gameId = sanitizeString(req.params.id, 64);
+  const row = db
+    .prepare('SELECT id, is_saved FROM chess_games WHERE id = ? AND (white_user_id = ? OR black_user_id = ?)')
+    .get(gameId, req.user!.id, req.user!.id) as { id: string; is_saved: number } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Chess game not found.' });
+    return;
+  }
+  const desired = typeof req.body?.saved === 'boolean' ? (req.body.saved ? 1 : 0) : row.is_saved ? 0 : 1;
+  db.prepare('UPDATE chess_games SET is_saved = ? WHERE id = ?').run(desired, gameId);
+  res.json({ ok: true, is_saved: Boolean(desired) });
+});
+
 app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_000), (req: AuthedRequest, res) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const modeRaw = sanitizeString(body.mode, 16);
-  const mode = modeRaw === 'local' ? 'local' : 'bot';
+  const mode = ['local', 'bot', 'custom', 'experimental'].includes(modeRaw) ? modeRaw : 'bot';
   const timeControl = sanitizeString(body.time_control, 24) || '5+0';
   const resultRaw = sanitizeString(body.result, 12);
   if (resultRaw !== '1-0' && resultRaw !== '0-1' && resultRaw !== '1/2-1/2') {
@@ -1438,9 +1634,11 @@ app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_00
   const playerColor = body.playerColor === 'b' ? 'b' : 'w';
   const winnerColor = body.winner_color === 'w' || body.winner_color === 'b' ? body.winner_color : null;
   const termination = sanitizeString(body.termination, 64) || 'Completed';
+  const initialFen = body.initial_fen ? sanitizeString(body.initial_fen, 128) : null;
   const finalFen = sanitizeString(body.final_fen, 128);
   const pgn = sanitizeString(body.pgn, 24_000);
   const botId = body.bot_id ? sanitizeString(body.bot_id, 48) : null;
+  const isSaved = body.is_saved ? 1 : 0;
   const durationMs = Math.round(clampNum(body.duration_ms, 0, 86_400_000, 0));
 
   let movesClean: Array<{ san: string; uci?: string }> = [];
@@ -1476,8 +1674,9 @@ app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_00
     `INSERT INTO chess_games (
        id, mode, time_control, rated, white_user_id, white_name, white_rating,
        black_user_id, black_name, black_rating, bot_id, result, termination,
-       winner_color, white_delta, black_delta, final_fen, moves_json, pgn, duration_ms, created_at
-     ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
+       winner_color, white_delta, black_delta, initial_fen, final_fen, is_saved,
+       moves_json, pgn, duration_ms, created_at
+     ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     mode,
@@ -1492,12 +1691,54 @@ app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_00
     resultRaw,
     termination,
     winnerColor,
+    initialFen,
     finalFen,
+    isSaved,
     JSON.stringify(movesClean),
     pgn,
     durationMs,
     now
   );
+
+  // Record bot victory/draw/loss progression when facing an AI bot (from standard or custom setup)
+  if (botId && mode !== 'local') {
+    const playerWon = winnerColor === playerColor;
+    const isDraw = winnerColor === null;
+    const playerLoss = winnerColor !== null && winnerColor !== playerColor;
+    const fullMovesCount = Math.max(1, Math.ceil(movesClean.length / 2));
+
+    db.prepare(
+      `INSERT INTO chess_bot_records (
+         user_id, bot_id, wins, losses, draws, fastest_win_moves, best_time_ms, first_beaten_at, last_played_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, bot_id) DO UPDATE SET
+         wins = chess_bot_records.wins + excluded.wins,
+         losses = chess_bot_records.losses + excluded.losses,
+         draws = chess_bot_records.draws + excluded.draws,
+         fastest_win_moves = CASE
+           WHEN excluded.wins = 1 AND (chess_bot_records.fastest_win_moves IS NULL OR excluded.fastest_win_moves < chess_bot_records.fastest_win_moves)
+           THEN excluded.fastest_win_moves
+           ELSE chess_bot_records.fastest_win_moves
+         END,
+         best_time_ms = CASE
+           WHEN excluded.wins = 1 AND excluded.best_time_ms IS NOT NULL AND (chess_bot_records.best_time_ms IS NULL OR excluded.best_time_ms < chess_bot_records.best_time_ms)
+           THEN excluded.best_time_ms
+           ELSE chess_bot_records.best_time_ms
+         END,
+         first_beaten_at = COALESCE(chess_bot_records.first_beaten_at, excluded.first_beaten_at),
+         last_played_at = excluded.last_played_at`
+    ).run(
+      req.user!.id,
+      botId,
+      playerWon ? 1 : 0,
+      playerLoss ? 1 : 0,
+      isDraw ? 1 : 0,
+      playerWon ? fullMovesCount : null,
+      playerWon && durationMs > 0 ? durationMs : null,
+      playerWon ? now : null,
+      now
+    );
+  }
 
   res.json({ ok: true, id });
 });
@@ -1677,7 +1918,12 @@ app.get('/api/chess/openings/stats', (req, res) => {
     : [];
 
   const rows = db
-    .prepare('SELECT moves_json, result, winner_color FROM chess_games ORDER BY created_at DESC LIMIT 1000')
+    .prepare(
+      `SELECT moves_json, result, winner_color
+       FROM chess_games
+       WHERE (initial_fen IS NULL OR initial_fen = '') AND mode IN ('online', 'bot', 'local')
+       ORDER BY created_at DESC LIMIT 1000`
+    )
     .all() as Array<{ moves_json: string; result: string; winner_color: string | null }>;
 
   let totalGames = 0;

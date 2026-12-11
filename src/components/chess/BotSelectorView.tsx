@@ -1,17 +1,20 @@
-import { useMemo, useState } from 'react';
-import { Bot, Clock, Play, Search, Shield, Sparkles, Swords } from 'lucide-react';
-import { CHESS_BOTS } from '../../data/chessBots';
+import { useEffect, useMemo, useState } from 'react';
+import { Bot, CheckCircle2, Clock, Crown, Info, Play, Search, Shield, Sparkles, Swords } from 'lucide-react';
+import { BOT_TIER_DEFINITIONS, CHESS_BOTS, getFinalBossBot } from '../../data/chessBots';
+import { apiRequest } from '../../services/api';
 import {
   NO_TIME_CONTROL,
   TIMED_CHESS_CONTROLS,
   getTimeControlPreset,
   type BotDifficultyTier,
+  type BotVictoryRecord,
   type ChessBotProfile,
 } from '../../types/chess';
 import { BotAvatarSvg } from './BotAvatarSvg';
 
 interface Props {
   activeBotId?: string | null;
+  isAuthed?: boolean;
   onChallengeBot: (bot: ChessBotProfile, color: 'w' | 'b', timeControlId: string) => void;
   onPlayOnline?: () => void;
 }
@@ -19,25 +22,55 @@ interface Props {
 const TIERS: Array<'All' | BotDifficultyTier> = [
   'All',
   'Beginner',
+  'Casual',
   'Intermediate',
   'Advanced',
+  'Expert',
   'Master',
   'Grandmaster',
+  'Elite',
+  'FINAL BOSS',
 ];
 
-const TIER_BADGE: Record<BotDifficultyTier, string> = {
-  Beginner: 'border-sky-400/35 bg-sky-500/15 text-sky-200',
-  Intermediate: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200',
-  Advanced: 'border-violet-400/35 bg-violet-500/15 text-violet-200',
-  Master: 'border-amber-400/35 bg-amber-500/15 text-amber-200',
-  Grandmaster: 'border-rose-400/40 bg-rose-500/15 text-rose-200',
+const TIER_ACCENT: Record<BotDifficultyTier, string> = {
+  Beginner: 'text-sky-300',
+  Casual: 'text-teal-300',
+  Intermediate: 'text-emerald-300',
+  Advanced: 'text-indigo-300',
+  Expert: 'text-violet-300',
+  Master: 'text-amber-300',
+  Grandmaster: 'text-rose-300',
+  Elite: 'text-cyan-300',
+  'FINAL BOSS': 'text-fuchsia-300',
 };
 
-export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: Props) {
+export function BotSelectorView({ activeBotId, isAuthed = false, onChallengeBot, onPlayOnline }: Props) {
   const [tier, setTier] = useState<'All' | BotDifficultyTier>('All');
   const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string>(activeBotId || CHESS_BOTS[7].id);
+  const [selectedId, setSelectedId] = useState<string>(activeBotId || CHESS_BOTS[0].id);
   const [timeControlId, setTimeControlId] = useState<string>('10+0');
+  const [botRecords, setBotRecords] = useState<Record<string, BotVictoryRecord>>({});
+
+  useEffect(() => {
+    if (!isAuthed) {
+      setBotRecords({});
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{ botRecords: BotVictoryRecord[] }>('/api/chess/progression')
+      .then((res) => {
+        if (cancelled) return;
+        const map: Record<string, BotVictoryRecord> = {};
+        for (const rec of res.botRecords || []) {
+          map[rec.bot_id] = rec;
+        }
+        setBotRecords(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthed]);
 
   const filteredBots = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -47,6 +80,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
       return (
         b.name.toLowerCase().includes(q) ||
         b.style.toLowerCase().includes(q) ||
+        b.tier.toLowerCase().includes(q) ||
         b.personality.toLowerCase().includes(q) ||
         String(b.rating).includes(q)
       );
@@ -58,20 +92,34 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
     [selectedId, filteredBots]
   );
 
+  const finalBoss = useMemo(() => getFinalBossBot(), []);
+  const defeatedCount = useMemo(
+    () => Object.values(botRecords).filter((r) => r.wins > 0).length,
+    [botRecords]
+  );
+
   return (
     <div className="animate-panel-enter space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1.5">
           <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-violet-300">
             <Bot className="h-4 w-4 text-violet-400" />
-            <span>Stockfish 17.1 WASM · 26 Calibrated Bots</span>
+            <span>Stockfish 17.1 WASM · {CHESS_BOTS.length} AI Challengers</span>
+            {defeatedCount > 0 && (
+              <>
+                <span className="text-white/20">·</span>
+                <span className="text-emerald-300 font-mono tabular-nums">
+                  {defeatedCount}/{CHESS_BOTS.length} Defeated
+                </span>
+              </>
+            )}
           </div>
-          <h1 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold text-white">
-            AI Opponents Roster (400 – 3200 Elo)
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+            AI Opponents Roster (400 – 3500 ELO)
           </h1>
-          <p className="mt-1 text-xs sm:text-sm text-slate-400">
-            Every bot runs real Stockfish WASM search calibrated to its rating, opening preferences, and tactical style.
+          <p className="text-xs sm:text-sm text-slate-400 max-w-2xl">
+            Every opponent uses genuine Stockfish engine controls calibrated by skill level, search depth, movetime, and UCI strength limits.
           </p>
         </div>
 
@@ -79,7 +127,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
           <button
             type="button"
             onClick={onPlayOnline}
-            className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#101320] hover:border-violet-400/50 px-4 py-2.5 text-xs font-bold text-white"
+            className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#101320] hover:border-violet-400/50 px-4 py-2.5 text-xs font-bold text-white whitespace-nowrap"
           >
             <Swords className="h-4 w-4 text-violet-400" />
             <span>Play Online PvP Instead</span>
@@ -87,14 +135,64 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
         )}
       </div>
 
-      {/* Selected Bot Featured Challenge Card */}
+      {/* Final Boss Prestigious Showcase */}
+      <div className="relative overflow-hidden rounded-3xl border border-violet-400/40 bg-gradient-to-br from-[#120D24] via-[#0B0E1A] to-[#081523] p-5 sm:p-6 shadow-[0_24px_70px_-24px_rgba(168,85,247,0.55)]">
+        <div className="grid grid-cols-1 md:grid-cols-[120px_minmax(0,1fr)_auto] gap-5 items-center">
+          <BotAvatarSvg bot={finalBoss} className="w-24 h-24 sm:w-28 sm:h-28" />
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold uppercase tracking-[0.18em] text-fuchsia-300">
+              <Crown className="h-4 w-4 text-amber-300" />
+              <span>THE FINAL BOSS</span>
+              <span className="text-white/25">·</span>
+              <span className="font-mono text-cyan-300 tabular-nums">3500 ELO</span>
+              {botRecords[finalBoss.id]?.wins ? (
+                <>
+                  <span className="text-white/25">·</span>
+                  <span className="text-emerald-300">DEFEATED ({botRecords[finalBoss.id].wins}x)</span>
+                </>
+              ) : null}
+            </div>
+            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+              ♛ {finalBoss.name}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
+              {finalBoss.personality}
+            </p>
+            <p className="text-[11px] font-mono text-violet-200/80">
+              Strongest Practical Stockfish 17.1 WASM Configuration · Skill 20 · Unrestricted NNUE · Depth 22 / 1,650ms search
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row md:flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedId(finalBoss.id);
+                onChallengeBot(finalBoss, 'w', timeControlId);
+              }}
+              className="nexus-cta-primary inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-600 via-violet-600 to-cyan-600 hover:from-fuchsia-500 hover:to-cyan-500 px-5 py-3 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_10px_28px_-6px_rgba(168,85,247,0.75)] whitespace-nowrap"
+            >
+              <Swords className="h-4 w-4" />
+              <span>Challenge Final Boss</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedId(finalBoss.id)}
+              className="rounded-xl border border-white/15 bg-black/40 hover:border-violet-400/50 px-4 py-2 text-xs font-semibold text-slate-200 whitespace-nowrap"
+            >
+              Inspect Profile
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Selected Bot Featured Challenge Profile Card */}
       <div className="rounded-2xl border border-violet-400/30 bg-[#101320] p-5 sm:p-6 shadow-[0_20px_50px_-24px_rgba(124,58,237,0.45)] grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-6 items-center">
         <div className="flex items-start gap-4">
           <BotAvatarSvg bot={selectedBot} className="w-16 h-16 sm:w-20 sm:h-20" />
           <div className="min-w-0 space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               {selectedBot.title && (
-                <span className="rounded-md bg-amber-400/20 border border-amber-400/40 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-300">
+                <span className="rounded bg-amber-400/20 border border-amber-400/40 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-300">
                   {selectedBot.title}
                 </span>
               )}
@@ -102,18 +200,20 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
                 {selectedBot.name}
               </h2>
               <span className="font-mono text-sm font-bold text-violet-300 tabular-nums">
-                {selectedBot.rating} Elo
+                {selectedBot.rating} ELO
               </span>
-              <span
-                className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${TIER_BADGE[selectedBot.tier]}`}
-              >
+              <span className="text-white/20">·</span>
+              <span className={`font-semibold ${TIER_ACCENT[selectedBot.tier]}`}>
                 {selectedBot.tier}
               </span>
             </div>
 
             <p className="text-sm text-slate-300 leading-relaxed">{selectedBot.personality}</p>
+            {selectedBot.difficultySummary && (
+              <p className="text-xs text-slate-400">{selectedBot.difficultySummary}</p>
+            )}
 
-            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-violet-400" />
                 <span>
@@ -123,16 +223,22 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
               <span className="inline-flex items-center gap-1.5">
                 <Shield className="h-3.5 w-3.5 text-emerald-400" />
                 <span>
-                  Engine Calibration:{' '}
+                  Engine:{' '}
                   <strong className="text-slate-200 font-mono">
                     {selectedBot.rating >= 3050
-                      ? 'Unrestricted NNUE'
+                      ? `Unrestricted NNUE (Depth ${selectedBot.maxDepth})`
                       : selectedBot.rating >= 1320
-                        ? `UCI_Elo ${selectedBot.limitStrengthElo}`
-                        : `Skill ${selectedBot.skillLevel} · Novice Pool`}
+                        ? `UCI_Elo ${selectedBot.limitStrengthElo} · Depth ${selectedBot.maxDepth}`
+                        : `Skill ${selectedBot.skillLevel} · Depth ${selectedBot.maxDepth}`}
                   </strong>
                 </span>
               </span>
+              {botRecords[selectedBot.id] && (
+                <span className="inline-flex items-center gap-1 font-mono text-emerald-300 tabular-nums">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Record: {botRecords[selectedBot.id].wins}W-{botRecords[selectedBot.id].losses}L-{botRecords[selectedBot.id].draws}D
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -182,7 +288,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
             <button
               type="button"
               onClick={() => onChallengeBot(selectedBot, 'w', timeControlId)}
-              className="nexus-cta-primary rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 py-2.5 text-xs font-bold text-white inline-flex items-center justify-center gap-1"
+              className="nexus-cta-primary rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 py-2.5 text-xs font-bold text-white inline-flex items-center justify-center gap-1 whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 fill-white" />
               <span>White</span>
@@ -190,7 +296,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
             <button
               type="button"
               onClick={() => onChallengeBot(selectedBot, 'b', timeControlId)}
-              className="rounded-xl border border-white/15 bg-[#101320] hover:border-white/35 py-2.5 text-xs font-bold text-white"
+              className="rounded-xl border border-white/15 bg-[#101320] hover:border-white/35 py-2.5 text-xs font-bold text-white whitespace-nowrap"
             >
               Black
             </button>
@@ -199,7 +305,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
               onClick={() =>
                 onChallengeBot(selectedBot, Math.random() < 0.5 ? 'w' : 'b', timeControlId)
               }
-              className="rounded-xl border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 py-2.5 text-xs font-bold text-violet-200"
+              className="rounded-xl border border-violet-400/35 bg-violet-500/15 hover:bg-violet-500/25 py-2.5 text-xs font-bold text-violet-200 whitespace-nowrap"
             >
               Random
             </button>
@@ -210,20 +316,26 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
       {/* Filters & Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
-          {TIERS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setTier(t)}
-              className={`rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors ${
-                tier === t
-                  ? 'border-violet-400 bg-violet-500/20 text-white'
-                  : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
-              }`}
-            >
-              {t === 'All' ? `All (${CHESS_BOTS.length})` : t}
-            </button>
-          ))}
+          {TIERS.map((t) => {
+            const meta = BOT_TIER_DEFINITIONS.find((d) => d.tier === t);
+            return (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTier(t)}
+                title={meta ? `${meta.tier} (${meta.eloRange}): ${meta.description}` : 'All Opponents'}
+                className={`rounded-xl px-3 py-2 text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  tier === t
+                    ? 'border-violet-400 bg-violet-500/20 text-white'
+                    : 'border-white/10 bg-[#101320] text-slate-300 hover:border-white/25'
+                }`}
+              >
+                {t === 'All'
+                  ? `All (${CHESS_BOTS.length})`
+                  : `${t} (${meta?.eloRange})`}
+              </button>
+            );
+          })}
         </div>
 
         <div className="relative w-full sm:w-64">
@@ -247,6 +359,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
           {filteredBots.map((bot) => {
             const isSelected = bot.id === selectedBot.id;
+            const rec = botRecords[bot.id];
             return (
               <div
                 key={bot.id}
@@ -260,9 +373,11 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
                   }
                 }}
                 className={`rounded-2xl border p-4 text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                  isSelected
-                    ? 'border-violet-400 bg-violet-500/12 shadow-[0_12px_32px_-16px_rgba(124,58,237,0.75)]'
-                    : 'border-white/10 bg-[#101320] hover:border-white/25'
+                  bot.isFinalBoss
+                    ? 'border-fuchsia-400/50 bg-gradient-to-br from-[#170F2B] to-[#0B0F1E]'
+                    : isSelected
+                      ? 'border-violet-400 bg-violet-500/12 shadow-[0_12px_32px_-16px_rgba(124,58,237,0.75)]'
+                      : 'border-white/10 bg-[#101320] hover:border-white/25'
                 }`}
               >
                 <div className="space-y-2.5">
@@ -271,7 +386,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         {bot.title && (
-                          <span className="rounded bg-amber-400/20 px-1 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                          <span className="rounded bg-amber-400/20 px-1 py-0.5 font-mono text-[10px] font-bold text-amber-300 shrink-0">
                             {bot.title}
                           </span>
                         )}
@@ -279,10 +394,11 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
                           {bot.name}
                         </h3>
                       </div>
-                      <div className="flex items-center gap-2 mt-0.5">
-                        <span className="font-mono text-xs font-bold text-violet-300 tabular-nums">
+                      <div className="flex items-center gap-1.5 mt-0.5 text-xs">
+                        <span className="font-mono font-bold text-violet-300 tabular-nums">
                           {bot.rating}
                         </span>
+                        <span className="text-white/20">·</span>
                         <span className="text-[11px] text-slate-400 truncate">{bot.style}</span>
                       </div>
                     </div>
@@ -292,12 +408,15 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-white/10">
-                  <span
-                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${TIER_BADGE[bot.tier]}`}
-                  >
-                    {bot.tier}
-                  </span>
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-[11px]">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`font-semibold ${TIER_ACCENT[bot.tier]}`}>{bot.tier}</span>
+                    {rec?.wins ? (
+                      <span className="font-mono text-emerald-400 font-bold" title="Defeated">
+                        ✓ {rec.wins}W
+                      </span>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
                     onClick={(e) => {
@@ -305,7 +424,7 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
                       setSelectedId(bot.id);
                       onChallengeBot(bot, 'w', timeControlId);
                     }}
-                    className="rounded-lg bg-white/10 hover:bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white transition-colors"
+                    className="rounded-lg bg-white/10 hover:bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white transition-colors whitespace-nowrap"
                   >
                     Challenge
                   </button>
@@ -315,6 +434,14 @@ export function BotSelectorView({ activeBotId, onChallengeBot, onPlayOnline }: P
           })}
         </div>
       )}
+
+      {/* Approximate ELO Disclosure */}
+      <div className="rounded-xl border border-white/10 bg-[#0C101C] px-4 py-3 flex items-start gap-2.5 text-xs text-slate-400">
+        <Info className="h-4 w-4 text-violet-400 shrink-0 mt-0.5" />
+        <p>
+          <strong className="text-slate-200">Rating Calibration Notice:</strong> Displayed ELO ratings (400–3500) are approximate playing-strength estimates tuned using Stockfish Skill Level, UCI_LimitStrength, search depth, and movetime — not certified FIDE or USCF tournament ratings.
+        </p>
+      </div>
     </div>
   );
 }

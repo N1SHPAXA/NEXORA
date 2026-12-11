@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   Bot,
   ChevronFirst,
   ChevronLast,
@@ -10,15 +11,19 @@ import {
   Download,
   Flag,
   FlipVertical2,
+  FlaskConical,
   Globe,
   Handshake,
+  History,
   Infinity as InfinityIcon,
   Microscope,
   Palette,
   Play,
+  Redo2,
   RotateCcw,
   Shuffle,
   SlidersHorizontal,
+  Undo2,
   Users,
 } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
@@ -42,6 +47,15 @@ import {
   type GameResultCode,
   type Move,
 } from '../engine/chessEngine';
+import {
+  applyExperimentalMove,
+  classifyCustomPosition,
+  countPieces,
+  evaluateExperimentalTerminal,
+  generateExperimentalMoves,
+  pickExperimentalAiMove,
+  toExperimentalAlgebraic,
+} from '../../shared/experimentalChess';
 import { stockfishService } from '../engine/stockfishService';
 import { CHESS_BOTS } from '../data/chessBots';
 import { BotAvatarSvg } from '../components/chess/BotAvatarSvg';
@@ -80,11 +94,23 @@ function formatClock(sec: number, untimed = false): string {
 }
 
 const QUICK_BOT_IDS = [
-  'bot_tara_680',
-  'bot_vera_1250',
-  'bot_freya_1850',
-  'bot_viktor_2400',
+  'bot_rookie_400',
+  'bot_tactician_1150',
+  'bot_strategist_1800',
+  'bot_void_king_3500',
 ];
+
+function rebuildPositionCounts(
+  baseState: ChessState,
+  moves: PlayedMoveSnapshot[]
+): Record<string, number> {
+  const counts: Record<string, number> = { [getPositionKey(baseState)]: 1 };
+  for (const snap of moves) {
+    const key = getPositionKey(snap.stateAfter);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
 
 export function NexusChess({
   onScoreSubmit,
@@ -93,16 +119,46 @@ export function NexusChess({
   defaultTimeControlId = '5+0',
   onOpenCustomize,
   onOpenBots,
+  onOpenCustomBoard,
   onAnalyzePgn,
   onSwitchToMultiplayer,
   selectedBot = null,
   defaultPlayerColor = 'w',
   autoStartBot = false,
   isAuthed = false,
+  initialFen = null,
+  isExperimental = false,
+  customSetupLabel = null,
+  voidFocusMode = false,
 }: ExtendedChessProps) {
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
   const isOnline = Boolean(multiplayer);
+
+  const parsedInitial = useMemo<ChessState>(() => {
+    if (!isOnline && initialFen) {
+      const parsed = fenToState(initialFen);
+      if (parsed) return parsed;
+    }
+    return createInitialChessState();
+  }, [initialFen, isOnline]);
+
+  const effectiveExperimental = useMemo(() => {
+    if (isOnline) return false;
+    if (isExperimental) return true;
+    if (initialFen) {
+      return classifyCustomPosition(parsedInitial).mode === 'experimental';
+    }
+    return false;
+  }, [isOnline, isExperimental, initialFen, parsedInitial]);
+
+  const isCustomStart = Boolean(!isOnline && initialFen);
+  const startingFen = useMemo(() => stateToFen(parsedInitial), [parsedInitial]);
+  const initialHadKings = useMemo(() => {
+    const counts = countPieces(parsedInitial.board);
+    return { w: counts.whiteKings > 0, b: counts.blackKings > 0 };
+  }, [parsedInitial]);
+
   const rawSnap = multiplayer?.latestState as Record<string, unknown> | null | undefined;
   const myOnlineColor: Color =
     rawSnap && typeof rawSnap.whiteUserId === 'string' && typeof rawSnap.blackUserId === 'string'
@@ -126,17 +182,17 @@ export function NexusChess({
   const [playerColor, setPlayerColor] = useState<Color>(isOnline ? myOnlineColor : defaultPlayerColor);
   const [flippedOverride, setFlippedOverride] = useState(false);
 
-  const [gameState, setGameState] = useState<ChessState>(() => createInitialChessState());
+  const [gameState, setGameState] = useState<ChessState>(() => parsedInitial);
   const [timeline, setTimeline] = useState<PlayedMoveSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<PlayedMoveSnapshot[]>([]);
   const [viewPly, setViewPly] = useState<number | null>(null); // null = live head
   const [selected, setSelected] = useState<[number, number] | null>(null);
   const [lastMove, setLastMove] = useState<Move | null>(null);
   const [captureFlashSquare, setCaptureFlashSquare] = useState<[number, number] | null>(null);
   const [pendingPromo, setPendingPromo] = useState<Move[] | null>(null);
-  const [positionCounts, setPositionCounts] = useState<Record<string, number>>(() => {
-    const init = createInitialChessState();
-    return { [getPositionKey(init)]: 1 };
-  });
+  const [positionCounts, setPositionCounts] = useState<Record<string, number>>(() => ({
+    [getPositionKey(parsedInitial)]: 1,
+  }));
   const [timers, setTimers] = useState({
     w: initialPreset.initialSec,
     b: initialPreset.initialSec,
@@ -144,11 +200,16 @@ export function NexusChess({
   const [result, setResult] = useState<string | null>(null);
   const [resultCode, setResultCode] = useState<GameResultCode | '*'>('*');
   const [onlineDelta, setOnlineDelta] = useState<number>(0);
-  const [started, setStarted] = useState(isOnline || (autoStartBot && Boolean(selectedBot)));
+  const [started, setStarted] = useState(
+    isOnline || (autoStartBot && (Boolean(selectedBot) || isCustomStart)) || voidFocusMode
+  );
   const [aiThinking, setAiThinking] = useState(false);
   const [incomingDrawOffer, setIncomingDrawOffer] = useState(false);
   const [sentDrawOffer, setSentDrawOffer] = useState(false);
   const [rematchRequested, setRematchRequested] = useState(false);
+  const [lastSavedGameId, setLastSavedGameId] = useState<string | null>(null);
+  const [isBookmarked, setIsBookmarked] = useState(false);
+  const [savingBookmark, setSavingBookmark] = useState(false);
 
   const soloClockRef = useRef<{
     wMs: number;
@@ -159,9 +220,9 @@ export function NexusChess({
   }>({
     wMs: initialPreset.initialSec * 1000,
     bMs: initialPreset.initialSec * 1000,
-    turn: 'w',
+    turn: parsedInitial.turn,
     turnStartedAtMs: Date.now(),
-    active: Boolean(autoStartBot && selectedBot && !initialPreset.untimed),
+    active: Boolean((autoStartBot || voidFocusMode) && !initialPreset.untimed),
   });
 
   const onlineClockRef = useRef<{
@@ -209,18 +270,37 @@ export function NexusChess({
   }, [selectedBot]);
 
   useEffect(() => {
+    if (!isOnline && initialFen) {
+      setGameState(parsedInitial);
+      setTimeline([]);
+      setRedoStack([]);
+      setViewPly(null);
+      setSelected(null);
+      setLastMove(null);
+      setPendingPromo(null);
+      setCaptureFlashSquare(null);
+      setPositionCounts({ [getPositionKey(parsedInitial)]: 1 });
+      setResult(null);
+      setResultCode('*');
+      savedSoloGameRef.current = false;
+      setLastSavedGameId(null);
+      setIsBookmarked(false);
+    }
+  }, [initialFen, parsedInitial, isOnline]);
+
+  useEffect(() => {
     setTimePreset(initialPreset);
     if (!started && !isOnline) {
       setTimers({ w: initialPreset.initialSec, b: initialPreset.initialSec });
       soloClockRef.current = {
         wMs: initialPreset.initialSec * 1000,
         bMs: initialPreset.initialSec * 1000,
-        turn: 'w',
+        turn: parsedInitial.turn,
         turnStartedAtMs: Date.now(),
         active: false,
       };
     }
-  }, [initialPreset, started, isOnline]);
+  }, [initialPreset, started, isOnline, parsedInitial.turn]);
 
   // Sync online authoritative match snapshots
   useEffect(() => {
@@ -235,6 +315,7 @@ export function NexusChess({
       setSelected(null);
       setPendingPromo(null);
       setViewPly(null);
+      setRedoStack([]);
       setRematchRequested(false);
       setOnlineDelta(0);
       timeoutHandledRef.current = false;
@@ -278,7 +359,6 @@ export function NexusChess({
       const nextLastMove = (snap.lastMove as Move | null) ?? null;
       setLastMove(nextLastMove);
 
-      // Audio cues for newly arriving authoritative moves
       if (nextTimeline.length > lastOnlinePlyRef.current && nextLastMove) {
         lastOnlinePlyRef.current = nextTimeline.length;
         const lastSan = nextTimeline[nextTimeline.length - 1]?.san || '';
@@ -293,7 +373,12 @@ export function NexusChess({
         }
       }
 
-      const isSnapUntimed = Boolean(snap.untimed) || Boolean(getTimeControlPreset(typeof snap.timeControlId === 'string' ? snap.timeControlId : effectiveDefaultTc).untimed);
+      const isSnapUntimed =
+        Boolean(snap.untimed) ||
+        Boolean(
+          getTimeControlPreset(typeof snap.timeControlId === 'string' ? snap.timeControlId : effectiveDefaultTc)
+            .untimed
+        );
       const tMs = (snap.timersMs as { w?: number; b?: number } | undefined) || null;
       const tSec = (snap.timers as { w?: number; b?: number } | undefined) || {};
       const serverNow = typeof snap.serverNowMs === 'number' ? snap.serverNowMs : Date.now();
@@ -383,6 +468,7 @@ export function NexusChess({
       setLastMove(null);
       setCaptureFlashSquare(null);
       setTimeline([]);
+      setRedoStack([]);
       setPositionCounts({ [getPositionKey(init)]: 1 });
       setTimers({ w: isInitUntimed ? 0 : initialPreset.initialSec, b: isInitUntimed ? 0 : initialPreset.initialSec });
       onlineClockRef.current = {
@@ -405,14 +491,16 @@ export function NexusChess({
     multiplayer?.myUserId,
     myOnlineColor,
     initialPreset.initialSec,
+    effectiveDefaultTc,
+    initialPreset.untimed,
   ]);
 
   const isInspectingHistory = viewPly !== null && viewPly < timeline.length;
   const displayedState = useMemo(() => {
     if (viewPly === null || viewPly >= timeline.length) return gameState;
-    if (viewPly <= 0) return createInitialChessState();
+    if (viewPly <= 0) return parsedInitial;
     return timeline[viewPly - 1]?.stateAfter || gameState;
-  }, [viewPly, timeline, gameState]);
+  }, [viewPly, timeline, gameState, parsedInitial]);
 
   const displayedLastMove = useMemo(() => {
     if (viewPly === null || viewPly >= timeline.length) return lastMove;
@@ -420,11 +508,18 @@ export function NexusChess({
     return timeline[viewPly - 1]?.move || null;
   }, [viewPly, timeline, lastMove]);
 
-  const legalMoves = useMemo(
-    () => (isInspectingHistory ? [] : generateLegalMoves(gameState)),
-    [gameState, isInspectingHistory]
-  );
-  const inCheck = useMemo(() => isInCheck(displayedState.board, displayedState.turn), [displayedState]);
+  const legalMoves = useMemo(() => {
+    if (isInspectingHistory) return [];
+    return effectiveExperimental ? generateExperimentalMoves(gameState) : generateLegalMoves(gameState);
+  }, [gameState, isInspectingHistory, effectiveExperimental]);
+
+  const inCheck = useMemo(() => {
+    const counts = countPieces(displayedState.board);
+    const turnKings = displayedState.turn === 'w' ? counts.whiteKings : counts.blackKings;
+    if (turnKings !== 1) return false;
+    return isInCheck(displayedState.board, displayedState.turn);
+  }, [displayedState]);
+
   const material = useMemo(() => getCapturedAndMaterial(displayedState.board), [displayedState.board]);
 
   const selectedTargets = useMemo(() => {
@@ -434,7 +529,7 @@ export function NexusChess({
 
   const activeBotProfile = useMemo<ChessBotProfile>(() => {
     if (chosenBot) return chosenBot;
-    return CHESS_BOTS.find((b) => b.id === 'bot_vera_1250') || CHESS_BOTS[9];
+    return CHESS_BOTS.find((b) => b.id === 'bot_tactician_1150') || CHESS_BOTS[0];
   }, [chosenBot]);
 
   const activeBotRef = useRef(activeBotProfile);
@@ -450,7 +545,8 @@ export function NexusChess({
     mode: 'ai' | 'local' = playMode,
     preset: TimeControlPreset = timePreset
   ) {
-    const init = createInitialChessState();
+    stockfishService.stopActiveSearch();
+    const init = parsedInitial;
     const isNoTime = Boolean(preset.untimed);
     const initSec = isNoTime ? 0 : preset.initialSec;
     setPlayMode(mode);
@@ -464,13 +560,14 @@ export function NexusChess({
     setCaptureFlashSquare(null);
     setPendingPromo(null);
     setTimeline([]);
+    setRedoStack([]);
     setViewPly(null);
     setPositionCounts({ [getPositionKey(init)]: 1 });
     setTimers({ w: initSec, b: initSec });
     soloClockRef.current = {
       wMs: initSec * 1000,
       bMs: initSec * 1000,
-      turn: 'w',
+      turn: init.turn,
       turnStartedAtMs: Date.now(),
       active: !isNoTime,
     };
@@ -481,6 +578,8 @@ export function NexusChess({
     setStarted(true);
     timeoutHandledRef.current = false;
     savedSoloGameRef.current = false;
+    setLastSavedGameId(null);
+    setIsBookmarked(false);
     startTimeRef.current = Date.now();
     if (prefsRef.current.soundEffects) arcadeAudio.playClick();
   }
@@ -506,8 +605,10 @@ export function NexusChess({
   }
 
   function commitMove(m: Move, st: ChessState, fromRemote = false) {
-    const next = applyMove(st, m);
-    const notation = toAlgebraic(st, m, next);
+    const next = effectiveExperimental ? applyExperimentalMove(st, m) : applyMove(st, m);
+    const notation = effectiveExperimental
+      ? toExperimentalAlgebraic(st, m)
+      : toAlgebraic(st, m, next);
     const captured = Boolean(st.board[m.tr][m.tc] || m.enPassant);
 
     if (prefsRef.current.soundEffects) {
@@ -531,7 +632,6 @@ export function NexusChess({
     };
     const nextTimeline = [...timelineRef.current, nextEntry];
 
-    // Solo clock update: subtract elapsed from moving side, add increment, start next turn clock
     let nextTimers = timersRef.current;
     if (!isOnline && !timePresetRef.current.untimed) {
       const now = Date.now();
@@ -558,6 +658,7 @@ export function NexusChess({
     setSelected(null);
     setPendingPromo(null);
     setViewPly(null);
+    setRedoStack([]);
     setIncomingDrawOffer(false);
     setSentDrawOffer(false);
     setPositionCounts(nextPosCounts);
@@ -583,7 +684,9 @@ export function NexusChess({
       });
     }
 
-    const term = evaluateTerminalState(next, nextPosCounts);
+    const term = effectiveExperimental
+      ? evaluateExperimentalTerminal(next, nextPosCounts, initialHadKings)
+      : evaluateTerminalState(next, nextPosCounts);
     if (term.over && term.label && term.result) {
       soloClockRef.current.active = false;
       setResult(term.label);
@@ -608,13 +711,83 @@ export function NexusChess({
       return;
     }
 
-    if (isInCheck(next.board, next.turn) && prefsRef.current.soundEffects) {
+    const oppCounts = countPieces(next.board);
+    const nextTurnKings = next.turn === 'w' ? oppCounts.whiteKings : oppCounts.blackKings;
+    if (nextTurnKings === 1 && isInCheck(next.board, next.turn) && prefsRef.current.soundEffects) {
       arcadeAudio.playChessCheck();
     }
   }
 
   const commitMoveRef = useRef(commitMove);
   commitMoveRef.current = commitMove;
+
+  // Unlimited Takebacks & Rewind System
+  function applyTimelineHead(newTimeline: PlayedMoveSnapshot[], nextRedo: PlayedMoveSnapshot[]) {
+    stockfishService.stopActiveSearch();
+    const headSnap = newTimeline[newTimeline.length - 1] || null;
+    const restoredState = headSnap ? headSnap.stateAfter : parsedInitial;
+    const rebuiltCounts = rebuildPositionCounts(parsedInitial, newTimeline);
+
+    setTimeline(newTimeline);
+    setRedoStack(nextRedo);
+    setGameState(restoredState);
+    setLastMove(headSnap ? headSnap.move : null);
+    setCaptureFlashSquare(null);
+    setSelected(null);
+    setPendingPromo(null);
+    setViewPly(null);
+    setPositionCounts(rebuiltCounts);
+    setResult(null);
+    setResultCode('*');
+    savedSoloGameRef.current = false;
+    setLastSavedGameId(null);
+    setIsBookmarked(false);
+    setAiThinking(false);
+
+    if (!isUntimed) {
+      soloClockRef.current.turn = restoredState.turn;
+      soloClockRef.current.turnStartedAtMs = Date.now();
+      soloClockRef.current.active = started;
+    }
+    if (prefs.soundEffects) arcadeAudio.playClick();
+  }
+
+  function handleTakeback() {
+    if (isOnline || timeline.length === 0) return;
+    // In bot mode, step back to the player's previous turn when possible (2 plies if bot replied, 1 ply if currently bot's turn or initial)
+    let steps = 1;
+    if (playMode === 'ai') {
+      if (gameState.turn === playerColor && timeline.length >= 2) {
+        steps = 2;
+      } else if (gameState.turn !== playerColor) {
+        steps = 1;
+      }
+    }
+    const cutIdx = Math.max(0, timeline.length - steps);
+    const removed = timeline.slice(cutIdx);
+    const kept = timeline.slice(0, cutIdx);
+    applyTimelineHead(kept, [...removed, ...redoStack]);
+  }
+
+  function handleRedo() {
+    if (isOnline || redoStack.length === 0) return;
+    let count = 1;
+    if (playMode === 'ai' && redoStack.length >= 2) {
+      const afterOne = redoStack[0].stateAfter;
+      if (afterOne.turn !== playerColor) count = 2;
+    }
+    const restored = redoStack.slice(0, count);
+    const remainingRedo = redoStack.slice(count);
+    applyTimelineHead([...timeline, ...restored], remainingRedo);
+  }
+
+  function handleRewindToViewPly() {
+    if (isOnline || viewPly === null || viewPly >= timeline.length) return;
+    const kept = timeline.slice(0, viewPly);
+    const removed = timeline.slice(viewPly);
+    applyTimelineHead(kept, [...removed, ...redoStack]);
+    pushToast(`Rewound live board to ply ${viewPly}.`, 'info');
+  }
 
   // Bank/resume solo clock cleanly across pause transitions
   useEffect(() => {
@@ -636,7 +809,7 @@ export function NexusChess({
     wasPausedRef.current = paused;
   }, [paused, isOnline, started, result, isUntimed]);
 
-  // Smooth timestamp-based clock tick (server-interpolated for online, 100ms millisecond-accurate for solo)
+  // Smooth timestamp-based clock tick
   useEffect(() => {
     if (!started || result || isUntimed || (paused && !isOnline)) return;
 
@@ -669,7 +842,7 @@ export function NexusChess({
     return () => clearInterval(id);
   }, [started, result, paused, isOnline, isUntimed]);
 
-  // AI Turn (solo vs Stockfish WASM bot)
+  // AI Turn (Stockfish WASM for standard chess, Experimental Alpha-Beta for custom non-standard setups)
   useEffect(() => {
     if (isOnline || playMode === 'local' || !started || result || paused) {
       setAiThinking(false);
@@ -684,23 +857,40 @@ export function NexusChess({
     setAiThinking(true);
     const currentSnapshot = stateRef.current;
     const fen = stateToFen(currentSnapshot);
-    const playedUci = timelineRef.current.map((t) => t.uci).filter(Boolean);
+    const playedUci = isCustomStart ? [] : timelineRef.current.map((t) => t.uci).filter(Boolean);
 
     const thinkDelay = window.setTimeout(async () => {
       try {
-        const picked = await stockfishService.getBotMove(fen, activeBotProfile, playedUci);
-        if (cancelled) return;
-        const latest = stateRef.current;
-        if (latest.turn === playerColor) return;
-        if (picked.uci) {
-          const mv = parseUciMove(latest, picked.uci);
-          if (mv) {
-            commitMoveRef.current(mv, latest);
+        if (effectiveExperimental) {
+          const pickedExp = pickExperimentalAiMove(
+            currentSnapshot,
+            activeBotProfile.rating,
+            initialHadKings
+          );
+          if (cancelled) return;
+          const latest = stateRef.current;
+          if (latest.turn === playerColor) return;
+          if (pickedExp.move) {
+            commitMoveRef.current(pickedExp.move, latest);
             return;
           }
+        } else {
+          const picked = await stockfishService.getBotMove(fen, activeBotProfile, playedUci, {
+            isCustomStart,
+          });
+          if (cancelled) return;
+          const latest = stateRef.current;
+          if (latest.turn === playerColor) return;
+          if (picked.uci) {
+            const mv = parseUciMove(latest, picked.uci);
+            if (mv) {
+              commitMoveRef.current(mv, latest);
+              return;
+            }
+          }
+          const legal = generateLegalMoves(latest);
+          if (legal[0]) commitMoveRef.current(legal[0], latest);
         }
-        const legal = generateLegalMoves(latest);
-        if (legal[0]) commitMoveRef.current(legal[0], latest);
       } finally {
         if (!cancelled) setAiThinking(false);
       }
@@ -711,7 +901,43 @@ export function NexusChess({
       window.clearTimeout(thinkDelay);
       stockfishService.stopActiveSearch();
     };
-  }, [isOnline, playMode, started, result, paused, gameState, playerColor, activeBotProfile]);
+  }, [
+    isOnline,
+    playMode,
+    started,
+    result,
+    paused,
+    gameState,
+    playerColor,
+    activeBotProfile,
+    effectiveExperimental,
+    isCustomStart,
+    initialHadKings,
+  ]);
+
+  const activeTurnColor = isOnline
+    ? myOnlineColor
+    : playMode === 'local'
+      ? gameState.turn
+      : playerColor;
+
+  function executeMoveChoice(matchingMoves: Move[]) {
+    if (matchingMoves.length === 0) return;
+    if (matchingMoves.length > 1 && matchingMoves[0].promo) {
+      setPendingPromo(matchingMoves);
+    } else if (isOnline && multiplayer) {
+      multiplayer.chessMove({
+        fr: matchingMoves[0].fr,
+        fc: matchingMoves[0].fc,
+        tr: matchingMoves[0].tr,
+        tc: matchingMoves[0].tc,
+        promo: matchingMoves[0].promo,
+      });
+      setSelected(null);
+    } else {
+      commitMove(matchingMoves[0], gameState);
+    }
+  }
 
   function handleSquareClick(r: number, c: number) {
     if (!started || result || pendingPromo || (paused && !isOnline)) return;
@@ -719,29 +945,11 @@ export function NexusChess({
       setViewPly(null);
       return;
     }
-    const activeTurnColor = isOnline
-      ? myOnlineColor
-      : playMode === 'local'
-        ? gameState.turn
-        : playerColor;
     if (gameState.turn !== activeTurnColor) return;
 
     const matchingMoves = selectedTargets.filter((m) => m.tr === r && m.tc === c);
     if (matchingMoves.length > 0) {
-      if (matchingMoves.length > 1 && matchingMoves[0].promo) {
-        setPendingPromo(matchingMoves);
-      } else if (isOnline && multiplayer) {
-        multiplayer.chessMove({
-          fr: matchingMoves[0].fr,
-          fc: matchingMoves[0].fc,
-          tr: matchingMoves[0].tr,
-          tc: matchingMoves[0].tc,
-          promo: matchingMoves[0].promo,
-        });
-        setSelected(null);
-      } else {
-        commitMove(matchingMoves[0], gameState);
-      }
+      executeMoveChoice(matchingMoves);
       return;
     }
 
@@ -751,6 +959,30 @@ export function NexusChess({
       setSelected([r, c]);
     } else {
       setSelected(null);
+    }
+  }
+
+  function canDragPiece(r: number, c: number): boolean {
+    if (!started || result || pendingPromo || isInspectingHistory || (paused && !isOnline)) return false;
+    if (gameState.turn !== activeTurnColor) return false;
+    const piece = gameState.board[r][c];
+    return Boolean(piece && piece.color === activeTurnColor);
+  }
+
+  function handleDragStartSquare(r: number, c: number) {
+    if (!canDragPiece(r, c)) return;
+    setSelected([r, c]);
+  }
+
+  function handleMoveDrop(fr: number, fc: number, tr: number, tc: number) {
+    if (!started || result || pendingPromo || isInspectingHistory || (paused && !isOnline)) return;
+    if (gameState.turn !== activeTurnColor) return;
+    if (fr === tr && fc === tc) return;
+    const matchingMoves = legalMoves.filter(
+      (m) => m.fr === fr && m.fc === fc && m.tr === tr && m.tc === tc
+    );
+    if (matchingMoves.length > 0) {
+      executeMoveChoice(matchingMoves);
     }
   }
 
@@ -796,11 +1028,12 @@ export function NexusChess({
         blackName,
         result: resultCode,
         timeControl: timePreset.label,
+        initialFen: isCustomStart ? startingFen : undefined,
       }),
-    [timeline, whiteName, blackName, resultCode, timePreset.label]
+    [timeline, whiteName, blackName, resultCode, timePreset.label, isCustomStart, startingFen]
   );
 
-  // Persist finished solo bot/local games to player's chess history
+  // Persist finished solo bot/local/custom/experimental games to player's chess history
   useEffect(() => {
     if (
       isOnline ||
@@ -814,10 +1047,18 @@ export function NexusChess({
     }
     savedSoloGameRef.current = true;
     const winnerColor = resultCode === '1-0' ? 'w' : resultCode === '0-1' ? 'b' : null;
-    void apiRequest('/api/chess/games', {
+    const resolvedMode = effectiveExperimental
+      ? 'experimental'
+      : isCustomStart
+        ? 'custom'
+        : playMode === 'local'
+          ? 'local'
+          : 'bot';
+
+    void apiRequest<{ game?: { id: string; is_saved?: boolean } }>('/api/chess/games', {
       method: 'POST',
       body: JSON.stringify({
-        mode: playMode === 'local' ? 'local' : 'bot',
+        mode: resolvedMode,
         time_control: timePreset.id,
         playerColor,
         white_name: whiteName,
@@ -829,13 +1070,21 @@ export function NexusChess({
         termination: result,
         winner_color: winnerColor,
         final_fen: stateToFen(gameState),
+        initial_fen: isCustomStart ? startingFen : null,
         moves: timeline.map((t) => ({ san: t.san, uci: t.uci })),
         pgn: currentPgn,
         duration_ms: Date.now() - startTimeRef.current,
       }),
-    }).catch(() => {
-      // ignore non-blocking history write failure
-    });
+    })
+      .then((res) => {
+        if (res?.game?.id) {
+          setLastSavedGameId(res.game.id);
+          setIsBookmarked(Boolean(res.game.is_saved));
+        }
+      })
+      .catch(() => {
+        // non-blocking history write failure
+      });
   }, [
     isOnline,
     isAuthed,
@@ -850,7 +1099,30 @@ export function NexusChess({
     activeBotProfile,
     gameState,
     currentPgn,
+    effectiveExperimental,
+    isCustomStart,
+    startingFen,
   ]);
+
+  async function handleToggleBookmark() {
+    if (!lastSavedGameId || savingBookmark) return;
+    setSavingBookmark(true);
+    try {
+      const res = await apiRequest<{ is_saved: boolean }>(
+        `/api/chess/games/${encodeURIComponent(lastSavedGameId)}/save`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ is_saved: !isBookmarked }),
+        }
+      );
+      setIsBookmarked(Boolean(res.is_saved));
+      pushToast(res.is_saved ? 'Game bookmarked to your Saved Archive.' : 'Removed from Saved Archive.', 'success');
+    } catch {
+      pushToast('Could not update bookmark.', 'error');
+    } finally {
+      setSavingBookmark(false);
+    }
+  }
 
   async function handleCopyFen() {
     try {
@@ -886,24 +1158,36 @@ export function NexusChess({
     []
   );
 
-  // Clean, spacious CHESS VOID Game-Mode Selection screen before starting a solo game
+  // Match setup screen before starting a solo game
   if (!started && !isOnline) {
     const resolvedPreviewColor: Color =
       colorPreference === 'random' ? 'w' : colorPreference;
     return (
       <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start">
-        {/* Live Board Preview Card */}
         <div className="rounded-2xl border border-white/10 bg-[#101320] p-4 space-y-3">
           <ChessBoardView
             gameState={gameState}
             config={prefs}
             orientation={resolvedPreviewColor}
             interactive={false}
+            experimentalMode={effectiveExperimental}
             maxWidthClass="max-w-[400px]"
           />
           <div className="flex items-center justify-between text-xs px-1">
             <span className="text-slate-400">
-              Active Theme · <span className="text-slate-200 font-semibold capitalize">{prefs.boardTheme.replace(/_/g, ' ')}</span>
+              {isCustomStart ? (
+                <span className="text-cyan-300 font-semibold">
+                  {customSetupLabel || 'Custom Board Setup'} ·{' '}
+                  {effectiveExperimental ? 'Experimental Rules' : 'Standard Rules'}
+                </span>
+              ) : (
+                <>
+                  Active Theme ·{' '}
+                  <span className="text-slate-200 font-semibold capitalize">
+                    {prefs.boardTheme.replace(/_/g, ' ')}
+                  </span>
+                </>
+              )}
             </span>
             {onOpenCustomize && (
               <button
@@ -912,20 +1196,31 @@ export function NexusChess({
                 className="inline-flex items-center gap-1 font-semibold text-violet-300 hover:text-violet-200"
               >
                 <Palette className="h-3.5 w-3.5" />
-                <span>Customize Board</span>
+                <span>Customize Look</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Dedicated Match & Mode Setup Panel */}
         <div className="rounded-2xl border border-white/10 bg-[#101320] p-5 sm:p-6 space-y-5">
           <div className="space-y-1">
-            <h2 className="font-display text-2xl font-extrabold text-white tracking-tight">
-              CHESS VOID · Match Setup
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-2xl font-extrabold text-white tracking-tight">
+                CHESS VOID · Match Setup
+              </h2>
+              {onOpenCustomBoard && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomBoard}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/10 hover:bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-200"
+                >
+                  <FlaskConical className="h-3.5 w-3.5" />
+                  <span>Custom Board Lab</span>
+                </button>
+              )}
+            </div>
             <p className="text-xs text-slate-400">
-              Choose your game mode, opponent, side, and timed or untimed clock before starting.
+              Unlimited takebacks and position rewind are enabled in every bot &amp; local match.
             </p>
           </div>
 
@@ -948,7 +1243,7 @@ export function NexusChess({
                   <Bot className="h-4 w-4 text-violet-400 shrink-0" />
                   <span>Play vs Bot</span>
                 </div>
-                <p className="mt-0.5 text-[11px] text-slate-400">Calibrated Stockfish AI</p>
+                <p className="mt-0.5 text-[11px] text-slate-400">400–3500 ELO AI</p>
               </button>
 
               <button
@@ -986,7 +1281,7 @@ export function NexusChess({
             </div>
           </div>
 
-          {/* 2. Bot Opponent + Color (when Play vs Bot) */}
+          {/* 2. Bot Opponent + Color */}
           {playMode === 'ai' && (
             <div className="space-y-4">
               <div className="space-y-2">
@@ -1000,7 +1295,7 @@ export function NexusChess({
                       onClick={onOpenBots}
                       className="text-xs font-semibold text-violet-300 hover:text-violet-200"
                     >
-                      Browse All 26 Bots →
+                      Browse All {CHESS_BOTS.length} Bots →
                     </button>
                   )}
                 </div>
@@ -1173,9 +1468,30 @@ export function NexusChess({
   }
 
   return (
-    <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_330px] gap-5 items-start">
+    <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start">
       {/* Board Column */}
       <div className="w-full max-w-[580px] mx-auto space-y-2.5">
+        {isCustomStart && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-400/25 bg-cyan-500/10 px-3 py-2 text-xs">
+            <div className="flex items-center gap-2 text-cyan-200 font-semibold">
+              <FlaskConical className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+              <span>
+                {customSetupLabel || 'Custom Position'} ·{' '}
+                {effectiveExperimental ? 'Experimental Rules (King/Piece Elimination)' : 'Standard Legal Chess'}
+              </span>
+            </div>
+            {onOpenCustomBoard && (
+              <button
+                type="button"
+                onClick={onOpenCustomBoard}
+                className="font-semibold text-cyan-300 hover:text-white underline-offset-2 hover:underline"
+              >
+                Edit Setup
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Top Player Strip & Captured Material */}
         <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#101320] px-3 py-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
@@ -1216,7 +1532,7 @@ export function NexusChess({
           </div>
         </div>
 
-        {/* Main Board + Modals */}
+        {/* Main Board + Drag & Drop + Modals */}
         <div className="relative">
           <ChessBoardView
             gameState={displayedState}
@@ -1237,10 +1553,39 @@ export function NexusChess({
             }}
             onCancelPromo={() => setPendingPromo(null)}
             onSquareClick={handleSquareClick}
+            onMoveDrop={handleMoveDrop}
+            onDragStartSquare={handleDragStartSquare}
+            canDragPiece={canDragPiece}
+            experimentalMode={effectiveExperimental}
             pausedOverlay={paused && !isOnline}
             captureFlashSquare={captureFlashSquare}
             maxWidthClass="max-w-[580px]"
           />
+
+          {/* Rewind from history preview bar */}
+          {isInspectingHistory && !isOnline && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs">
+              <span className="font-semibold text-amber-200">
+                Inspecting ply {viewPly} of {timeline.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRewindToViewPly}
+                  className="rounded-lg bg-amber-400 hover:bg-amber-300 px-3 py-1 font-bold text-slate-950"
+                >
+                  Rewind &amp; Play from Here
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewPly(null)}
+                  className="rounded-lg border border-white/20 bg-[#070910] px-2.5 py-1 font-semibold text-white"
+                >
+                  Return to Live
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Post-Game Result Overlay */}
           {result && (
@@ -1268,6 +1613,31 @@ export function NexusChess({
                 >
                   {isOnline ? (rematchRequested ? 'Waiting for Opponent...' : 'Rematch') : 'Play Again'}
                 </button>
+                {!isOnline && timeline.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleTakeback}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-4 py-2.5 text-xs font-bold text-amber-200"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                    <span>Takeback &amp; Resume</span>
+                  </button>
+                )}
+                {!isOnline && lastSavedGameId && (
+                  <button
+                    type="button"
+                    disabled={savingBookmark}
+                    onClick={() => void handleToggleBookmark()}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2.5 text-xs font-bold ${
+                      isBookmarked
+                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                        : 'border-white/20 bg-[#101320] hover:border-white/35 text-slate-200'
+                    }`}
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    <span>{isBookmarked ? 'Saved' : 'Save Game'}</span>
+                  </button>
+                )}
                 {!isOnline && (
                   <button
                     type="button"
@@ -1279,10 +1649,10 @@ export function NexusChess({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#101320] hover:border-white/30 px-4 py-2.5 text-xs font-bold text-white"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>Change Mode</span>
+                    <span>Setup</span>
                   </button>
                 )}
-                {onAnalyzePgn && timeline.length > 0 && (
+                {onAnalyzePgn && timeline.length > 0 && !effectiveExperimental && (
                   <button
                     type="button"
                     onClick={() => onAnalyzePgn(currentPgn, `${whiteName} vs ${blackName}`)}
@@ -1360,7 +1730,7 @@ export function NexusChess({
         </div>
       </div>
 
-      {/* Right Control & Notation Panel */}
+      {/* Right Control, Unlimited Takebacks & Notation Panel */}
       <div className="rounded-2xl border border-white/10 bg-[#101320] p-4 space-y-4">
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2.5 text-slate-200 min-w-0 font-semibold">
@@ -1413,6 +1783,50 @@ export function NexusChess({
           </span>
         </div>
 
+        {/* Unlimited Takebacks & Rewind Bar (Solo & Local modes) */}
+        {!isOnline && (
+          <div className="rounded-xl border border-violet-400/25 bg-[#070910] p-2.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-violet-300">
+                <History className="h-3.5 w-3.5" />
+                <span>Unlimited Takebacks</span>
+              </span>
+              <span className="font-mono text-slate-400 tabular-nums">
+                {timeline.length} plies
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={timeline.length === 0}
+                onClick={handleTakeback}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#101320] hover:border-violet-400/45 py-1.5 text-xs font-bold text-white disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5 text-amber-300" />
+                <span>Takeback</span>
+              </button>
+              <button
+                type="button"
+                disabled={redoStack.length === 0}
+                onClick={handleRedo}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#101320] hover:border-violet-400/45 py-1.5 text-xs font-bold text-white disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5 text-cyan-300" />
+                <span>Redo ({redoStack.length})</span>
+              </button>
+            </div>
+            {isInspectingHistory && (
+              <button
+                type="button"
+                onClick={handleRewindToViewPly}
+                className="w-full rounded-lg bg-amber-400 hover:bg-amber-300 py-1.5 text-xs font-bold text-slate-950"
+              >
+                Rewind &amp; Play from Ply {viewPly}
+              </button>
+            )}
+          </div>
+        )}
+
         {incomingDrawOffer && !result && (
           <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3 space-y-2">
             <p className="text-xs font-semibold text-amber-200">Opponent offered a draw.</p>
@@ -1449,9 +1863,9 @@ export function NexusChess({
               Ply {effectiveViewPly}/{timeline.length}
             </span>
           </div>
-          <div className="h-52 overflow-y-auto rounded-xl border border-white/10 bg-[#070910] p-2.5 font-mono text-xs text-slate-300 space-y-0.5">
+          <div className="h-48 overflow-y-auto rounded-xl border border-white/10 bg-[#070910] p-2.5 font-mono text-xs text-slate-300 space-y-0.5">
             {timeline.length === 0 ? (
-              <p className="text-slate-500 py-2">No moves played yet.</p>
+              <p className="text-slate-500 py-2">Drag a piece or click to make your move.</p>
             ) : (
               Array.from({ length: Math.ceil(timeline.length / 2) }).map((_, idx) => {
                 const wPly = idx * 2 + 1;
@@ -1625,7 +2039,7 @@ export function NexusChess({
             <Download className="h-3 w-3" />
             <span>Export</span>
           </button>
-          {onAnalyzePgn && timeline.length > 0 && (
+          {onAnalyzePgn && timeline.length > 0 && !effectiveExperimental && (
             <button
               type="button"
               onClick={() => onAnalyzePgn(currentPgn, `${whiteName} vs ${blackName}`)}

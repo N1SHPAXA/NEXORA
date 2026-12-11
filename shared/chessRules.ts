@@ -743,6 +743,7 @@ export function buildPgn(params: {
   event?: string;
   timeControl?: string;
   dateIso?: string;
+  initialFen?: string;
 }): string {
   const dateStr = (params.dateIso || new Date().toISOString()).slice(0, 10).replace(/-/g, '.');
   const headers = [
@@ -753,6 +754,8 @@ export function buildPgn(params: {
     `[Black "${params.blackName.replace(/"/g, '')}"]`,
     `[Result "${params.result}"]`,
     params.timeControl ? `[TimeControl "${params.timeControl}"]` : null,
+    params.initialFen ? `[SetUp "1"]` : null,
+    params.initialFen ? `[FEN "${params.initialFen}"]` : null,
   ].filter(Boolean);
 
   const pairs: string[] = [];

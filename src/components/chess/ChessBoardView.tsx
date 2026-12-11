@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   isInCheck,
   type ChessState,
   type Color,
   type Move,
+  type Piece,
   type PromoType,
 } from '../../../shared/chessRules';
 import type { ChessCustomizationConfig } from '../../types/chess';
@@ -29,6 +30,10 @@ interface Props {
   onSelectPromo?: (move: Move) => void;
   onCancelPromo?: () => void;
   onSquareClick?: (r: number, c: number) => void;
+  onMoveDrop?: (fr: number, fc: number, tr: number, tc: number) => void;
+  onDragStartSquare?: (r: number, c: number) => void;
+  canDragPiece?: (r: number, c: number) => boolean;
+  experimentalMode?: boolean;
   arrows?: BoardArrow[];
   pausedOverlay?: boolean;
   interactive?: boolean;
@@ -49,6 +54,10 @@ export function ChessBoardView({
   onSelectPromo,
   onCancelPromo,
   onSquareClick,
+  onMoveDrop,
+  onDragStartSquare,
+  canDragPiece,
+  experimentalMode = false,
   arrows = [],
   pausedOverlay = false,
   interactive = true,
@@ -56,6 +65,19 @@ export function ChessBoardView({
   maxWidthClass = 'max-w-[560px]',
 }: Props) {
   const [capturePulseKey, setCapturePulseKey] = useState(0);
+  const [dragState, setDragState] = useState<{
+    fr: number;
+    fc: number;
+    piece: Piece;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    active: boolean;
+    squarePx: number;
+  } | null>(null);
+  const boardGridRef = useRef<HTMLDivElement | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   useEffect(() => {
     if (captureFlashSquare && config.captureEffects) {
@@ -65,7 +87,6 @@ export function ChessBoardView({
 
   const theme = resolveBoardTheme(config);
   const frame = resolveBoardFrameStyle(config);
-  const inCheck = config.checkHighlight && isInCheck(gameState.board, gameState.turn);
 
   const effectiveOrientation: Color =
     config.boardOrientation === 'white'
@@ -74,8 +95,97 @@ export function ChessBoardView({
         ? 'b'
         : orientation;
 
+  // Safely compute check highlight even on experimental multi-king/0-king boards
+  let inCheck = false;
+  if (config.checkHighlight) {
+    let turnKings = 0;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const p = gameState.board[r][c];
+        if (p && p.type === 'k' && p.color === gameState.turn) turnKings += 1;
+      }
+    }
+    if (!experimentalMode || turnKings === 1) {
+      inCheck = turnKings > 0 && isInCheck(gameState.board, gameState.turn);
+    }
+  }
+
   const rows = effectiveOrientation === 'w' ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
   const cols = effectiveOrientation === 'w' ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
+
+  const dragRef = useRef(dragState);
+  dragRef.current = dragState;
+  const onMoveDropRef = useRef(onMoveDrop);
+  onMoveDropRef.current = onMoveDrop;
+  const onDragStartSquareRef = useRef(onDragStartSquare);
+  onDragStartSquareRef.current = onDragStartSquare;
+
+  useEffect(() => {
+    if (!dragState) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur) return;
+      const movedDist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const becameActive = cur.active || movedDist > 6;
+      if (becameActive && !cur.active) {
+        onDragStartSquareRef.current?.(cur.fr, cur.fc);
+      }
+      setDragState((prev) =>
+        prev
+          ? {
+              ...prev,
+              curX: e.clientX,
+              curY: e.clientY,
+              active: becameActive,
+            }
+          : null
+      );
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      setDragState(null);
+      if (!cur || !cur.active) return;
+
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 80);
+
+      const el = boardGridRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      ) {
+        return;
+      }
+
+      const relX = (e.clientX - rect.left) / rect.width;
+      const relY = (e.clientY - rect.top) / rect.height;
+      const visCol = Math.max(0, Math.min(7, Math.floor(relX * 8)));
+      const visRow = Math.max(0, Math.min(7, Math.floor(relY * 8)));
+      const tr = effectiveOrientation === 'w' ? visRow : 7 - visRow;
+      const tc = effectiveOrientation === 'w' ? visCol : 7 - visCol;
+
+      if (tr !== cur.fr || tc !== cur.fc) {
+        onMoveDropRef.current?.(cur.fr, cur.fc, tr, tc);
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [Boolean(dragState), effectiveOrientation]);
 
   const coordToSvgPoint = (r: number, c: number) => {
     const xIdx = effectiveOrientation === 'w' ? c : 7 - c;
@@ -84,6 +194,25 @@ export function ChessBoardView({
   };
 
   const outsideCoords = config.coordinates === 'outside';
+
+  const hoveredDropSquare = (() => {
+    if (!dragState?.active || !boardGridRef.current) return null;
+    const rect = boardGridRef.current.getBoundingClientRect();
+    if (
+      dragState.curX < rect.left ||
+      dragState.curX > rect.right ||
+      dragState.curY < rect.top ||
+      dragState.curY > rect.bottom
+    ) {
+      return null;
+    }
+    const visCol = Math.max(0, Math.min(7, Math.floor(((dragState.curX - rect.left) / rect.width) * 8)));
+    const visRow = Math.max(0, Math.min(7, Math.floor(((dragState.curY - rect.top) / rect.height) * 8)));
+    return [
+      effectiveOrientation === 'w' ? visRow : 7 - visRow,
+      effectiveOrientation === 'w' ? visCol : 7 - visCol,
+    ] as [number, number];
+  })();
 
   return (
     <div
@@ -116,13 +245,20 @@ export function ChessBoardView({
         </div>
       )}
 
-      <div className="relative w-full aspect-square rounded-xl overflow-hidden border border-white/15 bg-black/30">
+      <div
+        ref={boardGridRef}
+        className={`relative w-full aspect-square rounded-xl overflow-hidden border border-white/15 bg-black/30 ${
+          interactive ? 'touch-none' : ''
+        }`}
+      >
         <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
           {rows.map((r, rVisIdx) =>
             cols.map((c, cVisIdx) => {
               const isLight = (r + c) % 2 === 0;
               const piece = gameState.board[r][c];
               const isSel = selected?.[0] === r && selected?.[1] === c;
+              const isDragSource = dragState?.active && dragState.fr === r && dragState.fc === c;
+              const isDropHover = hoveredDropSquare?.[0] === r && hoveredDropSquare?.[1] === c;
               const isTarget = legalTargets.some((m) => m.tr === r && m.tc === c);
               const isLast =
                 config.lastMoveHighlight &&
@@ -156,27 +292,18 @@ export function ChessBoardView({
               const showFileInside = config.coordinates === 'inside' && rVisIdx === 7;
               const coordColor = isLight ? theme.coordOnLight : theme.coordOnDark;
 
-              const SquareTag = interactive ? 'button' : 'div';
-
-              return (
-                <SquareTag
-                  key={`${r}-${c}`}
-                  {...(interactive
-                    ? {
-                        type: 'button' as const,
-                        onClick: () => onSquareClick?.(r, c),
-                        'aria-label': `${FILES[c]}${8 - r}`,
-                      }
-                    : {})}
-                  style={{
-                    backgroundColor: bgColor,
-                    backgroundImage: bgImage,
-                    boxShadow: theme.squareBorder,
-                  }}
-                  className={`relative flex items-center justify-center select-none transition-colors ${
-                    interactive ? 'cursor-pointer' : 'cursor-default'
-                  }`}
-                >
+              const squareStyle: React.CSSProperties = {
+                backgroundColor: bgColor,
+                backgroundImage: bgImage,
+                boxShadow: isDropHover
+                  ? 'inset 0 0 0 3px rgba(255,255,255,0.75)'
+                  : theme.squareBorder,
+              };
+              const squareClass = `relative flex items-center justify-center select-none transition-colors ${
+                interactive ? 'cursor-pointer' : 'cursor-default'
+              }`;
+              const innerContent = (
+                <>
                   {showRankInside && (
                     <span
                       style={{ color: isSel || isKingCheck ? '#FFFFFF' : coordColor }}
@@ -224,7 +351,7 @@ export function ChessBoardView({
                         height: `${config.pieceSize}%`,
                       }}
                       className={`relative z-10 flex items-center justify-center transition-transform duration-150 ${
-                        isSel ? 'scale-110 -translate-y-0.5' : ''
+                        isDragSource ? 'opacity-20 scale-90' : isSel ? 'scale-110 -translate-y-0.5' : ''
                       } ${isLastDest ? 'animate-panel-enter' : ''}`}
                     >
                       <ChessPieceSvg
@@ -235,13 +362,50 @@ export function ChessBoardView({
                       />
                     </div>
                   )}
-                </SquareTag>
+                </>
+              );
+
+              return interactive ? (
+                <button
+                  key={`${r}-${c}`}
+                  type="button"
+                  onPointerDown={(e) => {
+                    if (pausedOverlay || pendingPromo || e.button > 0) return;
+                    if (!piece || !onMoveDrop) return;
+                    if (canDragPiece && !canDragPiece(r, c)) return;
+                    const rect = boardGridRef.current?.getBoundingClientRect();
+                    setDragState({
+                      fr: r,
+                      fc: c,
+                      piece,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      curX: e.clientX,
+                      curY: e.clientY,
+                      active: false,
+                      squarePx: rect ? rect.width / 8 : 56,
+                    });
+                  }}
+                  onClick={() => {
+                    if (suppressNextClickRef.current) return;
+                    onSquareClick?.(r, c);
+                  }}
+                  aria-label={`${FILES[c]}${8 - r}`}
+                  style={squareStyle}
+                  className={squareClass}
+                >
+                  {innerContent}
+                </button>
+              ) : (
+                <div key={`${r}-${c}`} style={squareStyle} className={squareClass}>
+                  {innerContent}
+                </div>
               );
             })
           )}
         </div>
 
-        {/* SVG Arrows Overlay (Engine Best Move / Analysis / Opening Lines) */}
+        {/* SVG Arrows Overlay */}
         {arrows.length > 0 && !pausedOverlay && (
           <svg
             viewBox="0 0 800 800"
@@ -344,6 +508,28 @@ export function ChessBoardView({
           </div>
         )}
       </div>
+
+      {/* Floating Drag Piece Ghost */}
+      {dragState?.active && (
+        <div
+          style={{
+            position: 'fixed',
+            left: dragState.curX,
+            top: dragState.curY,
+            width: `${dragState.squarePx * 1.12}px`,
+            height: `${dragState.squarePx * 1.12}px`,
+            transform: 'translate(-50%, -50%)',
+          }}
+          className="pointer-events-none z-50 drop-shadow-[0_14px_20px_rgba(0,0,0,0.65)]"
+        >
+          <ChessPieceSvg
+            color={dragState.piece.color}
+            type={dragState.piece.type}
+            pieceSet={config.pieceSet}
+            className="w-full h-full"
+          />
+        </div>
+      )}
     </div>
   );
 }

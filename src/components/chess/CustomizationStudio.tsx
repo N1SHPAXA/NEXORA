@@ -51,6 +51,7 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
   const [selected, setSelected] = useState<[number, number] | null>([6, 4]);
   const [lastMove, setLastMove] = useState<Move | null>({ fr: 6, fc: 4, tr: 4, tc: 4 });
   const [captureFlash, setCaptureFlash] = useState<[number, number] | null>(null);
+  const [voidAmbienceOn, setVoidAmbienceOn] = useState(() => arcadeAudio.voidAmbienceEnabled);
 
   useEffect(() => {
     setDraft(savedConfig);
@@ -139,10 +140,10 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-violet-300">
             <Palette className="h-4 w-4" />
-            <span>CHESS VOID Studio</span>
+            <span>CHESS WORLD · Settings &amp; Visual Studio</span>
           </div>
           <h1 className="font-display text-2xl font-extrabold text-white">
-            Board &amp; Piece Customization
+            Chess Settings &amp; Board Customization
           </h1>
           <p className="text-xs text-slate-400">
             Preview every square texture, piece set, animation, and indicator live before saving{' '}
@@ -562,6 +563,36 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voidAmbienceOn;
+                  arcadeAudio.setVoidAmbience(next);
+                  setVoidAmbienceOn(next);
+                }}
+                className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors ${
+                  voidAmbienceOn
+                    ? 'border-cyan-400/45 bg-cyan-500/12 text-white'
+                    : 'border-white/10 bg-[#070910] text-slate-400'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  {voidAmbienceOn ? (
+                    <Volume2 className="h-3.5 w-3.5 text-cyan-300" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+                  )}
+                  Chess Void Ambience
+                </span>
+                <span
+                  className={`h-4 w-7 rounded-full p-0.5 transition-colors flex items-center ${
+                    voidAmbienceOn ? 'bg-cyan-500 justify-end' : 'bg-slate-700 justify-start'
+                  }`}
+                >
+                  <span className="h-3 w-3 rounded-full bg-white" />
+                </span>
+              </button>
             </div>
           </section>
         </div>

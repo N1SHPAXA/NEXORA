@@ -139,6 +139,7 @@ const userMigrations: Array<[string, string]> = [
   ['branch_id', "ALTER TABLE users ADD COLUMN branch_id TEXT NOT NULL DEFAULT 'nepexo'"],
   ['origin_platform', "ALTER TABLE users ADD COLUMN origin_platform TEXT NOT NULL DEFAULT 'nexus-arcade'"],
   ['nepexo_first_login_claimed', 'ALTER TABLE users ADD COLUMN nepexo_first_login_claimed INTEGER NOT NULL DEFAULT 0'],
+  ['recovery_code_hash', 'ALTER TABLE users ADD COLUMN recovery_code_hash TEXT'],
 ];
 for (const [col, sql] of userMigrations) {
   if (!userColSet.has(col)) {
@@ -463,12 +464,55 @@ db.exec(`
     PRIMARY KEY (user_id, puzzle_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS custom_positions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    fen TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'standard',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chess_bot_records (
+    user_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    draws INTEGER NOT NULL DEFAULT 0,
+    fastest_win_moves INTEGER,
+    best_time_ms INTEGER,
+    first_beaten_at TEXT,
+    last_played_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, bot_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
+
+const chessGameCols = db.prepare('PRAGMA table_info(chess_games)').all() as Array<{ name: string }>;
+const chessGameColSet = new Set(chessGameCols.map((c) => c.name));
+if (!chessGameColSet.has('initial_fen')) {
+  try {
+    db.exec('ALTER TABLE chess_games ADD COLUMN initial_fen TEXT');
+  } catch {
+    // ignore
+  }
+}
+if (!chessGameColSet.has('is_saved')) {
+  try {
+    db.exec('ALTER TABLE chess_games ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    // ignore
+  }
+}
 
 try {
   db.exec('CREATE INDEX IF NOT EXISTS idx_chess_games_white ON chess_games(white_user_id, created_at DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_chess_games_black ON chess_games(black_user_id, created_at DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_chess_rating_history_user ON chess_rating_history(user_id, created_at ASC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_custom_positions_user ON custom_positions(user_id, updated_at DESC)');
 } catch {
   // ignore
 }

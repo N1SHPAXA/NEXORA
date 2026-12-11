@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Copy, Check, X, Lock } from 'lucide-react';
+import { Copy, Check, KeyRound, Lock, Mail, X } from 'lucide-react';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { apiRequest, setAuthToken } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import {
@@ -7,7 +8,7 @@ import {
   FirebaseAuthUiError,
   signInWithFirebaseGoogle,
 } from '../services/firebaseBridge';
-import { isFirebaseConfigured } from '../firebase';
+import { auth, isFirebaseConfigured } from '../firebase';
 import { NexusMark } from './NexusLogo';
 import type { UserProfile } from '../types';
 
@@ -23,12 +24,14 @@ interface Props {
 }
 
 export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) {
-  const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'signup' | 'recover'>(initialMode);
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
   const [copiedHost, setCopiedHost] = useState(false);
   const authInFlightRef = useRef(false);
@@ -49,9 +52,39 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
     e.preventDefault();
     if (authInFlightRef.current) return;
     setError('');
+    setNotice('');
     setUnauthorizedHost(null);
     const trimmedEmail = email.trim();
     const trimmedUsername = username.trim();
+
+    if (mode === 'recover') {
+      if (!trimmedEmail || !recoveryCode.trim() || !password) {
+        setError('Enter your account email, NEXUS recovery code, and new password.');
+        return;
+      }
+      authInFlightRef.current = true;
+      setLoading(true);
+      try {
+        const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/recover', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: trimmedEmail,
+            recoveryCode: recoveryCode.trim().toUpperCase(),
+            newPassword: password,
+          }),
+        });
+        setAuthToken(res.token);
+        arcadeAudio.playClick();
+        onSuccess(res.user);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Account recovery failed');
+      } finally {
+        authInFlightRef.current = false;
+        setLoading(false);
+      }
+      return;
+    }
+
     if (!trimmedEmail || !password) {
       setError('Please enter your credentials.');
       return;
@@ -88,10 +121,34 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
     }
   }
 
+  async function handleFirebaseResetEmail() {
+    setError('');
+    setNotice('');
+    const target = email.trim();
+    if (!target || !target.includes('@')) {
+      setError('Enter a valid email address first to send a Firebase reset link.');
+      return;
+    }
+    if (!auth) {
+      setError('Firebase email reset is unavailable in this environment.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, target);
+      setNotice(`If a Firebase account exists for ${target}, a password reset email has been dispatched.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not dispatch reset email.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleGoogleAuth() {
     if (authInFlightRef.current) return;
     authInFlightRef.current = true;
     setError('');
+    setNotice('');
     setUnauthorizedHost(null);
     setLoading(true);
     try {
@@ -149,12 +206,18 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             <NexusMark size="md" animated />
             <div>
               <h2 className="font-display text-xl font-bold text-white">
-                {mode === 'login' ? 'Sign in to NEXUS' : 'Create NEXUS Account'}
+                {mode === 'login'
+                  ? 'Sign in to NEXUS'
+                  : mode === 'signup'
+                    ? 'Create NEXUS Account'
+                    : 'Recover NEXUS Account'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
                 {mode === 'login'
                   ? 'Sign in across the Nepexo branch and track your shared NEX balance.'
-                  : 'First-time Nepexo branch logins receive 351 NEX once (0 extra on sibling platforms).'}
+                  : mode === 'signup'
+                    ? 'First-time Nepexo branch logins receive 351 NEX once (0 extra on sibling platforms).'
+                    : 'Reset your local password with a NEXUS recovery key or Google email link.'}
               </p>
             </div>
           </div>
@@ -171,14 +234,15 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
           </button>
         </div>
 
-        <div className="mt-4 flex rounded-xl bg-[#070910] p-1 border border-white/5">
+        <div className="mt-4 grid grid-cols-3 rounded-xl bg-[#070910] p-1 border border-white/5 gap-1">
           <button
             type="button"
             onClick={() => {
               setMode('login');
               setError('');
+              setNotice('');
             }}
-            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-all ${
+            className={`rounded-lg py-2 text-xs font-semibold transition-all ${
               mode === 'login'
                 ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
@@ -191,14 +255,30 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             onClick={() => {
               setMode('signup');
               setError('');
+              setNotice('');
             }}
-            className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-all ${
+            className={`rounded-lg py-2 text-xs font-semibold transition-all ${
               mode === 'signup'
                 ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Create Account
+            Sign Up
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('recover');
+              setError('');
+              setNotice('');
+            }}
+            className={`rounded-lg py-2 text-xs font-semibold transition-all ${
+              mode === 'recover'
+                ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Recover
           </button>
         </div>
 
@@ -224,6 +304,12 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {notice && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
+              {notice}
             </div>
           )}
 
@@ -257,15 +343,33 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             </div>
           )}
 
+          {mode === 'recover' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                NEXUS Recovery Code
+              </label>
+              <input
+                type="text"
+                required
+                value={recoveryCode}
+                onChange={(e) => setRecoveryCode(e.target.value)}
+                placeholder="NX-XXXX-XXXX-XXXX"
+                className="w-full rounded-xl border border-white/10 bg-[#070910] px-3 py-2.5 font-mono text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
+              />
+            </div>
+          )}
+
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              {mode === 'recover' ? 'New Password' : 'Password'}
+            </label>
             <input
               type="password"
               required
-              minLength={mode === 'signup' ? 8 : undefined}
+              minLength={mode !== 'login' ? 8 : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={mode === 'signup' ? 'Minimum 8 characters' : 'Enter your password'}
+              placeholder={mode !== 'login' ? 'Minimum 8 characters' : 'Enter your password'}
               className="w-full rounded-xl border border-white/10 bg-[#070910] px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
             />
           </div>
@@ -275,18 +379,32 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             disabled={loading}
             className="nexus-cta-primary w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 px-4 py-2.5 text-sm font-bold text-white shadow-[0_8px_22px_-6px_rgba(124,58,237,0.7)] disabled:opacity-60 transition-all"
           >
-            <Lock className="h-4 w-4" />
+            {mode === 'recover' ? <KeyRound className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
             <span>
               {loading
                 ? 'Verifying...'
                 : mode === 'login'
                   ? 'Sign In'
-                  : 'Create Account & Claim 351 NEX'}
+                  : mode === 'signup'
+                    ? 'Create Account & Claim 351 NEX'
+                    : 'Reset Password with Recovery Code'}
             </span>
           </button>
+
+          {mode === 'recover' && isFirebaseConfigured && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleFirebaseResetEmail}
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#070910] hover:bg-white/5 px-4 py-2 text-xs font-semibold text-slate-200"
+            >
+              <Mail className="h-3.5 w-3.5 text-cyan-400" />
+              <span>Send Firebase Password Reset Email</span>
+            </button>
+          )}
         </form>
 
-        {isFirebaseConfigured && (
+        {isFirebaseConfigured && mode !== 'recover' && (
           <div className="mt-4">
             <div className="relative flex items-center py-2">
               <div className="flex-grow border-t border-white/10" />
