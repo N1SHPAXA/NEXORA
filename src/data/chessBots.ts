@@ -507,8 +507,46 @@ export const CHESS_BOTS: ChessBotProfile[] = [
   },
 ];
 
+export const INFINIT_ENTITY: ChessBotProfile = {
+  id: 'bot_infinit',
+  name: '∞ INFINIT',
+  title: 'ULTIMATE',
+  classification: 'ULTIMATE INTELLIGENCE',
+  subtitle: 'THE LIMIT DOES NOT EXIST.',
+  rating: 0,
+  tier: 'ULTIMATE',
+  style: 'Omniscient',
+  isInfinit: true,
+  isUnrated: true,
+  difficultySummary: 'Maximum practical Stockfish 17.1 multithreaded Big-NNUE computation using available host CPU threads and transposition hash.',
+  personality:
+    'The ultimate intelligence within NEXUS Chess. No ordinary opponent. No artificial difficulty ceiling. Only the strongest practical chess computation available.',
+  avatarAccent: '#A855F7',
+  avatarSecondary: '#09090F',
+  avatarMotif: 'void',
+  skillLevel: 20,
+  limitStrengthElo: 3500,
+  moveTimeMs: 3000,
+  maxDepth: 0,
+  blunderRate: 0,
+  contempt: 0,
+  preferredOpenings: [],
+};
+
+export function isInfinitBot(bot: Pick<ChessBotProfile, 'id' | 'isInfinit'> | null | undefined): boolean {
+  return Boolean(bot && (bot.isInfinit || bot.id === 'bot_infinit'));
+}
+
+export function formatBotRating(bot: Pick<ChessBotProfile, 'id' | 'isInfinit' | 'isUnrated' | 'rating'>): string {
+  if (bot.isInfinit || bot.isUnrated || bot.id === 'bot_infinit') {
+    return 'UNRATED · ∞';
+  }
+  return `${bot.rating} ELO`;
+}
+
 export function getBotById(id: string | null | undefined): ChessBotProfile | null {
   if (!id) return null;
+  if (id === INFINIT_ENTITY.id) return INFINIT_ENTITY;
   return CHESS_BOTS.find((b) => b.id === id) || null;
 }
 

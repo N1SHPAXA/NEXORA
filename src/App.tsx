@@ -8,10 +8,12 @@ import {
   FlaskConical,
   History,
   Home,
+  Infinity as InfinityIcon,
   Menu,
   Microscope,
   RefreshCw,
   Settings,
+  Swords,
   User as UserIcon,
   Users,
   X,
@@ -39,7 +41,11 @@ import { ChessLeaderboardView } from './components/chess/ChessLeaderboardView';
 import { PuzzleTrainerView } from './components/chess/PuzzleTrainerView';
 import { OpeningExplorerView } from './components/chess/OpeningExplorerView';
 import { AnalysisView } from './components/chess/AnalysisView';
-import type { ChessBotProfile } from './types/chess';
+import { ChessModal, type ChessModalChallengePayload } from './components/chess/ChessModal';
+import { InfinitAnalysisView } from './components/chess/InfinitAnalysisView';
+import { EngineBrawlView } from './components/chess/EngineBrawlView';
+import { INFINIT_ENTITY } from './data/chessBots';
+import type { ChessBotProfile, InfinitMatchConfig } from './types/chess';
 import { GameDetailView } from './components/GameDetailView';
 import { FriendsView } from './components/FriendsView';
 import { NexusLoader, NexusLogo } from './components/NexusLogo';
@@ -59,6 +65,8 @@ const PATH_TO_VIEW: Record<string, AppView> = {
   '/puzzles': 'puzzles',
   '/openings': 'openings',
   '/analysis': 'analysis',
+  '/infinit-analysis': 'infinit-analysis',
+  '/engine-brawl': 'engine-brawl',
   '/history': 'history',
   '/leaderboard': 'leaderboard',
   '/customize': 'customize',
@@ -77,6 +85,8 @@ const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
   puzzles: '/puzzles',
   openings: '/openings',
   analysis: '/analysis',
+  'infinit-analysis': '/infinit-analysis',
+  'engine-brawl': '/engine-brawl',
   history: '/history',
   leaderboard: '/leaderboard',
   customize: '/settings',
@@ -92,6 +102,8 @@ const CHESS_WORLD_VIEWS = new Set<AppView>([
   'chess-void',
   'play',
   'analysis',
+  'infinit-analysis',
+  'engine-brawl',
   'history',
   'customize',
   'puzzles',
@@ -162,6 +174,9 @@ function NexusChessVoidApp() {
   const [selectedBot, setSelectedBot] = useState<ChessBotProfile | null>(null);
   const [selectedBotColor, setSelectedBotColor] = useState<'w' | 'b'>('w');
   const [autoStartBot, setAutoStartBot] = useState(false);
+  const [infinitConfig, setInfinitConfig] = useState<InfinitMatchConfig | null>(null);
+  const [chessModalOpen, setChessModalOpen] = useState(false);
+  const [chessModalSection, setChessModalSection] = useState<'overview' | 'infinit'>('overview');
 
   const [customLabFen, setCustomLabFen] = useState<string | null>(null);
   const [customMatchConfig, setCustomMatchConfig] = useState<{
@@ -172,6 +187,10 @@ function NexusChessVoidApp() {
 
   const [analysisPgn, setAnalysisPgn] = useState<string | null>(null);
   const [analysisTitle, setAnalysisTitle] = useState<string | undefined>(undefined);
+  const [infinitAnalysisTarget, setInfinitAnalysisTarget] = useState<{
+    pgnOrFen: string | null;
+    title?: string;
+  }>({ pgnOrFen: null, title: undefined });
   const [incomingFriendCount, setIncomingFriendCount] = useState(0);
   const [hub, setHub] = useState<NexusHubSnapshot>(() => multiplayerClient.getSnapshot());
 
@@ -568,6 +587,38 @@ function NexusChessVoidApp() {
     navigate('analysis');
   }
 
+  function openInfinitAnalysis(pgnOrFen?: string | null, title?: string) {
+    setInfinitAnalysisTarget({
+      pgnOrFen: pgnOrFen || null,
+      title,
+    });
+    navigate('infinit-analysis');
+  }
+
+  function openChessModal(section: 'overview' | 'infinit' = 'overview') {
+    arcadeAudio.playClick();
+    setChessModalSection(section);
+    setChessModalOpen(true);
+  }
+
+  function handleChessModalChallenge(payload: ChessModalChallengePayload) {
+    setSelectedBot(payload.bot);
+    setSelectedBotColor(payload.playerColor);
+    setSelectedTimeControlId(payload.timeControlId);
+    setInfinitConfig(payload.infinitConfig || null);
+    setCustomMatchConfig(
+      payload.customFen
+        ? {
+            fen: payload.customFen,
+            isExperimental: false,
+            label: payload.bot.isInfinit ? '∞ INFINIT Custom Position' : 'Custom Position',
+          }
+        : null
+    );
+    setChessModalOpen(false);
+    navigate('chess-void');
+  }
+
   type NavItem = { id: AppView; label: string; icon: typeof Crown; count?: number };
 
   const chessNavItems: NavItem[] = [
@@ -575,6 +626,8 @@ function NexusChessVoidApp() {
     { id: 'bots', label: 'Play Bots', icon: Bot },
     { id: 'custom-board', label: 'Custom Board', icon: FlaskConical },
     { id: 'chess-void', label: 'Chess Void', icon: Crown },
+    { id: 'engine-brawl', label: 'Engine Brawl', icon: Swords },
+    { id: 'infinit-analysis', label: '∞ Analysis', icon: InfinityIcon },
     { id: 'analysis', label: 'Analysis Lab', icon: Microscope },
     { id: 'history', label: 'Game History', icon: History },
     { id: 'customize', label: 'Settings', icon: Settings },
@@ -660,8 +713,19 @@ function NexusChessVoidApp() {
             })}
           </nav>
 
-          {/* Right: Sound + Wallet + Account */}
+          {/* Right: Sound + AI Modal (in Chess World) + Wallet + Account */}
           <div className="flex items-center gap-2 shrink-0">
+            {inChessWorld && (
+              <button
+                type="button"
+                onClick={() => openChessModal('infinit')}
+                onMouseEnter={() => arcadeAudio.playHover()}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-violet-400/50 bg-[#05050A] hover:border-violet-300 px-3 py-2 text-xs font-bold text-violet-200 whitespace-nowrap shrink-0"
+              >
+                <InfinityIcon className="h-3.5 w-3.5 text-violet-300" />
+                <span>∞ INFINIT</span>
+              </button>
+            )}
             <SoundMixerPopover />
 
             <button
@@ -778,6 +842,7 @@ function NexusChessVoidApp() {
         {view === 'chess-home' && (
           <ChessHomeView
             onNavigate={(dest) => navigate(dest)}
+            onOpenChessModal={(section) => openChessModal(section)}
             onLaunchPlay={(opts) => {
               if (opts?.mode === 'multiplayer') {
                 launchChessVoid({ mode: 'multiplayer' });
@@ -785,6 +850,7 @@ function NexusChessVoidApp() {
                 setSelectedBot(opts.bot);
                 setSelectedBotColor(opts.playerColor || 'w');
                 setSelectedTimeControlId(opts.timeControlId || '10+0');
+                setInfinitConfig(null);
                 setCustomMatchConfig(null);
                 navigate('chess-void');
               } else {
@@ -802,10 +868,13 @@ function NexusChessVoidApp() {
           <BotSelectorView
             activeBotId={selectedBot?.id || null}
             isAuthed={Boolean(user)}
+            onOpenChessModal={(section) => openChessModal(section)}
+            onOpenInfinitAnalysis={() => openInfinitAnalysis(null)}
             onChallengeBot={(bot, color, tcId) => {
               setSelectedBot(bot);
               setSelectedBotColor(color);
               setSelectedTimeControlId(tcId);
+              setInfinitConfig(null);
               setCustomMatchConfig(null);
               launchChessVoid({
                 mode: 'solo',
@@ -869,10 +938,13 @@ function NexusChessVoidApp() {
             initialFen={customMatchConfig?.fen || null}
             isExperimental={Boolean(customMatchConfig?.isExperimental)}
             customSetupLabel={customMatchConfig?.label || null}
+            infinitConfig={infinitConfig}
             onOpenCustomize={() => navigate('customize')}
-            onOpenBots={() => navigate('bots')}
+            onOpenBots={() => openChessModal('overview')}
             onOpenCustomBoard={() => navigate('custom-board')}
             onAnalyzePgn={(pgn, title) => openAnalysis(pgn, title)}
+            onOpenInfinitAnalysis={(pgnOrFen, title) => openInfinitAnalysis(pgnOrFen, title)}
+            onOpenChessModal={(section) => openChessModal(section)}
           />
         )}
 
@@ -918,6 +990,7 @@ function NexusChessVoidApp() {
             selectedBot={selectedBot}
             defaultPlayerColor={selectedBotColor}
             autoStartBot={autoStartBot}
+            infinitConfig={infinitConfig}
             pendingRoomCode={pendingRoomCode}
             onClearPendingRoomCode={() => setPendingRoomCode(null)}
             onOpenAuth={() => openAuth('login')}
@@ -927,9 +1000,10 @@ function NexusChessVoidApp() {
             onPlayRecorded={handlePlayRecorded}
             onBalanceUpdate={handleBalanceUpdate}
             onOpenCustomize={() => navigate('customize')}
-            onOpenBots={() => navigate('bots')}
+            onOpenBots={() => openChessModal('overview')}
             onOpenCustomBoard={() => navigate('custom-board')}
             onAnalyzePgn={(pgn, title) => openAnalysis(pgn, title)}
+            onOpenInfinitAnalysis={(pgnOrFen, title) => openInfinitAnalysis(pgnOrFen, title)}
             initialFen={customMatchConfig?.fen || null}
             isExperimental={Boolean(customMatchConfig?.isExperimental)}
             customSetupLabel={customMatchConfig?.label || null}
@@ -993,6 +1067,35 @@ function NexusChessVoidApp() {
             initialPgn={analysisPgn}
             initialTitle={analysisTitle}
             onBackToPlay={() => navigate('chess-void')}
+            onOpenInfinitAnalysis={(pgnOrFen, title) => openInfinitAnalysis(pgnOrFen, title)}
+          />
+        )}
+
+        {view === 'infinit-analysis' && (
+          <InfinitAnalysisView
+            initialPgnOrFen={infinitAnalysisTarget.pgnOrFen}
+            initialTitle={infinitAnalysisTarget.title}
+            onSwitchToStandardLab={() => openAnalysis(infinitAnalysisTarget.pgnOrFen || undefined, infinitAnalysisTarget.title)}
+            onChallengeFromPosition={(fen) => {
+              setSelectedBot(INFINIT_ENTITY);
+              setSelectedBotColor('w');
+              setSelectedTimeControlId('10+0');
+              setInfinitConfig(null);
+              setCustomMatchConfig({
+                fen,
+                isExperimental: false,
+                label: '∞ INFINIT Analysis Position',
+              });
+              navigate('chess-void');
+            }}
+          />
+        )}
+
+        {view === 'engine-brawl' && (
+          <EngineBrawlView
+            onAnalyzePgn={(pgn, title) => openAnalysis(pgn, title)}
+            onOpenInfinitAnalysis={(pgnOrFen, title) => openInfinitAnalysis(pgnOrFen, title)}
+            onBackToChessHome={() => navigate('chess-home')}
           />
         )}
 
@@ -1102,6 +1205,25 @@ function NexusChessVoidApp() {
           </p>
         </div>
       </footer>
+
+      {chessModalOpen && (
+        <ChessModal
+          open={chessModalOpen}
+          initialSection={chessModalSection}
+          activeBotId={selectedBot?.id || null}
+          isAuthed={Boolean(user)}
+          onClose={() => setChessModalOpen(false)}
+          onChallenge={handleChessModalChallenge}
+          onOpenInfinitAnalysis={(fen) => {
+            setChessModalOpen(false);
+            openInfinitAnalysis(fen || null, fen ? '∞ INFINIT Custom Position' : undefined);
+          }}
+          onOpenCustomBoard={() => {
+            setChessModalOpen(false);
+            navigate('custom-board');
+          }}
+        />
+      )}
 
       {authModalOpen && (
         <AuthModal

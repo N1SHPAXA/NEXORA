@@ -6,8 +6,14 @@ import {
   parseUciMove,
   toAlgebraic,
 } from '../../shared/chessRules';
+import { apiRequest } from '../services/api';
 import { pickFallbackAiMove } from './chessEngine';
-import type { ChessBotProfile } from '../types/chess';
+import type {
+  ChessBotProfile,
+  InfinitAiExplanation,
+  InfinitCapabilities,
+  InfinitSearchSnapshot,
+} from '../types/chess';
 
 export interface EnginePvLine {
   multipv: number;
@@ -264,9 +270,27 @@ class StockfishService {
     const legal = generateLegalMoves(st);
     if (legal.length === 0) return { uci: null, evalCp: 0, source: 'fallback' };
 
+    // 0. If INFINIT entity is routed through getBotMove directly, delegate to maximum-strength INFINIT stream
+    if (bot.isInfinit || bot.id === 'bot_infinit') {
+      const streamHandle = this.streamInfinitSearch({
+        fen,
+        movetimeMs: Math.max(500, bot.moveTimeMs || 3000),
+        maxDepth: bot.maxDepth || 0,
+        multiPv: 1,
+      });
+      const res = await streamHandle.promise;
+      if (epochAtStart !== this.searchEpoch || res.cancelled) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true };
+      }
+      if (res.bestMoveUci && parseUciMove(st, res.bestMoveUci)) {
+        return { uci: res.bestMoveUci, evalCp: res.scoreCp, source: 'stockfish' };
+      }
+    }
+
     // 1. Opening repertoire probe for early moves from standard starting setup only
     if (
       !options?.isCustomStart &&
+      !(bot.isInfinit || bot.id === 'bot_infinit') &&
       playedMovesUci.length < 10 &&
       bot.preferredOpenings.length > 0 &&
       Math.random() < 0.85
@@ -298,14 +322,14 @@ class StockfishService {
     // 2. Calibrated Stockfish search (unrestricted Skill Level 20 for Elite / 3500 Final Boss)
     try {
       const searchResult = await this.runSerialized(async () => {
-        const isSub1320 = bot.rating < 1320;
-        const isMaxPower = bot.rating >= 3050;
+        const isSub1320 = bot.rating < 1320 && !bot.isInfinit;
+        const isMaxPower = bot.rating >= 3050 || Boolean(bot.isInfinit);
         return this.executeSearch({
           fen,
           multiPv: isSub1320 ? 5 : 1,
           limitStrength: !isMaxPower,
           uciElo: Math.max(1320, Math.min(3190, bot.limitStrengthElo)),
-          skillLevel: bot.skillLevel,
+          skillLevel: isMaxPower ? 20 : bot.skillLevel,
           depth: bot.maxDepth > 0 ? bot.maxDepth : undefined,
           movetimeMs: bot.moveTimeMs,
           epoch: epochAtStart,
@@ -451,6 +475,334 @@ class StockfishService {
         source: 'fallback',
       };
     }
+  }
+
+  private infinitCapabilitiesCache: InfinitCapabilities | null = null;
+  private activeInfinitSearchId: string | null = null;
+  private activeInfinitAbort: AbortController | null = null;
+
+  public async getInfinitCapabilities(forceRefresh = false): Promise<InfinitCapabilities> {
+    if (this.infinitCapabilitiesCache && !forceRefresh) {
+      return this.infinitCapabilitiesCache;
+    }
+    try {
+      const res = await apiRequest<{ capabilities: InfinitCapabilities }>(
+        '/api/chess/infinit/capabilities'
+      );
+      if (res?.capabilities) {
+        this.infinitCapabilitiesCache = res.capabilities;
+        return res.capabilities;
+      }
+    } catch {
+      // Fall back to local browser telemetry if server probe fails
+    }
+
+    const browserCores =
+      typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+        ? Math.max(1, navigator.hardwareConcurrency)
+        : 1;
+    const browserMemGb =
+      typeof navigator !== 'undefined' && typeof (navigator as { deviceMemory?: number }).deviceMemory === 'number'
+        ? Number((navigator as { deviceMemory?: number }).deviceMemory)
+        : 2;
+    const totalMemMb = Math.round(browserMemGb * 1024);
+    const fallback: InfinitCapabilities = {
+      engineName: 'Stockfish 17.1 WASM',
+      binaryVariant: 'lite-single',
+      nnueFiles: ['nn-37f18f62d772.nnue'],
+      cpuCores: browserCores,
+      totalMemoryMb: totalMemMb,
+      freeMemoryMb: Math.round(totalMemMb * 0.5),
+      safeMaxThreads: 1,
+      recommendedThreads: 1,
+      safeMaxHashMb: 128,
+      recommendedHashMb: 64,
+      supportsMultithreading: false,
+      supportsWdl: false,
+    };
+    return fallback;
+  }
+
+  public async stopInfinitSearch(searchId?: string): Promise<void> {
+    const targetId = searchId || this.activeInfinitSearchId;
+    if (this.activeInfinitAbort) {
+      this.activeInfinitAbort.abort();
+      this.activeInfinitAbort = null;
+    }
+    this.stopActiveSearch();
+    if (targetId) {
+      try {
+        await fetch('/api/chess/infinit/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ searchId: targetId }),
+        });
+      } catch {
+        // ignore network cancellation errors
+      }
+    }
+  }
+
+  public streamInfinitSearch(params: {
+    fen: string;
+    movetimeMs?: number;
+    maxDepth?: number;
+    multiPv?: number;
+    threads?: number;
+    hashMb?: number;
+    slot?: 'default' | 'brawl_w' | 'brawl_b';
+    signal?: AbortSignal;
+    onProgress?: (snap: InfinitSearchSnapshot) => void;
+  }): { searchId: string; promise: Promise<InfinitSearchSnapshot>; cancel: () => void } {
+    const searchId = `inf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const controller = new AbortController();
+    let userCancelled = false;
+    let latestSnapshot: InfinitSearchSnapshot | null = null;
+
+    if (this.activeInfinitAbort) {
+      this.activeInfinitAbort.abort();
+    }
+    this.activeInfinitAbort = controller;
+    this.activeInfinitSearchId = searchId;
+
+    if (params.signal) {
+      if (params.signal.aborted) {
+        userCancelled = true;
+        controller.abort();
+      } else {
+        params.signal.addEventListener(
+          'abort',
+          () => {
+            userCancelled = true;
+            controller.abort();
+            void fetch('/api/chess/infinit/stop', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ searchId, slot: params.slot || 'default' }),
+            }).catch(() => {});
+          },
+          { once: true }
+        );
+      }
+    }
+
+    const validateSnapshotMove = (snap: InfinitSearchSnapshot): InfinitSearchSnapshot => {
+      const st = fenToState(params.fen);
+      if (!st) return snap;
+      const legal = generateLegalMoves(st);
+      if (legal.length === 0) {
+        return { ...snap, bestMoveUci: null, bestMoveSan: null };
+      }
+      if (snap.bestMoveUci && parseUciMove(st, snap.bestMoveUci)) {
+        return snap;
+      }
+      const lineMove = snap.lines.find((l) => l.bestMoveUci && parseUciMove(st, l.bestMoveUci));
+      if (lineMove) {
+        const mv = parseUciMove(st, lineMove.bestMoveUci)!;
+        return {
+          ...snap,
+          bestMoveUci: lineMove.bestMoveUci,
+          bestMoveSan: toAlgebraic(st, mv, applyMove(st, mv)),
+        };
+      }
+      return snap;
+    };
+
+    const runLocalUnrestrictedFallback = async (): Promise<InfinitSearchSnapshot> => {
+      const st = fenToState(params.fen);
+      const localRes = await this.analyzePosition(params.fen, {
+        depth: params.maxDepth && params.maxDepth > 0 ? Math.min(20, params.maxDepth) : 16,
+        movetimeMs: Math.min(4500, Math.max(800, params.movetimeMs ?? 2000)),
+        multiPv: Math.min(3, Math.max(1, params.multiPv ?? 1)),
+      });
+      const mv = st && localRes.bestMoveUci ? parseUciMove(st, localRes.bestMoveUci) : null;
+      const bestMoveSan = st && mv ? toAlgebraic(st, mv, applyMove(st, mv)) : null;
+      return {
+        searchId,
+        fen: params.fen,
+        depth: localRes.depth,
+        seldepth: localRes.depth,
+        nodes: 0,
+        nps: 0,
+        hashfull: 0,
+        thinkingTimeMs: Math.min(4500, params.movetimeMs ?? 2000),
+        bestMoveUci: localRes.bestMoveUci,
+        bestMoveSan,
+        scoreCp: localRes.scoreCp,
+        mateIn: localRes.mateIn,
+        wdl: null,
+        lines: localRes.lines.map((l) => ({
+          multipv: l.multipv,
+          depth: l.depth,
+          seldepth: l.depth,
+          scoreCp: l.scoreCp,
+          mateIn: l.mateIn,
+          wdl: null,
+          nodes: 0,
+          nps: 0,
+          hashfull: 0,
+          timeMs: 0,
+          pvUci: l.pvUci,
+          pvSan: l.pvSan,
+          bestMoveUci: l.bestMoveUci,
+        })),
+        engineConfig: {
+          engineName: 'Stockfish 17.1 WASM (Local Fallback)',
+          threads: 1,
+          hashMb: 16,
+          nnueFiles: ['nn-37f18f62d772.nnue'],
+          skillLevel: 20,
+          limitStrength: false,
+        },
+        cancelled: userCancelled,
+        source: 'local-fallback',
+      };
+    };
+
+    const promise = (async (): Promise<InfinitSearchSnapshot> => {
+      try {
+        const res = await fetch('/api/chess/infinit/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            searchId,
+            slot: params.slot || 'default',
+            fen: params.fen,
+            movetimeMs: params.movetimeMs ?? 3000,
+            maxDepth: params.maxDepth ?? 0,
+            multiPv: params.multiPv ?? 1,
+            threads: params.threads,
+            hashMb: params.hashMb,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok || !res.body) {
+          throw new Error(`INFINIT stream returned status ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let completedSnapshot: InfinitSearchSnapshot | null = null;
+        let streamError: string | null = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() ?? '';
+          for (const block of blocks) {
+            const lines = block.split('\n');
+            let eventType = 'message';
+            const dataParts: string[] = [];
+            for (const line of lines) {
+              if (line.startsWith('event:')) {
+                eventType = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataParts.push(line.slice(5).trim());
+              }
+            }
+            if (dataParts.length === 0) continue;
+            const rawJson = dataParts.join('\n');
+            try {
+              const payload = JSON.parse(rawJson) as Record<string, unknown>;
+              if (eventType === 'progress') {
+                const snap = validateSnapshotMove({
+                  ...(payload as unknown as InfinitSearchSnapshot),
+                  source: 'server-infinit',
+                });
+                latestSnapshot = snap;
+                params.onProgress?.(snap);
+              } else if (eventType === 'complete') {
+                completedSnapshot = validateSnapshotMove({
+                  ...(payload as unknown as InfinitSearchSnapshot),
+                  source: 'server-infinit',
+                });
+              } else if (eventType === 'engine_error') {
+                streamError = typeof payload.error === 'string' ? payload.error : 'Engine error';
+              }
+            } catch {
+              // ignore malformed SSE chunk
+            }
+          }
+        }
+
+        if (streamError && !completedSnapshot) {
+          throw new Error(streamError);
+        }
+        if (completedSnapshot) {
+          return completedSnapshot;
+        }
+        if (latestSnapshot) {
+          return { ...latestSnapshot, cancelled: userCancelled };
+        }
+        throw new Error('INFINIT stream completed without result.');
+      } catch (err) {
+        if (userCancelled || (err instanceof Error && err.name === 'AbortError')) {
+          if (latestSnapshot) {
+            return { ...latestSnapshot, cancelled: true };
+          }
+          return {
+            searchId,
+            fen: params.fen,
+            depth: 0,
+            seldepth: 0,
+            nodes: 0,
+            nps: 0,
+            hashfull: 0,
+            thinkingTimeMs: 0,
+            bestMoveUci: null,
+            bestMoveSan: null,
+            scoreCp: null,
+            mateIn: null,
+            wdl: null,
+            lines: [],
+            engineConfig: {
+              engineName: 'Stockfish 17.1 WASM Multithreaded',
+              threads: params.threads || 1,
+              hashMb: params.hashMb || 256,
+              nnueFiles: [],
+              skillLevel: 20,
+              limitStrength: false,
+            },
+            cancelled: true,
+            source: 'server-infinit',
+          };
+        }
+        return runLocalUnrestrictedFallback();
+      } finally {
+        if (this.activeInfinitSearchId === searchId) {
+          this.activeInfinitSearchId = null;
+          this.activeInfinitAbort = null;
+        }
+      }
+    })();
+
+    const cancel = () => {
+      userCancelled = true;
+      void this.stopInfinitSearch(searchId);
+    };
+
+    return { searchId, promise, cancel };
+  }
+
+  public async requestInfinitAiExplanation(payload: {
+    fen: string;
+    sideToMove: 'w' | 'b';
+    depth: number;
+    evalLabel: string;
+    wdlText?: string;
+    bestMoveSan: string;
+    lines: Array<{ scoreLabel: string; pvSanText: string }>;
+  }): Promise<InfinitAiExplanation> {
+    const res = await apiRequest<{ explanation: InfinitAiExplanation }>('/api/chess/infinit/explain', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.explanation;
   }
 }
 

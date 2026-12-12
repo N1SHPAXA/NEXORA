@@ -31,7 +31,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { MultiplayerLobbyPanel } from './MultiplayerLobbyPanel';
 import { useToast } from './ToastContext';
 import type { GameRecord, LeaderboardEntry, UserProfile } from '../types';
-import type { ChessBotProfile } from '../types/chess';
+import type { ChessBotProfile, InfinitMatchConfig } from '../types/chess';
 
 interface Props {
   game: GameRecord;
@@ -42,6 +42,7 @@ interface Props {
   selectedBot?: ChessBotProfile | null;
   defaultPlayerColor?: 'w' | 'b';
   autoStartBot?: boolean;
+  infinitConfig?: InfinitMatchConfig | null;
   pendingRoomCode?: string | null;
   onClearPendingRoomCode?: () => void;
   onOpenAuth: () => void;
@@ -54,6 +55,7 @@ interface Props {
   onOpenBots?: () => void;
   onOpenCustomBoard?: () => void;
   onAnalyzePgn?: (pgn: string, title?: string) => void;
+  onOpenInfinitAnalysis?: (pgnOrFen: string, title?: string) => void;
   initialFen?: string | null;
   isExperimental?: boolean;
   customSetupLabel?: string | null;
@@ -68,6 +70,7 @@ export function GameDetailView({
   selectedBot = null,
   defaultPlayerColor = 'w',
   autoStartBot = false,
+  infinitConfig = null,
   pendingRoomCode,
   onClearPendingRoomCode,
   onOpenAuth,
@@ -80,6 +83,7 @@ export function GameDetailView({
   onOpenBots,
   onOpenCustomBoard,
   onAnalyzePgn,
+  onOpenInfinitAnalysis,
   initialFen = null,
   isExperimental = false,
   customSetupLabel = null,
@@ -791,7 +795,7 @@ export function GameDetailView({
                   key={
                     mpContext
                       ? `${game.id}-${mpContext.roomCode}-${mpContext.matchSeed}`
-                      : `${game.id}-run-${runKey}-${selectedBot?.id || 'default'}-${defaultPlayerColor}-${initialFen || 'std'}-${isExperimental ? 'exp' : 'std'}`
+                      : `${game.id}-run-${runKey}-${selectedBot?.id || 'default'}-${defaultPlayerColor}-${initialFen || 'std'}-${isExperimental ? 'exp' : 'std'}-${infinitConfig?.thinkTimeMs || 0}-${infinitConfig?.takebacksEnabled ?? true}`
                   }
                   game={game}
                   multiplayer={mpContext}
@@ -802,11 +806,13 @@ export function GameDetailView({
                   selectedBot={selectedBot}
                   defaultPlayerColor={defaultPlayerColor}
                   autoStartBot={autoStartBot}
+                  infinitConfig={infinitConfig}
                   isAuthed={Boolean(user)}
                   onOpenCustomize={onOpenCustomize}
                   onOpenBots={onOpenBots}
                   onOpenCustomBoard={onOpenCustomBoard}
                   onAnalyzePgn={onAnalyzePgn}
+                  onOpenInfinitAnalysis={onOpenInfinitAnalysis}
                   onSwitchToMultiplayer={() => setPlayMode('multiplayer')}
                   initialFen={initialFen}
                   isExperimental={isExperimental}

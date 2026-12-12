@@ -10,6 +10,7 @@ import {
   FileText,
   FlipVertical2,
   GitBranch,
+  Infinity as InfinityIcon,
   Loader2,
   Microscope,
   Play,
@@ -77,6 +78,7 @@ interface Props {
   initialPgn?: string | null;
   initialTitle?: string;
   onBackToPlay?: () => void;
+  onOpenInfinitAnalysis?: (pgnOrFen: string, title?: string) => void;
 }
 
 function cpToWhiteWinPct(cp: number | null | undefined, mateIn: number | null | undefined): number {
@@ -136,7 +138,12 @@ const SAMPLE_OPERA_PGN = `[Event "Paris Opera Casual"]
 
 1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6 7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8 13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0`;
 
-export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) {
+export function AnalysisView({
+  initialPgn,
+  initialTitle,
+  onBackToPlay,
+  onOpenInfinitAnalysis,
+}: Props) {
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
 
@@ -517,6 +524,16 @@ export function AnalysisView({ initialPgn, initialTitle, onBackToPlay }: Props) 
             <Sparkles className="h-3.5 w-3.5 text-violet-300" />
             <span>Sample Master Game</span>
           </button>
+          {onOpenInfinitAnalysis && (
+            <button
+              type="button"
+              onClick={() => onOpenInfinitAnalysis(currentFen, gameLabel)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/50 bg-[#05050A] hover:border-violet-300 px-4 py-2 text-xs font-bold text-violet-200"
+            >
+              <InfinityIcon className="h-3.5 w-3.5 text-violet-300" />
+              <span>∞ INFINIT Deep Analysis</span>
+            </button>
+          )}
           {onBackToPlay && (
             <button
               type="button"

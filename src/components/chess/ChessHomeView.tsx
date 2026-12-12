@@ -8,25 +8,28 @@ import {
   FlaskConical,
   Globe,
   History,
+  Infinity as InfinityIcon,
   Microscope,
   Palette,
   Play,
   Puzzle,
   Shield,
   Sparkles,
+  Swords,
   Trophy,
 } from 'lucide-react';
 import { createInitialChessState } from '../../engine/chessEngine';
 import { arcadeAudio } from '../../engine/arcadeAudio';
-import { getFinalBossBot } from '../../data/chessBots';
+import { INFINIT_ENTITY, getFinalBossBot } from '../../data/chessBots';
 import { useChessPreferences } from '../../services/chessPreferences';
 import { TIME_CONTROLS, type ChessBotProfile } from '../../types/chess';
 import { CHESS_VOID_HERO_IMAGE } from '../GameThumbnail';
 import { BotAvatarSvg } from './BotAvatarSvg';
 import { ChessBoardView } from './ChessBoardView';
+import { InfinitEmblemSvg } from './InfinitEmblemSvg';
 
 interface Props {
-  onNavigate: (view: 'bots' | 'custom-board' | 'chess-void' | 'analysis' | 'history' | 'customize' | 'puzzles' | 'openings' | 'leaderboard') => void;
+  onNavigate: (view: 'bots' | 'custom-board' | 'chess-void' | 'analysis' | 'infinit-analysis' | 'engine-brawl' | 'history' | 'customize' | 'puzzles' | 'openings' | 'leaderboard') => void;
   onLaunchPlay: (options?: {
     mode?: 'solo' | 'multiplayer';
     timeControlId?: string;
@@ -34,9 +37,10 @@ interface Props {
     playerColor?: 'w' | 'b';
     autoStart?: boolean;
   }) => void;
+  onOpenChessModal?: (section?: 'overview' | 'infinit') => void;
 }
 
-export function ChessHomeView({ onNavigate, onLaunchPlay }: Props) {
+export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Props) {
   const chessPrefs = useChessPreferences();
   const previewBoardState = useMemo(() => createInitialChessState(), []);
   const finalBoss = useMemo(() => getFinalBossBot(), []);
@@ -126,11 +130,11 @@ export function ChessHomeView({ onNavigate, onLaunchPlay }: Props) {
               <button
                 type="button"
                 onMouseEnter={() => arcadeAudio.playHover()}
-                onClick={() => onNavigate('bots')}
+                onClick={() => (onOpenChessModal ? onOpenChessModal('overview') : onNavigate('bots'))}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-[#101320]/90 hover:border-violet-400/50 hover:bg-[#171C30] px-5 py-3 text-sm font-bold text-white whitespace-nowrap"
               >
                 <Bot className="h-4 w-4 text-violet-300" />
-                <span>Play Bots (400–3500)</span>
+                <span>AI Challenge Modal (400–∞)</span>
               </button>
               <button
                 type="button"
@@ -140,6 +144,15 @@ export function ChessHomeView({ onNavigate, onLaunchPlay }: Props) {
               >
                 <FlaskConical className="h-4 w-4" />
                 <span>Custom Board Lab</span>
+              </button>
+              <button
+                type="button"
+                onMouseEnter={() => arcadeAudio.playHover()}
+                onClick={() => onNavigate('engine-brawl')}
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-4 py-3 text-sm font-bold text-amber-200 whitespace-nowrap"
+              >
+                <Swords className="h-4 w-4" />
+                <span>Engine Brawl</span>
               </button>
               <button
                 type="button"
@@ -175,6 +188,61 @@ export function ChessHomeView({ onNavigate, onLaunchPlay }: Props) {
               </span>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* THE ULTIMATE ENTITY — ∞ INFINIT Spotlight */}
+      <section className="relative overflow-hidden rounded-3xl border border-violet-400/60 bg-[#040409] p-5 sm:p-6 shadow-[0_24px_70px_-24px_rgba(139,92,246,0.65)] flex flex-wrap items-center justify-between gap-5">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_55%_70%_at_15%_50%,rgba(124,58,237,0.26),transparent_65%),radial-gradient(ellipse_45%_60%_at_90%_20%,rgba(168,85,247,0.18),transparent_65%)]"
+        />
+        <div className="relative z-10 flex items-center gap-4 min-w-0">
+          <InfinitEmblemSvg className="w-16 h-16 sm:w-20 sm:h-20 shrink-0" />
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold uppercase tracking-widest text-violet-300">
+              <InfinityIcon className="h-3.5 w-3.5" />
+              <span>THE ULTIMATE ENTITY</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-emerald-300">Status: ACTIVE</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-white">UNRATED — MAXIMUM ENGINE STRENGTH</span>
+            </div>
+            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+              ∞ INFINIT · <span className="text-violet-300">{INFINIT_ENTITY.subtitle}</span>
+            </h2>
+            <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
+              {INFINIT_ENTITY.personality}
+            </p>
+          </div>
+        </div>
+        <div className="relative z-10 flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              onOpenChessModal
+                ? onOpenChessModal('infinit')
+                : onLaunchPlay({
+                    mode: 'solo',
+                    bot: INFINIT_ENTITY,
+                    playerColor: 'w',
+                    timeControlId: '10+0',
+                    autoStart: true,
+                  })
+            }
+            className="nexus-cta-primary inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 px-5 py-3 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_10px_28px_-6px_rgba(139,92,246,0.75)] whitespace-nowrap"
+          >
+            <InfinityIcon className="h-4 w-4" />
+            <span>Enter ∞ INFINIT</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('infinit-analysis')}
+            className="inline-flex items-center gap-2 rounded-xl border border-violet-400/40 bg-black/50 hover:border-violet-300 px-4 py-3 text-xs font-bold text-violet-200 whitespace-nowrap"
+          >
+            <Microscope className="h-4 w-4" />
+            <span>INFINIT Analysis</span>
+          </button>
         </div>
       </section>
 
@@ -281,7 +349,21 @@ export function ChessHomeView({ onNavigate, onLaunchPlay }: Props) {
             action: () => onNavigate('chess-void'),
           },
           {
-            title: 'Analysis Lab',
+            title: 'ENGINE BRAWL (AI vs AI)',
+            desc: 'Pit any two engines or ∞ INFINIT against each other with dynamic AI banter, tiered character voices, live commentary, and brackets.',
+            icon: Swords,
+            cta: 'Enter Engine Brawl',
+            action: () => onNavigate('engine-brawl'),
+          },
+          {
+            title: 'INFINIT Analysis Mode',
+            desc: 'Full-power Stockfish 17.1 WASM multithreaded deep engine lab with configurable threads, hash, WDL, Multi-PV arrows, and optional AI coaching.',
+            icon: InfinityIcon,
+            cta: 'Launch INFINIT Analysis',
+            action: () => onNavigate('infinit-analysis'),
+          },
+          {
+            title: 'Standard Analysis Lab',
             desc: 'Multi-PV Stockfish evaluation bar, tactical arrows, Brilliant (!!) move detection, and non-destructive variation lines.',
             icon: Microscope,
             cta: 'Open Analysis Lab',

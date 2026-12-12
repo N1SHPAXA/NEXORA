@@ -93,7 +93,8 @@ export type BotDifficultyTier =
   | 'Master'
   | 'Grandmaster'
   | 'Elite'
-  | 'FINAL BOSS';
+  | 'FINAL BOSS'
+  | 'ULTIMATE';
 
 export type BotPlayStyle =
   | 'Casual'
@@ -110,6 +111,8 @@ export interface ChessBotProfile {
   id: string;
   name: string;
   title?: string;
+  classification?: string;
+  subtitle?: string;
   rating: number;
   tier: BotDifficultyTier;
   style: BotPlayStyle;
@@ -120,6 +123,8 @@ export interface ChessBotProfile {
   avatarMotif: 'pawn' | 'knight' | 'bishop' | 'rook' | 'queen' | 'king' | 'crown' | 'void';
   avatarImage?: string;
   isFinalBoss?: boolean;
+  isInfinit?: boolean;
+  isUnrated?: boolean;
   skillLevel: number; // 0..20 Stockfish Skill Level
   limitStrengthElo: number; // 400..3500 target calibrated Elo
   moveTimeMs: number;
@@ -127,6 +132,82 @@ export interface ChessBotProfile {
   blunderRate: number; // 0..0.45 calibrated imperfection for sub-1320 bots
   contempt: number;
   preferredOpenings: string[]; // UCI sequences
+}
+
+export interface InfinitMatchConfig {
+  thinkTimeMs: number;
+  maxDepth: number; // 0 = depth unrestricted (time-bounded)
+  threads: number;
+  hashMb: number;
+  multiPv: number;
+  takebacksEnabled: boolean;
+}
+
+export interface InfinitCapabilities {
+  engineName: string;
+  binaryVariant: 'multithreaded-full-nnue' | 'lite-single';
+  nnueFiles: string[];
+  cpuCores: number;
+  totalMemoryMb: number;
+  freeMemoryMb: number;
+  safeMaxThreads: number;
+  recommendedThreads: number;
+  safeMaxHashMb: number;
+  recommendedHashMb: number;
+  supportsMultithreading: boolean;
+  supportsWdl: boolean;
+}
+
+export interface InfinitPvLine {
+  multipv: number;
+  depth: number;
+  seldepth: number;
+  scoreCp: number | null;
+  mateIn: number | null;
+  wdl: { white: number; draw: number; black: number } | null;
+  nodes: number;
+  nps: number;
+  hashfull: number;
+  timeMs: number;
+  pvUci: string[];
+  pvSan: string[];
+  bestMoveUci: string;
+}
+
+export interface InfinitSearchSnapshot {
+  searchId: string;
+  fen: string;
+  depth: number;
+  seldepth: number;
+  nodes: number;
+  nps: number;
+  hashfull: number;
+  thinkingTimeMs: number;
+  bestMoveUci: string | null;
+  bestMoveSan: string | null;
+  scoreCp: number | null;
+  mateIn: number | null;
+  wdl: { white: number; draw: number; black: number } | null;
+  lines: InfinitPvLine[];
+  engineConfig: {
+    engineName: string;
+    threads: number;
+    hashMb: number;
+    nnueFiles: string[];
+    skillLevel: number;
+    limitStrength: boolean;
+  };
+  cancelled: boolean;
+  source?: 'server-infinit' | 'local-fallback';
+}
+
+export interface InfinitAiExplanation {
+  summary: string;
+  tacticalThemes: string[];
+  strategicPlans: string[];
+  candidateComparison: string;
+  model: string;
+  generatedAt: string;
 }
 
 export interface ChessRatingsSummary {
@@ -195,4 +276,143 @@ export interface ChessProgressionSummary {
   customPositionsCount: number;
   savedGamesCount: number;
 }
+
+export type BrawlEmotion =
+  | 'confident'
+  | 'amused'
+  | 'frustrated'
+  | 'excited'
+  | 'provocative'
+  | 'calm'
+  | 'guarded'
+  | 'decisive'
+  | 'respectful';
+
+export type BrawlVoiceHierarchy =
+  | 'beginner'
+  | 'intermediate'
+  | 'advanced'
+  | 'grandmaster'
+  | 'infinit';
+
+export type GeminiVoiceName =
+  | 'Puck'
+  | 'Charon'
+  | 'Kore'
+  | 'Fenrir'
+  | 'Zephyr'
+  | 'Orus'
+  | 'Leda'
+  | 'Aoede';
+
+export interface BrawlCharacterIdentity {
+  botId: string;
+  voiceHierarchy: BrawlVoiceHierarchy;
+  prebuiltVoiceName: GeminiVoiceName;
+  ttsModel: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
+  archetype: string;
+  personalityDirective: string;
+  immutableVoiceStyle: string;
+  speechCadence: string;
+  chimeBaseHz: number;
+  chimeTimbre: OscillatorType;
+  speakingFrequencyBias: 'bright' | 'balanced' | 'deep' | 'bass' | 'synthetic';
+  talkativeness: number; // 0.35 (INFINT minimal) .. 0.92 (Rookie chatty)
+}
+
+export interface BrawlChatMessage {
+  id: string;
+  speakerColor: 'w' | 'b';
+  speakerBotId: string;
+  speakerName: string;
+  text: string;
+  emotion: BrawlEmotion;
+  deliveryDirection: string;
+  ply: number;
+  moveSan: string | null;
+  voiceAudioUrl?: string | null;
+  ttsError?: string | null;
+  createdAt: string;
+}
+
+export interface BrawlCommentaryEntry {
+  id: string;
+  ply: number;
+  moveSan: string;
+  headline: string;
+  commentary: string;
+  verifiedEvalLabel: string;
+  eventTags: string[];
+  model: string;
+  createdAt: string;
+}
+
+export interface BrawlAudioSettings {
+  masterVolume: number; // 0..1
+  voicesVolume: number; // 0..1
+  sfxVolume: number; // 0..1
+  ambienceVolume: number; // 0..1
+  muted: boolean;
+  voicesEnabled: boolean;
+  chatEnabled: boolean;
+  subtitlesEnabled: boolean;
+  liveCommentaryEnabled: boolean;
+  ambienceEnabled: boolean;
+  muteWhiteVoice: boolean;
+  muteBlackVoice: boolean;
+}
+
+export interface BrawlSideConfig {
+  bot: ChessBotProfile;
+  thinkTimeMs: number;
+  maxDepth: number; // 0 = bot default / unrestricted
+  threads?: number;
+  hashMb?: number;
+}
+
+export type BrawlTournamentFormat = 'duel' | 'round_robin' | 'knockout';
+export type BrawlTournamentSize = 2 | 4 | 8;
+
+export interface BrawlTournamentMatch {
+  id: string;
+  round: number;
+  roundLabel: string;
+  bracketIndex: number;
+  whiteBotId: string | null;
+  blackBotId: string | null;
+  status: 'pending' | 'active' | 'completed' | 'bye';
+  winnerBotId: string | null;
+  resultText: string | null;
+  whiteScore?: number;
+  blackScore?: number;
+  gamesPlayed: number;
+  bestOf: number;
+  pgn?: string;
+}
+
+export interface BrawlTournamentStanding {
+  botId: string;
+  played: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  points: number;
+}
+
+export interface BrawlCompletedGameRecord {
+  id: string;
+  whiteBotId: string;
+  blackBotId: string;
+  whiteName: string;
+  blackName: string;
+  result: string;
+  termination: string;
+  movesCount: number;
+  pgn: string;
+  initialFen: string;
+  durationMs: number;
+  tournamentMatchId?: string;
+  createdAt: string;
+}
+
 

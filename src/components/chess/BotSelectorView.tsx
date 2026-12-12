@@ -1,6 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bot, CheckCircle2, Clock, Crown, Info, Play, Search, Shield, Sparkles, Swords } from 'lucide-react';
-import { BOT_TIER_DEFINITIONS, CHESS_BOTS, getFinalBossBot } from '../../data/chessBots';
+import {
+  Bot,
+  CheckCircle2,
+  Clock,
+  Crown,
+  Infinity as InfinityIcon,
+  Info,
+  Microscope,
+  Play,
+  Search,
+  Shield,
+  Sparkles,
+  Swords,
+} from 'lucide-react';
+import {
+  BOT_TIER_DEFINITIONS,
+  CHESS_BOTS,
+  INFINIT_ENTITY,
+  getFinalBossBot,
+} from '../../data/chessBots';
 import { apiRequest } from '../../services/api';
 import {
   NO_TIME_CONTROL,
@@ -11,12 +29,15 @@ import {
   type ChessBotProfile,
 } from '../../types/chess';
 import { BotAvatarSvg } from './BotAvatarSvg';
+import { InfinitEmblemSvg } from './InfinitEmblemSvg';
 
 interface Props {
   activeBotId?: string | null;
   isAuthed?: boolean;
   onChallengeBot: (bot: ChessBotProfile, color: 'w' | 'b', timeControlId: string) => void;
   onPlayOnline?: () => void;
+  onOpenChessModal?: (section?: 'overview' | 'infinit') => void;
+  onOpenInfinitAnalysis?: () => void;
 }
 
 const TIERS: Array<'All' | BotDifficultyTier> = [
@@ -42,9 +63,17 @@ const TIER_ACCENT: Record<BotDifficultyTier, string> = {
   Grandmaster: 'text-rose-300',
   Elite: 'text-cyan-300',
   'FINAL BOSS': 'text-fuchsia-300',
+  ULTIMATE: 'text-violet-300',
 };
 
-export function BotSelectorView({ activeBotId, isAuthed = false, onChallengeBot, onPlayOnline }: Props) {
+export function BotSelectorView({
+  activeBotId,
+  isAuthed = false,
+  onChallengeBot,
+  onPlayOnline,
+  onOpenChessModal,
+  onOpenInfinitAnalysis,
+}: Props) {
   const [tier, setTier] = useState<'All' | BotDifficultyTier>('All');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>(activeBotId || CHESS_BOTS[0].id);
@@ -123,16 +152,82 @@ export function BotSelectorView({ activeBotId, isAuthed = false, onChallengeBot,
           </p>
         </div>
 
-        {onPlayOnline && (
-          <button
-            type="button"
-            onClick={onPlayOnline}
-            className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#101320] hover:border-violet-400/50 px-4 py-2.5 text-xs font-bold text-white whitespace-nowrap"
-          >
-            <Swords className="h-4 w-4 text-violet-400" />
-            <span>Play Online PvP Instead</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenChessModal && (
+            <button
+              type="button"
+              onClick={() => onOpenChessModal('overview')}
+              className="inline-flex items-center gap-2 rounded-xl border border-violet-400/45 bg-violet-500/15 hover:bg-violet-500/25 px-4 py-2.5 text-xs font-bold text-violet-100 whitespace-nowrap"
+            >
+              <Sparkles className="h-4 w-4 text-violet-300" />
+              <span>Open Chess Modal</span>
+            </button>
+          )}
+          {onPlayOnline && (
+            <button
+              type="button"
+              onClick={onPlayOnline}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#101320] hover:border-violet-400/50 px-4 py-2.5 text-xs font-bold text-white whitespace-nowrap"
+            >
+              <Swords className="h-4 w-4 text-violet-400" />
+              <span>Play Online PvP Instead</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* SECTION B: THE ULTIMATE ENTITY — ∞ INFINIT */}
+      <div className="relative overflow-hidden rounded-3xl border border-violet-400/60 bg-[#040409] p-5 sm:p-7 shadow-[0_28px_80px_-24px_rgba(139,92,246,0.7)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_65%_at_12%_50%,rgba(124,58,237,0.28),transparent_65%),radial-gradient(ellipse_50%_60%_at_92%_20%,rgba(168,85,247,0.2),transparent_60%)]"
+        />
+        <div className="relative z-10 grid grid-cols-1 md:grid-cols-[120px_minmax(0,1fr)_auto] gap-5 items-center">
+          <InfinitEmblemSvg className="w-24 h-24 sm:w-28 sm:h-28" />
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono font-bold uppercase tracking-[0.2em] text-violet-300">
+              <InfinityIcon className="h-4 w-4 text-violet-300" />
+              <span>THE ULTIMATE ENTITY</span>
+              <span className="text-white/25">·</span>
+              <span className="text-emerald-300">Status: ACTIVE</span>
+              <span className="text-white/25">·</span>
+              <span className="text-white">∞ ELO</span>
+            </div>
+            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+              ∞ INFINIT
+            </h2>
+            <p className="text-xs font-bold uppercase tracking-widest text-violet-200">
+              {INFINIT_ENTITY.subtitle} — UNRATED — MAXIMUM ENGINE STRENGTH
+            </p>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
+              {INFINIT_ENTITY.personality}
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row md:flex-col gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                onOpenChessModal
+                  ? onOpenChessModal('infinit')
+                  : onChallengeBot(INFINIT_ENTITY, 'w', timeControlId)
+              }
+              className="nexus-cta-primary inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 px-5 py-3 text-xs font-extrabold uppercase tracking-wider text-white shadow-[0_12px_32px_-8px_rgba(139,92,246,0.85)] whitespace-nowrap"
+            >
+              <InfinityIcon className="h-4 w-4" />
+              <span>Enter ∞ INFINIT</span>
+            </button>
+            {onOpenInfinitAnalysis && (
+              <button
+                type="button"
+                onClick={onOpenInfinitAnalysis}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-violet-400/40 bg-black/55 hover:border-violet-300 px-4 py-2 text-xs font-semibold text-violet-200 whitespace-nowrap"
+              >
+                <Microscope className="h-3.5 w-3.5" />
+                <span>INFINIT Analysis Mode</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Final Boss Prestigious Showcase */}

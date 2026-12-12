@@ -244,6 +244,8 @@ export type AppView =
   | 'puzzles'
   | 'openings'
   | 'analysis'
+  | 'infinit-analysis'
+  | 'engine-brawl'
   | 'history'
   | 'leaderboard'
   | 'customize'

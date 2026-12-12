@@ -1,5 +1,5 @@
 import type { RoomPlayer } from '../types';
-import type { ChessBotProfile } from '../types/chess';
+import type { ChessBotProfile, InfinitMatchConfig } from '../types/chess';
 
 export interface MultiplayerMatchContext {
   roomCode: string;
@@ -36,9 +36,11 @@ export interface PlayableGameProps {
   onOpenBots?: () => void;
   onOpenCustomBoard?: () => void;
   onAnalyzePgn?: (pgn: string, title?: string) => void;
+  onOpenInfinitAnalysis?: (pgnOrFen: string, title?: string) => void;
   onSwitchToMultiplayer?: () => void;
   initialFen?: string | null;
   isExperimental?: boolean;
   customSetupLabel?: string | null;
   voidFocusMode?: boolean;
+  infinitConfig?: InfinitMatchConfig | null;
 }

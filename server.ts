@@ -7,8 +7,58 @@ import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 import { initializeApp as initFirebaseAdmin, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
+import { GoogleGenAI, Type } from '@google/genai';
 import { db } from './server/db.ts';
 import { seedDatabase } from './server/seed.ts';
+import {
+  detectInfinitCapabilities,
+  getInfinitEngineForSlot,
+  infinitEngine,
+  stopBrawlInfinitEngines,
+} from './server/infinitEngine.ts';
+
+let sharedGeminiTextClient: GoogleGenAI | null = null;
+let sharedGeminiTtsClient: GoogleGenAI | null = null;
+let cachedGeminiKey = '';
+
+function getSharedGeminiClients(): { ai: GoogleGenAI; ttsAi: GoogleGenAI } | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  if (!apiKey) return null;
+  if (!sharedGeminiTextClient || !sharedGeminiTtsClient || cachedGeminiKey !== apiKey) {
+    cachedGeminiKey = apiKey;
+    sharedGeminiTextClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    sharedGeminiTtsClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return { ai: sharedGeminiTextClient, ttsAi: sharedGeminiTtsClient };
+}
+
+const brawlTtsCache = new Map<string, { data: string; mimeType: string }>();
+const MAX_BRAWL_TTS_CACHE = 90;
+
+function getCachedTtsClip(key: string): { data: string; mimeType: string } | null {
+  const hit = brawlTtsCache.get(key);
+  if (!hit) return null;
+  brawlTtsCache.delete(key);
+  brawlTtsCache.set(key, hit);
+  return hit;
+}
+
+function setCachedTtsClip(key: string, value: { data: string; mimeType: string }) {
+  if (brawlTtsCache.has(key)) brawlTtsCache.delete(key);
+  brawlTtsCache.set(key, value);
+  while (brawlTtsCache.size > MAX_BRAWL_TTS_CACHE) {
+    const oldest = brawlTtsCache.keys().next().value;
+    if (oldest === undefined) break;
+    brawlTtsCache.delete(oldest);
+  }
+}
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 import {
@@ -1662,10 +1712,17 @@ app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_00
   const blackUserId = mode === 'local' ? null : playerColor === 'b' ? req.user!.id : null;
   const whiteName = sanitizeString(body.white_name, 48) || (whiteUserId ? req.user!.username : 'White');
   const blackName = sanitizeString(body.black_name, 48) || (blackUserId ? req.user!.username : 'Black');
-  const whiteRating =
-    whiteUserId ? playerRating : Math.round(clampNum(body.white_rating, 100, 3500, 1200));
-  const blackRating =
-    blackUserId ? playerRating : Math.round(clampNum(body.black_rating, 100, 3500, 1200));
+  const isInfinitOpponent = botId === 'bot_infinit';
+  const whiteRating = whiteUserId
+    ? playerRating
+    : isInfinitOpponent && playerColor === 'b'
+      ? 0
+      : Math.round(clampNum(body.white_rating, 100, 3500, 1200));
+  const blackRating = blackUserId
+    ? playerRating
+    : isInfinitOpponent && playerColor === 'w'
+      ? 0
+      : Math.round(clampNum(body.black_rating, 100, 3500, 1200));
 
   const id = `cg_${crypto.randomUUID().slice(0, 14)}`;
   const now = new Date().toISOString();
@@ -1741,6 +1798,545 @@ app.post('/api/chess/games', requireAuth, rateLimit('save_chess_game', 30, 60_00
   }
 
   res.json({ ok: true, id });
+});
+
+app.get('/api/chess/infinit/capabilities', (_req, res) => {
+  res.json({ capabilities: detectInfinitCapabilities() });
+});
+
+app.post('/api/chess/infinit/stop', rateLimit('infinit_stop', 120, 60_000), (req, res) => {
+  const body = isPlainObject(req.body) ? req.body : {};
+  const searchId = sanitizeString(body.searchId, 64) || undefined;
+  const slot = sanitizeString(body.slot, 24);
+  if (body.stopAllBrawl === true) {
+    stopBrawlInfinitEngines();
+    res.json({ ok: true, stopped: true });
+    return;
+  }
+  const engine = getInfinitEngineForSlot(slot);
+  const stopped = engine.stopSearch(searchId);
+  res.json({ ok: true, stopped });
+});
+
+app.post('/api/chess/infinit/stream', rateLimit('infinit_search', 90, 60_000), async (req, res) => {
+  const body = isPlainObject(req.body) ? req.body : {};
+  const fen = sanitizeString(body.fen, 140);
+  if (!fen) {
+    res.status(400).json({ error: 'Valid FEN position is required.' });
+    return;
+  }
+
+  const slot = sanitizeString(body.slot, 24);
+  const engine = getInfinitEngineForSlot(slot);
+  const caps = detectInfinitCapabilities();
+  const searchId = sanitizeString(body.searchId, 64) || `inf_${crypto.randomUUID().slice(0, 12)}`;
+  const movetimeMs = Math.round(clampNum(body.movetimeMs, 250, 30_000, 3000));
+  const maxDepth = Math.round(clampNum(body.maxDepth, 0, 36, 0));
+  const multiPv = Math.round(clampNum(body.multiPv, 1, 5, 1));
+  const threads = Math.round(clampNum(body.threads, 1, caps.safeMaxThreads, caps.recommendedThreads));
+  const hashMb = Math.round(clampNum(body.hashMb, 16, caps.safeMaxHashMb, caps.recommendedHashMb));
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let streamClosed = false;
+  const writeEvent = (event: string, payload: unknown) => {
+    if (streamClosed || res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  writeEvent('capabilities', caps);
+
+  const { promise, cancel } = engine.startSearch({
+    searchId,
+    fen,
+    movetimeMs,
+    maxDepth: maxDepth > 0 ? maxDepth : undefined,
+    multiPv,
+    threads,
+    hashMb,
+    onProgress: (snap) => {
+      writeEvent('progress', snap);
+    },
+  });
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      streamClosed = true;
+      cancel();
+    }
+  });
+
+  try {
+    const finalSnapshot = await promise;
+    writeEvent('complete', finalSnapshot);
+  } catch (err) {
+    writeEvent('engine_error', {
+      error: err instanceof Error ? err.message : 'INFINIT engine search failed.',
+    });
+  } finally {
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+});
+
+app.post('/api/chess/infinit/explain', rateLimit('infinit_explain', 25, 60_000), async (req, res) => {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'AI Strategic Coach is unavailable because GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+
+  const body = isPlainObject(req.body) ? req.body : {};
+  const fen = sanitizeString(body.fen, 140);
+  if (!fen) {
+    res.status(400).json({ error: 'FEN position is required for AI strategic explanation.' });
+    return;
+  }
+
+  const sideToMove = body.sideToMove === 'b' ? 'Black' : 'White';
+  const depth = Math.round(clampNum(body.depth, 0, 99, 0));
+  const evalLabel = sanitizeString(body.evalLabel, 32) || '0.00';
+  const wdlText = sanitizeString(body.wdlText, 64) || '';
+  const bestMoveSan = sanitizeString(body.bestMoveSan, 24) || 'None';
+  const rawLines = Array.isArray(body.lines) ? body.lines.slice(0, 5) : [];
+  const formattedLines = rawLines
+    .map((line, i) => {
+      if (!isPlainObject(line)) return '';
+      const score = sanitizeString(line.scoreLabel, 20);
+      const pv = sanitizeString(line.pvSanText, 160);
+      return `${i + 1}. (${score}) ${pv}`;
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  const prompt = [
+    `You are an elite grandmaster chess coach explaining a verified Stockfish 17.1 NNUE engine calculation in plain natural language.`,
+    `Do NOT invent alternative engine numbers, centipawn scores, or fake depths. Ground every claim strictly in the provided board FEN and verified Stockfish output below.`,
+    ``,
+    `Position FEN: ${fen}`,
+    `Side to Move: ${sideToMove}`,
+    `Verified Engine Depth: ${depth}`,
+    `Verified Evaluation (White's perspective): ${evalLabel}`,
+    wdlText ? `Verified WDL Probabilities: ${wdlText}` : '',
+    `Verified Top Move: ${bestMoveSan}`,
+    `Verified Principal Variations:`,
+    formattedLines || '(No continuation lines provided)',
+    ``,
+    `Provide a clear, concise chess coaching breakdown covering the position summary, tactical threats/motifs, strategic plans for ${sideToMove}, and why the top candidate move compares favorably against alternatives.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        temperature: 0.35,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            summary: {
+              type: Type.STRING,
+              description: '2-3 sentence strategic and evaluation summary of the position.',
+            },
+            tacticalThemes: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '2 to 4 concrete tactical motifs, pins, forks, or king-safety threats.',
+            },
+            strategicPlans: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '2 to 4 actionable strategic plans or pawn-break ideas.',
+            },
+            candidateComparison: {
+              type: Type.STRING,
+              description: 'Concise comparison explaining why the top engine move outperforms alternatives.',
+            },
+          },
+          required: ['summary', 'tacticalThemes', 'strategicPlans', 'candidateComparison'],
+        },
+      },
+    });
+
+    const text = response.text;
+    if (!text) {
+      res.status(502).json({ error: 'AI Strategic Coach returned an empty response.' });
+      return;
+    }
+
+    const parsed = JSON.parse(text) as {
+      summary: string;
+      tacticalThemes: string[];
+      strategicPlans: string[];
+      candidateComparison: string;
+    };
+
+    res.json({
+      explanation: {
+        summary: String(parsed.summary || ''),
+        tacticalThemes: Array.isArray(parsed.tacticalThemes)
+          ? parsed.tacticalThemes.slice(0, 5).map(String)
+          : [],
+        strategicPlans: Array.isArray(parsed.strategicPlans)
+          ? parsed.strategicPlans.slice(0, 5).map(String)
+          : [],
+        candidateComparison: String(parsed.candidateComparison || ''),
+        model: 'gemini-4-hydrogen',
+        generatedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to generate AI strategic explanation.',
+    });
+  }
+});
+
+app.post('/api/chess/brawl/dialogue', rateLimit('brawl_dialogue', 90, 60_000), async (req, res) => {
+  const clients = getSharedGeminiClients();
+  if (!clients) {
+    res.status(503).json({
+      error: 'AI Character Dialogue is unavailable because GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+
+  const body = isPlainObject(req.body) ? req.body : {};
+  const speaker = isPlainObject(body.speaker) ? body.speaker : {};
+  const opponent = isPlainObject(body.opponent) ? body.opponent : {};
+  const gameContext = isPlainObject(body.gameContext) ? body.gameContext : {};
+
+  const speakerName = sanitizeString(speaker.name, 48);
+  const opponentName = sanitizeString(opponent.name, 48);
+  if (!speakerName || !opponentName) {
+    res.status(400).json({ error: 'Speaker and opponent profiles are required.' });
+    return;
+  }
+
+  const speakerRating = sanitizeString(speaker.ratingLabel, 32) || 'Unrated';
+  const speakerTier = sanitizeString(speaker.tier, 32) || 'Challenger';
+  const speakerArchetype = sanitizeString(speaker.archetype, 80) || 'Tactical AI';
+  const speakerDirective = sanitizeString(speaker.personalityDirective, 300) || 'Focused chess player.';
+  const speakerCadence = sanitizeString(speaker.speechCadence, 120) || 'Clear natural cadence.';
+  const speakerIsInfinit = Boolean(speaker.isInfinit);
+
+  const opponentRating = sanitizeString(opponent.ratingLabel, 32) || 'Unrated';
+  const opponentArchetype = sanitizeString(opponent.archetype, 80) || 'Chess opponent';
+
+  const ply = Math.round(clampNum(gameContext.ply, 0, 500, 0));
+  const moveSan = sanitizeString(gameContext.moveSan, 24) || 'Opening';
+  const moverSide = gameContext.moverColor === 'b' ? 'Black' : 'White';
+  const speakerSide = gameContext.speakerColor === 'b' ? 'Black' : 'White';
+  const evalAfterLabel = sanitizeString(gameContext.evalAfterLabel, 32) || '0.00';
+  const evalBeforeLabel = sanitizeString(gameContext.evalBeforeLabel, 32) || '0.00';
+  const materialSummary = sanitizeString(gameContext.materialSummary, 80) || 'Even material';
+  const speakerAdvantage = sanitizeString(gameContext.speakerStanding, 40) || 'Balanced';
+  const phase = sanitizeString(gameContext.phase, 32) || 'middlegame';
+  const recentMoves = sanitizeString(gameContext.recentMoves, 180) || '';
+  const eventTags = Array.isArray(gameContext.eventTags)
+    ? gameContext.eventTags.slice(0, 6).map((t) => sanitizeString(t, 32)).filter(Boolean)
+    : [];
+
+  const rawHistory = Array.isArray(body.conversationHistory) ? body.conversationHistory.slice(-12) : [];
+  const historyLines = rawHistory
+    .map((entry) => {
+      if (!isPlainObject(entry)) return '';
+      const who = sanitizeString(entry.speakerName, 40);
+      const emo = sanitizeString(entry.emotion, 24);
+      const line = sanitizeString(entry.text, 220);
+      return who && line ? `${who} (${emo || 'neutral'}): "${line}"` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  const prompt = [
+    `You are roleplaying a distinct chess persona inside NEXUS Engine Brawl (an AI-vs-AI spectator chess arena).`,
+    `Generate ONE completely fresh, unscripted in-character spoken remark right now.`,
+    ``,
+    `YOUR CHARACTER:`,
+    `- Name: ${speakerName} (${speakerRating}, Tier: ${speakerTier})`,
+    `- Playing As: ${speakerSide}`,
+    `- Archetype: ${speakerArchetype}`,
+    `- Personality & Voice Style: ${speakerDirective}`,
+    `- Cadence: ${speakerCadence}`,
+    speakerIsInfinit
+      ? `- SPECIAL INFINIT RULE: You are ∞ INFINIT. Speak very concisely (1 short sentence or 2 terse phrases max), deeply calm, razor-precise, slightly enigmatic, never boastful or emotional, never slang.`
+      : `- Keep dialogue punchy and speakable aloud (1 to 2 natural sentences, ~6 to 26 words).`,
+    ``,
+    `OPPONENT:`,
+    `- Name: ${opponentName} (${opponentRating}, ${opponentArchetype})`,
+    ``,
+    `VERIFIED BOARD STATE (NEVER INVENT FAKE MOVES OR NUMBERS):`,
+    `- Ply: ${ply} · Last Move Played: ${moverSide} played ${moveSan}`,
+    `- Verified Stockfish Evaluation Shift: ${evalBeforeLabel} -> ${evalAfterLabel} (White perspective)`,
+    `- Your Position Standing: ${speakerAdvantage} · Material: ${materialSummary} · Phase: ${phase}`,
+    recentMoves ? `- Recent Sequence: ${recentMoves}` : '',
+    eventTags.length > 0 ? `- Verified Events This Move: ${eventTags.join(', ')}` : '',
+    ``,
+    `RECENT CONVERSATION MEMORY IN THIS BATTLE:`,
+    historyLines || '(No previous dialogue yet — this is the opening exchange of the duel.)',
+    ``,
+    `STRICT RULES:`,
+    `1. Reply naturally to your opponent's latest remark if present, OR react directly to the verified board events (e.g. blunder, sacrifice, check, checkmate, tactical surprise, comeback, draw, opening clash).`,
+    `2. NEVER repeat phrases, jokes, or opening lines already present in RECENT CONVERSATION MEMORY.`,
+    `3. NEVER invent centipawn scores, chess moves that did not happen, or false claims about the position.`,
+    `4. Stay 100% consistent with your character identity while letting your emotion reflect the real game situation.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const response = await clients.ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        systemInstruction:
+          'Generate vivid, concise, non-repetitive character chess dialogue grounded strictly in the provided verified chess game state and conversation history.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            text: {
+              type: Type.STRING,
+              description: 'Spoken dialogue line (1 to 2 crisp sentences, no quotation marks or speaker name prefix).',
+            },
+            emotion: {
+              type: Type.STRING,
+              enum: [
+                'confident',
+                'amused',
+                'frustrated',
+                'excited',
+                'provocative',
+                'calm',
+                'guarded',
+                'decisive',
+                'respectful',
+              ],
+              description: 'Primary vocal emotion matching the current game state and character.',
+            },
+            deliveryDirection: {
+              type: Type.STRING,
+              description: 'Short vocal direction cue for TTS delivery (3-8 words), e.g., "amused, poised, unhurried" or "sharp frustration, clipped cadence".',
+            },
+          },
+          required: ['text', 'emotion', 'deliveryDirection'],
+        },
+      },
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      res.status(502).json({ error: 'Dialogue model returned an empty response.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText) as {
+      text: string;
+      emotion: string;
+      deliveryDirection: string;
+    };
+
+    const cleanedText = sanitizeString(parsed.text, 320).replace(/^["']|["']$/g, '').trim();
+    if (!cleanedText) {
+      res.status(502).json({ error: 'Dialogue model produced empty dialogue text.' });
+      return;
+    }
+
+    res.json({
+      dialogue: {
+        text: cleanedText,
+        emotion: sanitizeString(parsed.emotion, 24) || 'calm',
+        deliveryDirection: sanitizeString(parsed.deliveryDirection, 80) || 'clear natural pacing',
+        model: 'gemini-4-hydrogen',
+      },
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to generate AI character dialogue.',
+    });
+  }
+});
+
+app.post('/api/chess/brawl/commentary', rateLimit('brawl_commentary', 60, 60_000), async (req, res) => {
+  const clients = getSharedGeminiClients();
+  if (!clients) {
+    res.status(503).json({
+      error: 'Live Commentary is unavailable because GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+
+  const body = isPlainObject(req.body) ? req.body : {};
+  const whiteName = sanitizeString(body.whiteName, 48) || 'White Engine';
+  const blackName = sanitizeString(body.blackName, 48) || 'Black Engine';
+  const moveSan = sanitizeString(body.moveSan, 24);
+  const ply = Math.round(clampNum(body.ply, 1, 500, 1));
+  const fen = sanitizeString(body.fen, 140);
+  const evalBeforeLabel = sanitizeString(body.evalBeforeLabel, 32) || '0.00';
+  const evalAfterLabel = sanitizeString(body.evalAfterLabel, 32) || '0.00';
+  const bestLineSan = sanitizeString(body.bestLineSan, 140) || '';
+  const eventTags = Array.isArray(body.eventTags)
+    ? body.eventTags.slice(0, 6).map((t) => sanitizeString(t, 32)).filter(Boolean)
+    : [];
+
+  if (!moveSan || !fen) {
+    res.status(400).json({ error: 'Move SAN and FEN are required for live commentary.' });
+    return;
+  }
+
+  const prompt = [
+    `You are the live tournament chess commentator for NEXUS ENGINE BRAWL.`,
+    `Explain why this move matters based STRICTLY on verified Stockfish data.`,
+    ``,
+    `Match: ${whiteName} (White) vs ${blackName} (Black)`,
+    `Ply ${ply}: ${ply % 2 === 1 ? 'White' : 'Black'} just played ${moveSan}`,
+    `Current FEN: ${fen}`,
+    `Verified Engine Evaluation (White perspective): ${evalBeforeLabel} -> ${evalAfterLabel}`,
+    bestLineSan ? `Verified Engine Best Continuation: ${bestLineSan}` : '',
+    eventTags.length > 0 ? `Detected Events: ${eventTags.join(', ')}` : '',
+    ``,
+    `Provide a punchy 4-8 word broadcast headline and 1-2 crisp analytical sentences explaining tactical threats, sacrifices, structural impact, or critical turning points. Never invent numbers or moves.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const response = await clients.ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            headline: { type: Type.STRING, description: 'Short 4-8 word broadcast call.' },
+            commentary: { type: Type.STRING, description: '1-2 concise sentences of chess insight grounded in verified evaluation.' },
+          },
+          required: ['headline', 'commentary'],
+        },
+      },
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      res.status(502).json({ error: 'Live commentary model returned an empty response.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText) as { headline: string; commentary: string };
+    res.json({
+      entry: {
+        headline: sanitizeString(parsed.headline, 100) || `Move ${Math.ceil(ply / 2)}: ${moveSan}`,
+        commentary: sanitizeString(parsed.commentary, 360) || '',
+        model: 'gemini-4-hydrogen',
+      },
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to generate live commentary.',
+    });
+  }
+});
+
+app.post('/api/chess/brawl/tts', rateLimit('brawl_tts', 100, 60_000), async (req, res) => {
+  const clients = getSharedGeminiClients();
+  if (!clients) {
+    res.status(503).json({
+      error: 'Character Voice TTS is unavailable because GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+
+  const body = isPlainObject(req.body) ? req.body : {};
+  const text = sanitizeString(body.text, 340);
+  const voiceName = sanitizeString(body.voiceName, 24) || 'Kore';
+  const stylePrompt = sanitizeString(body.stylePrompt, 240) || 'Clear natural chess speaker';
+  const botId = sanitizeString(body.botId, 48) || 'default';
+  const requestedModel =
+    body.ttsModel === 'gemini-3.8-flash-tts' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
+
+  if (!text) {
+    res.status(400).json({ error: 'Text is required for character TTS synthesis.' });
+    return;
+  }
+
+  const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr', 'Orus', 'Leda', 'Aoede']);
+  const safeVoice = allowedVoices.has(voiceName) ? voiceName : 'Kore';
+
+  const cacheKey = `${requestedModel}|${botId}|${safeVoice}|${stylePrompt.toLowerCase()}|${text}`;
+  const cached = getCachedTtsClip(cacheKey);
+  if (cached) {
+    res.json({
+      audioBase64: cached.data,
+      mimeType: cached.mimeType,
+      cached: true,
+      model: requestedModel,
+    });
+    return;
+  }
+
+  try {
+    const response = await clients.ttsAi.models.generateContent({
+      model: requestedModel,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text,
+              speechMetadata: {
+                style: stylePrompt,
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: safeVoice },
+          },
+        },
+      },
+    });
+
+    const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    const base64Audio = inlineData?.data;
+    if (!base64Audio) {
+      res.status(502).json({ error: 'TTS model returned empty audio output.' });
+      return;
+    }
+    const mimeType = inlineData?.mimeType || 'audio/wav';
+    setCachedTtsClip(cacheKey, { data: base64Audio, mimeType });
+
+    res.json({
+      audioBase64: base64Audio,
+      mimeType,
+      cached: false,
+      model: requestedModel,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to synthesize character voice audio.',
+    });
+  }
 });
 
 app.get('/api/chess/leaderboard', (req: AuthedRequest, res) => {

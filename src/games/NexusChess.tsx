@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Cpu,
   Download,
   Flag,
   FlipVertical2,
@@ -23,6 +24,7 @@ import {
   RotateCcw,
   Shuffle,
   SlidersHorizontal,
+  Square,
   Undo2,
   Users,
 } from 'lucide-react';
@@ -57,7 +59,7 @@ import {
   toExperimentalAlgebraic,
 } from '../../shared/experimentalChess';
 import { stockfishService } from '../engine/stockfishService';
-import { CHESS_BOTS } from '../data/chessBots';
+import { CHESS_BOTS, INFINIT_ENTITY, formatBotRating, isInfinitBot } from '../data/chessBots';
 import { BotAvatarSvg } from '../components/chess/BotAvatarSvg';
 import { ChessBoardView } from '../components/chess/ChessBoardView';
 import { ChessPieceSvg } from '../components/chess/ChessPieceSvg';
@@ -67,6 +69,7 @@ import {
   TIMED_CHESS_CONTROLS,
   getTimeControlPreset,
   type ChessBotProfile,
+  type InfinitMatchConfig,
   type TimeControlPreset,
 } from '../types/chess';
 import { useToast } from '../components/ToastContext';
@@ -121,6 +124,7 @@ export function NexusChess({
   onOpenBots,
   onOpenCustomBoard,
   onAnalyzePgn,
+  onOpenInfinitAnalysis,
   onSwitchToMultiplayer,
   selectedBot = null,
   defaultPlayerColor = 'w',
@@ -130,6 +134,7 @@ export function NexusChess({
   isExperimental = false,
   customSetupLabel = null,
   voidFocusMode = false,
+  infinitConfig = null,
 }: ExtendedChessProps) {
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
@@ -204,6 +209,13 @@ export function NexusChess({
     isOnline || (autoStartBot && (Boolean(selectedBot) || isCustomStart)) || voidFocusMode
   );
   const [aiThinking, setAiThinking] = useState(false);
+  const [infinitTelemetry, setInfinitTelemetry] = useState<{
+    depth: number;
+    nodes: number;
+    nps: number;
+    elapsedMs: number;
+  } | null>(null);
+  const infinitCancelRef = useRef<(() => void) | null>(null);
   const [incomingDrawOffer, setIncomingDrawOffer] = useState(false);
   const [sentDrawOffer, setSentDrawOffer] = useState(false);
   const [rematchRequested, setRematchRequested] = useState(false);
@@ -721,8 +733,13 @@ export function NexusChess({
   const commitMoveRef = useRef(commitMove);
   commitMoveRef.current = commitMove;
 
+  const isFacingInfinit = playMode === 'ai' && isInfinitBot(activeBotProfile);
+  const takebacksAllowed = !isOnline && (!isFacingInfinit || (infinitConfig?.takebacksEnabled ?? true));
+
   // Unlimited Takebacks & Rewind System
   function applyTimelineHead(newTimeline: PlayedMoveSnapshot[], nextRedo: PlayedMoveSnapshot[]) {
+    infinitCancelRef.current?.();
+    infinitCancelRef.current = null;
     stockfishService.stopActiveSearch();
     const headSnap = newTimeline[newTimeline.length - 1] || null;
     const restoredState = headSnap ? headSnap.stateAfter : parsedInitial;
@@ -743,6 +760,7 @@ export function NexusChess({
     setLastSavedGameId(null);
     setIsBookmarked(false);
     setAiThinking(false);
+    setInfinitTelemetry(null);
 
     if (!isUntimed) {
       soloClockRef.current.turn = restoredState.turn;
@@ -753,7 +771,7 @@ export function NexusChess({
   }
 
   function handleTakeback() {
-    if (isOnline || timeline.length === 0) return;
+    if (!takebacksAllowed || timeline.length === 0) return;
     // In bot mode, step back to the player's previous turn when possible (2 plies if bot replied, 1 ply if currently bot's turn or initial)
     let steps = 1;
     if (playMode === 'ai') {
@@ -770,7 +788,7 @@ export function NexusChess({
   }
 
   function handleRedo() {
-    if (isOnline || redoStack.length === 0) return;
+    if (!takebacksAllowed || redoStack.length === 0) return;
     let count = 1;
     if (playMode === 'ai' && redoStack.length >= 2) {
       const afterOne = redoStack[0].stateAfter;
@@ -782,7 +800,7 @@ export function NexusChess({
   }
 
   function handleRewindToViewPly() {
-    if (isOnline || viewPly === null || viewPly >= timeline.length) return;
+    if (!takebacksAllowed || viewPly === null || viewPly >= timeline.length) return;
     const kept = timeline.slice(0, viewPly);
     const removed = timeline.slice(viewPly);
     applyTimelineHead(kept, [...removed, ...redoStack]);
@@ -842,29 +860,33 @@ export function NexusChess({
     return () => clearInterval(id);
   }, [started, result, paused, isOnline, isUntimed]);
 
-  // AI Turn (Stockfish WASM for standard chess, Experimental Alpha-Beta for custom non-standard setups)
+  // AI Turn (Stockfish WASM / INFINIT Multithreaded Server Engine / Experimental Alpha-Beta)
   useEffect(() => {
     if (isOnline || playMode === 'local' || !started || result || paused) {
       setAiThinking(false);
+      setInfinitTelemetry(null);
       return;
     }
     if (gameState.turn === playerColor) {
       setAiThinking(false);
+      setInfinitTelemetry(null);
       return;
     }
 
     let cancelled = false;
+    let elapsedTimer: number | null = null;
     setAiThinking(true);
     const currentSnapshot = stateRef.current;
     const fen = stateToFen(currentSnapshot);
     const playedUci = isCustomStart ? [] : timelineRef.current.map((t) => t.uci).filter(Boolean);
+    const usingInfinit = !effectiveExperimental && isInfinitBot(activeBotProfile);
 
     const thinkDelay = window.setTimeout(async () => {
       try {
         if (effectiveExperimental) {
           const pickedExp = pickExperimentalAiMove(
             currentSnapshot,
-            activeBotProfile.rating,
+            activeBotProfile.rating || 3500,
             initialHadKings
           );
           if (cancelled) return;
@@ -874,6 +896,54 @@ export function NexusChess({
             commitMoveRef.current(pickedExp.move, latest);
             return;
           }
+        } else if (usingInfinit) {
+          const searchStart = Date.now();
+          setInfinitTelemetry({ depth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
+          elapsedTimer = window.setInterval(() => {
+            if (!cancelled) {
+              setInfinitTelemetry((prev) =>
+                prev ? { ...prev, elapsedMs: Date.now() - searchStart } : { depth: 0, nodes: 0, nps: 0, elapsedMs: Date.now() - searchStart }
+              );
+            }
+          }, 100);
+
+          const stream = stockfishService.streamInfinitSearch({
+            fen,
+            movetimeMs: infinitConfig?.thinkTimeMs ?? activeBotProfile.moveTimeMs ?? 3000,
+            maxDepth: infinitConfig?.maxDepth ?? activeBotProfile.maxDepth ?? 0,
+            multiPv: 1,
+            threads: infinitConfig?.threads,
+            hashMb: infinitConfig?.hashMb,
+            onProgress: (snap) => {
+              if (cancelled) return;
+              setInfinitTelemetry({
+                depth: snap.depth,
+                nodes: snap.nodes,
+                nps: snap.nps,
+                elapsedMs: Date.now() - searchStart,
+              });
+            },
+          });
+          infinitCancelRef.current = stream.cancel;
+          const picked = await stream.promise;
+          if (elapsedTimer !== null) {
+            window.clearInterval(elapsedTimer);
+            elapsedTimer = null;
+          }
+          infinitCancelRef.current = null;
+          if (cancelled) return;
+
+          const latest = stateRef.current;
+          if (latest.turn === playerColor) return;
+          if (picked.bestMoveUci) {
+            const mv = parseUciMove(latest, picked.bestMoveUci);
+            if (mv) {
+              commitMoveRef.current(mv, latest);
+              return;
+            }
+          }
+          const legal = generateLegalMoves(latest);
+          if (legal[0]) commitMoveRef.current(legal[0], latest);
         } else {
           const picked = await stockfishService.getBotMove(fen, activeBotProfile, playedUci, {
             isCustomStart,
@@ -892,13 +962,20 @@ export function NexusChess({
           if (legal[0]) commitMoveRef.current(legal[0], latest);
         }
       } finally {
-        if (!cancelled) setAiThinking(false);
+        if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
+        if (!cancelled) {
+          setAiThinking(false);
+          setInfinitTelemetry(null);
+        }
       }
-    }, 220);
+    }, usingInfinit ? 80 : 220);
 
     return () => {
       cancelled = true;
+      if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
       window.clearTimeout(thinkDelay);
+      infinitCancelRef.current?.();
+      infinitCancelRef.current = null;
       stockfishService.stopActiveSearch();
     };
   }, [
@@ -913,6 +990,7 @@ export function NexusChess({
     effectiveExperimental,
     isCustomStart,
     initialHadKings,
+    infinitConfig,
   ]);
 
   const activeTurnColor = isOnline
@@ -1000,6 +1078,10 @@ export function NexusChess({
   const topAdv = topColor === 'w' ? material.whiteAdvantage : -material.whiteAdvantage;
   const bottomAdv = bottomColor === 'w' ? material.whiteAdvantage : -material.whiteAdvantage;
 
+  const botDisplayBadge = isInfinitBot(activeBotProfile)
+    ? `${activeBotProfile.name} (UNRATED)`
+    : `${activeBotProfile.name} (${activeBotProfile.rating})`;
+
   const whiteName = isOnline
     ? myOnlineColor === 'w'
       ? 'You'
@@ -1008,7 +1090,7 @@ export function NexusChess({
       ? 'White'
       : playerColor === 'w'
         ? 'You'
-        : `${activeBotProfile.name} (${activeBotProfile.rating})`;
+        : botDisplayBadge;
 
   const blackName = isOnline
     ? myOnlineColor === 'b'
@@ -1018,7 +1100,7 @@ export function NexusChess({
       ? 'Black'
       : playerColor === 'b'
         ? 'You'
-        : `${activeBotProfile.name} (${activeBotProfile.rating})`;
+        : botDisplayBadge;
 
   const currentPgn = useMemo(
     () =>
@@ -1301,20 +1383,25 @@ export function NexusChess({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {(chosenBot && !QUICK_BOT_IDS.includes(chosenBot.id)
-                    ? [chosenBot, ...quickBots.slice(0, 3)]
-                    : quickBots
+                  {(chosenBot && !isInfinitBot(chosenBot) && !QUICK_BOT_IDS.slice(0, 3).includes(chosenBot.id)
+                    ? [INFINIT_ENTITY, chosenBot, ...quickBots.slice(0, 2)]
+                    : [INFINIT_ENTITY, ...quickBots.slice(0, 3)]
                   ).map((bot) => {
                     const isPicked = activeBotProfile.id === bot.id;
+                    const isInf = isInfinitBot(bot);
                     return (
                       <button
                         key={bot.id}
                         type="button"
                         onClick={() => setChosenBot(bot)}
                         className={`rounded-xl border p-2.5 text-left flex items-center gap-3 transition-all ${
-                          isPicked
-                            ? 'border-violet-400 bg-violet-500/20 text-white'
-                            : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                          isInf
+                            ? isPicked
+                              ? 'border-violet-400 bg-[#05050A] text-white shadow-[0_0_24px_-8px_rgba(168,85,247,0.85)]'
+                              : 'border-violet-500/35 bg-[#05050A] text-slate-200 hover:border-violet-400/70'
+                            : isPicked
+                              ? 'border-violet-400 bg-violet-500/20 text-white'
+                              : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
                         }`}
                       >
                         <BotAvatarSvg bot={bot} className="w-10 h-10 shrink-0" />
@@ -1324,11 +1411,11 @@ export function NexusChess({
                               {bot.name}
                             </span>
                             <span className="font-mono text-[11px] font-bold text-violet-300 tabular-nums">
-                              {bot.rating}
+                              {isInf ? '∞' : bot.rating}
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-400 truncate">
-                            {bot.tier} · {bot.style}
+                            {isInf ? 'UNRATED · MAX ENGINE' : `${bot.tier} · ${bot.style}`}
                           </div>
                         </div>
                       </button>
@@ -1613,7 +1700,7 @@ export function NexusChess({
                 >
                   {isOnline ? (rematchRequested ? 'Waiting for Opponent...' : 'Rematch') : 'Play Again'}
                 </button>
-                {!isOnline && timeline.length > 0 && (
+                {takebacksAllowed && timeline.length > 0 && (
                   <button
                     type="button"
                     onClick={handleTakeback}
@@ -1650,6 +1737,16 @@ export function NexusChess({
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     <span>Setup</span>
+                  </button>
+                )}
+                {onOpenInfinitAnalysis && timeline.length > 0 && !effectiveExperimental && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInfinitAnalysis(currentPgn, `${whiteName} vs ${blackName}`)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/50 bg-violet-500/20 hover:bg-violet-500/30 px-4 py-2.5 text-xs font-bold text-violet-100"
+                  >
+                    <InfinityIcon className="h-3.5 w-3.5" />
+                    <span>INFINIT Analyze</span>
                   </button>
                 )}
                 {onAnalyzePgn && timeline.length > 0 && !effectiveExperimental && (
@@ -1748,16 +1845,18 @@ export function NexusChess({
               </>
             ) : (
               <>
-                <BotAvatarSvg bot={activeBotProfile} className="w-8 h-8" />
+                <BotAvatarSvg bot={activeBotProfile} className="w-9 h-9" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate font-bold text-white">{activeBotProfile.name}</span>
                     <span className="font-mono text-[11px] text-violet-300 tabular-nums">
-                      {activeBotProfile.rating}
+                      {formatBotRating(activeBotProfile)}
                     </span>
                   </div>
                   <div className="text-[11px] font-normal text-slate-400 truncate">
-                    {activeBotProfile.style} · {timePreset.label}
+                    {isFacingInfinit
+                      ? `${((infinitConfig?.thinkTimeMs ?? activeBotProfile.moveTimeMs) / 1000).toFixed(1)}s budget · ${timePreset.label}`
+                      : `${activeBotProfile.style} · ${timePreset.label}`}
                   </div>
                 </div>
               </>
@@ -1769,7 +1868,7 @@ export function NexusChess({
               onClick={onOpenBots}
               className="rounded-lg border border-violet-400/30 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1 text-[11px] font-semibold text-violet-200 whitespace-nowrap"
             >
-              Switch Bot
+              Switch AI
             </button>
           )}
         </div>
@@ -1778,10 +1877,50 @@ export function NexusChess({
           <span className="text-slate-400">Turn</span>
           <span className="font-semibold text-white">
             {aiThinking
-              ? `${activeBotProfile.name} thinking...`
+              ? `${activeBotProfile.name} computing...`
               : `${gameState.turn === 'w' ? 'White' : 'Black'}${isOnline && gameState.turn === myOnlineColor ? ' (Your Move)' : ''}${inCheck ? ' · CHECK' : ''}`}
           </span>
         </div>
+
+        {/* Live INFINIT Thinking Telemetry Strip */}
+        {isFacingInfinit && aiThinking && (
+          <div className="rounded-xl border border-violet-500/45 bg-[#05050A] p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-violet-300">
+                <Cpu className="h-3.5 w-3.5" />
+                <span>∞ INFINIT SEARCHING</span>
+              </span>
+              <span className="font-mono text-xs font-extrabold text-white tabular-nums">
+                {((infinitTelemetry?.elapsedMs || 0) / 1000).toFixed(1)}s
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
+              <span>
+                Depth <strong className="text-slate-200">{infinitTelemetry?.depth ?? 0}</strong>
+              </span>
+              <span>
+                Nodes{' '}
+                <strong className="text-slate-200">
+                  {infinitTelemetry?.nodes ? `${(infinitTelemetry.nodes / 1000).toFixed(1)}k` : '—'}
+                </strong>
+              </span>
+              <span>
+                NPS{' '}
+                <strong className="text-violet-300">
+                  {infinitTelemetry?.nps ? `${Math.round(infinitTelemetry.nps / 1000)}k/s` : '—'}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => infinitCancelRef.current?.()}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/15 hover:bg-rose-500/25 py-1.5 text-[11px] font-bold text-rose-200"
+            >
+              <Square className="h-3 w-3 fill-rose-300" />
+              <span>Stop Thinking &amp; Play Best Move</span>
+            </button>
+          </div>
+        )}
 
         {/* Unlimited Takebacks & Rewind Bar (Solo & Local modes) */}
         {!isOnline && (
@@ -1789,40 +1928,48 @@ export function NexusChess({
             <div className="flex items-center justify-between text-[11px]">
               <span className="inline-flex items-center gap-1.5 font-semibold text-violet-300">
                 <History className="h-3.5 w-3.5" />
-                <span>Unlimited Takebacks</span>
+                <span>{takebacksAllowed ? 'Unlimited Takebacks' : 'Takebacks Disabled'}</span>
               </span>
               <span className="font-mono text-slate-400 tabular-nums">
                 {timeline.length} plies
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                disabled={timeline.length === 0}
-                onClick={handleTakeback}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#101320] hover:border-violet-400/45 py-1.5 text-xs font-bold text-white disabled:opacity-35"
-              >
-                <Undo2 className="h-3.5 w-3.5 text-amber-300" />
-                <span>Takeback</span>
-              </button>
-              <button
-                type="button"
-                disabled={redoStack.length === 0}
-                onClick={handleRedo}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#101320] hover:border-violet-400/45 py-1.5 text-xs font-bold text-white disabled:opacity-35"
-              >
-                <Redo2 className="h-3.5 w-3.5 text-cyan-300" />
-                <span>Redo ({redoStack.length})</span>
-              </button>
-            </div>
-            {isInspectingHistory && (
-              <button
-                type="button"
-                onClick={handleRewindToViewPly}
-                className="w-full rounded-lg bg-amber-400 hover:bg-amber-300 py-1.5 text-xs font-bold text-slate-950"
-              >
-                Rewind &amp; Play from Ply {viewPly}
-              </button>
+            {takebacksAllowed ? (
+              <>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={timeline.length === 0}
+                    onClick={handleTakeback}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#101320] hover:border-violet-400/45 py-1.5 text-xs font-bold text-white disabled:opacity-35"
+                  >
+                    <Undo2 className="h-3.5 w-3.5 text-amber-300" />
+                    <span>Takeback</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={redoStack.length === 0}
+                    onClick={handleRedo}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#101320] hover:border-violet-400/45 py-1.5 text-xs font-bold text-white disabled:opacity-35"
+                  >
+                    <Redo2 className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>Redo ({redoStack.length})</span>
+                  </button>
+                </div>
+                {isInspectingHistory && (
+                  <button
+                    type="button"
+                    onClick={handleRewindToViewPly}
+                    className="w-full rounded-lg bg-amber-400 hover:bg-amber-300 py-1.5 text-xs font-bold text-slate-950"
+                  >
+                    Rewind &amp; Play from Ply {viewPly}
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                Takebacks were disabled in the ∞ INFINIT Challenge Configurator.
+              </p>
             )}
           </div>
         )}
@@ -2039,6 +2186,16 @@ export function NexusChess({
             <Download className="h-3 w-3" />
             <span>Export</span>
           </button>
+          {onOpenInfinitAnalysis && timeline.length > 0 && !effectiveExperimental && (
+            <button
+              type="button"
+              onClick={() => onOpenInfinitAnalysis(currentPgn, `${whiteName} vs ${blackName}`)}
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1.5 text-[11px] font-semibold text-violet-200"
+            >
+              <InfinityIcon className="h-3 w-3" />
+              <span>INFINIT</span>
+            </button>
+          )}
           {onAnalyzePgn && timeline.length > 0 && !effectiveExperimental && (
             <button
               type="button"

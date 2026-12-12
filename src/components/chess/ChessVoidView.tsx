@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Crown,
   FlaskConical,
+  Infinity as InfinityIcon,
   Palette,
   Sparkles,
   Volume2,
@@ -10,7 +11,7 @@ import {
 import { arcadeAudio } from '../../engine/arcadeAudio';
 import { NexusChess } from '../../games/NexusChess';
 import { saveChessPreferences, useChessPreferences } from '../../services/chessPreferences';
-import type { ChessBotProfile } from '../../types/chess';
+import type { ChessBotProfile, InfinitMatchConfig } from '../../types/chess';
 import { BOARD_THEME_LIST } from './BoardThemes';
 
 interface Props {
@@ -21,10 +22,13 @@ interface Props {
   initialFen?: string | null;
   isExperimental?: boolean;
   customSetupLabel?: string | null;
+  infinitConfig?: InfinitMatchConfig | null;
   onOpenCustomize: () => void;
   onOpenBots: () => void;
   onOpenCustomBoard: () => void;
   onAnalyzePgn: (pgn: string, title?: string) => void;
+  onOpenInfinitAnalysis?: (pgnOrFen: string, title?: string) => void;
+  onOpenChessModal?: (section?: 'overview' | 'infinit') => void;
 }
 
 export function ChessVoidView({
@@ -35,10 +39,13 @@ export function ChessVoidView({
   initialFen = null,
   isExperimental = false,
   customSetupLabel = null,
+  infinitConfig = null,
   onOpenCustomize,
   onOpenBots,
   onOpenCustomBoard,
   onAnalyzePgn,
+  onOpenInfinitAnalysis,
+  onOpenChessModal,
 }: Props) {
   const prefs = useChessPreferences();
   const [ambienceOn, setAmbienceOn] = useState(() => arcadeAudio.voidAmbienceEnabled);
@@ -130,6 +137,17 @@ export function ChessVoidView({
             <span>Void Audio {ambienceOn ? 'On' : 'Off'}</span>
           </button>
 
+          {onOpenChessModal && (
+            <button
+              type="button"
+              onClick={() => onOpenChessModal('infinit')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/45 bg-[#05050A] hover:border-violet-300 px-3 py-1.5 text-xs font-bold text-violet-200"
+            >
+              <InfinityIcon className="h-3.5 w-3.5 text-violet-300" />
+              <span>∞ INFINIT / AI Modal</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenCustomBoard}
@@ -144,7 +162,7 @@ export function ChessVoidView({
       {/* Live Void Chess Match */}
       <div className="relative z-10">
         <NexusChess
-          key={`void-${selectedBot?.id || 'default'}-${playerColor}-${initialFen || 'std'}`}
+          key={`void-${selectedBot?.id || 'default'}-${playerColor}-${initialFen || 'std'}-${infinitConfig?.thinkTimeMs || 0}-${infinitConfig?.takebacksEnabled ?? true}`}
           isAuthed={isAuthed}
           selectedBot={selectedBot}
           defaultPlayerColor={playerColor}
@@ -154,10 +172,12 @@ export function ChessVoidView({
           isExperimental={isExperimental}
           customSetupLabel={customSetupLabel}
           voidFocusMode
+          infinitConfig={infinitConfig}
           onOpenCustomize={onOpenCustomize}
           onOpenBots={onOpenBots}
           onOpenCustomBoard={onOpenCustomBoard}
           onAnalyzePgn={onAnalyzePgn}
+          onOpenInfinitAnalysis={onOpenInfinitAnalysis}
         />
       </div>
     </div>

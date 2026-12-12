@@ -20,11 +20,13 @@ export function GameRegistry({
   onOpenBots,
   onOpenCustomBoard,
   onAnalyzePgn,
+  onOpenInfinitAnalysis,
   onSwitchToMultiplayer,
   initialFen,
   isExperimental,
   customSetupLabel,
   voidFocusMode,
+  infinitConfig,
 }: RegistryProps) {
   return (
     <NexusChess
@@ -41,11 +43,13 @@ export function GameRegistry({
       onOpenBots={onOpenBots}
       onOpenCustomBoard={onOpenCustomBoard}
       onAnalyzePgn={onAnalyzePgn}
+      onOpenInfinitAnalysis={onOpenInfinitAnalysis}
       onSwitchToMultiplayer={onSwitchToMultiplayer}
       initialFen={initialFen}
       isExperimental={isExperimental}
       customSetupLabel={customSetupLabel}
       voidFocusMode={voidFocusMode}
+      infinitConfig={infinitConfig}
     />
   );
 }

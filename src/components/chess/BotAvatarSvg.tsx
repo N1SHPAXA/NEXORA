@@ -1,11 +1,18 @@
 import type { ChessBotProfile } from '../../types/chess';
+import { InfinitEmblemSvg } from './InfinitEmblemSvg';
 
 interface Props {
-  bot: Pick<ChessBotProfile, 'avatarAccent' | 'avatarSecondary' | 'avatarMotif' | 'name' | 'avatarImage' | 'isFinalBoss'>;
+  bot: Pick<
+    ChessBotProfile,
+    'avatarAccent' | 'avatarSecondary' | 'avatarMotif' | 'name' | 'avatarImage' | 'isFinalBoss' | 'isInfinit'
+  >;
   className?: string;
 }
 
 export function BotAvatarSvg({ bot, className = 'w-11 h-11' }: Props) {
+  if (bot.isInfinit) {
+    return <InfinitEmblemSvg className={className} animated />;
+  }
   if (bot.avatarImage) {
     return (
       <div

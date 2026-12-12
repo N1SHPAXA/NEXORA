@@ -32,7 +32,7 @@ import {
   mirrorBoardVertical,
   swapBoardColors,
 } from '../../../shared/experimentalChess';
-import { CHESS_BOTS } from '../../data/chessBots';
+import { CHESS_BOTS, INFINIT_ENTITY, getBotById } from '../../data/chessBots';
 import { arcadeAudio } from '../../engine/arcadeAudio';
 import { apiRequest } from '../../services/api';
 import { useChessPreferences } from '../../services/chessPreferences';
@@ -331,7 +331,7 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
     const bot =
       matchMode === 'local'
         ? null
-        : CHESS_BOTS.find((b) => b.id === selectedBotId) || CHESS_BOTS[0];
+        : getBotById(selectedBotId) || CHESS_BOTS[0];
 
     onLaunchCustomMatch({
       fen: currentFen,
@@ -846,6 +846,9 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                     onChange={(e) => setSelectedBotId(e.target.value)}
                     className="w-full rounded-lg border border-white/15 bg-[#070910] px-2.5 py-2 text-xs text-white focus:border-violet-400 focus:outline-none"
                   >
+                    <option value={INFINIT_ENTITY.id}>
+                      ∞ INFINIT (UNRATED · MAXIMUM ENGINE)
+                    </option>
                     {CHESS_BOTS.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.name} ({b.rating} · {b.tier})
