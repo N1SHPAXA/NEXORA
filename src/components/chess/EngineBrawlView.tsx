@@ -32,9 +32,11 @@ import {
   createInitialChessState,
   evaluateTerminalState,
   fenToState,
+  generateLegalMoves,
   getCapturedAndMaterial,
   getPositionKey,
   isInCheck,
+  moveToUci,
   PIECE_VALUES,
   stateToFen,
   toAlgebraic,
@@ -59,16 +61,22 @@ import {
 } from '../../services/brawlAiService';
 import {
   canBoardExecuteAutonomous,
+  canSideExecuteAutonomous,
   disconnectBoardController,
+  doesControlledSideMatchTurn,
+  formatControlledSideLabel,
   getAutonomousBoardSnapshot,
   pauseAutonomousControl,
   registerBoardCleanup,
   requestBoardControl,
+  requestSideChange,
   resumeAutonomousControl,
+  revokeAutonomousControlPermission,
   setAutonomousActivityStatus,
   setAutonomousSpeedMs,
   takeBackBoardControl,
   useAutonomousBoardControl,
+  type ControlledSide,
 } from '../../services/autonomousBoardController';
 import { useChessPreferences } from '../../services/chessPreferences';
 import {
@@ -83,7 +91,6 @@ import {
   type ChessBotProfile,
   type InfinitCapabilities,
 } from '../../types/chess';
-import { AutonomousControlBar } from '../AutonomousControlBar';
 import { useToast } from '../ToastContext';
 import { BotAvatarSvg } from './BotAvatarSvg';
 import { BrawlAudioMixer } from './BrawlAudioMixer';
@@ -104,7 +111,7 @@ interface Props {
 type BrawlViewTab = 'arena' | 'tournament' | 'archives';
 type RightFeedTab = 'chat' | 'commentary' | 'moves';
 type BattleStatus = 'IDLE' | 'RUNNING' | 'PAUSED' | 'FINISHED';
-type GameSpeed = 0.5 | 1 | 2 | 'turbo';
+type ReactionSpeed = 'instant' | 'fast' | 'normal' | 'slow';
 
 const STANDARD_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
@@ -233,15 +240,70 @@ function formatVoiceHierarchyBadge(hierarchy: string): string {
   }
 }
 
-function speedToDelayMs(spd: GameSpeed): number {
-  return spd === 'turbo' ? 40 : spd === 2 ? 220 : spd === 1 ? 520 : 1050;
+const REACTION_SPEED_OPTIONS: ReadonlyArray<{
+  id: ReactionSpeed;
+  label: string;
+  sub: string;
+}> = [
+  { id: 'instant', label: 'Instant', sub: '0ms · Ready' },
+  { id: 'fast', label: 'Fast', sub: '100ms' },
+  { id: 'normal', label: 'Normal', sub: '350ms' },
+  { id: 'slow', label: 'Slow', sub: '950ms' },
+];
+
+const SIDE_SELECTION_OPTIONS: ReadonlyArray<{
+  id: ControlledSide;
+  label: string;
+  description: string;
+}> = [
+  { id: 'white', label: 'WHITE', description: 'System plays White only.' },
+  { id: 'black', label: 'BLACK', description: 'System plays Black only.' },
+  { id: 'both', label: 'BOTH', description: 'System plays both sides.' },
+];
+
+function speedToDelayMs(spd: ReactionSpeed): number {
+  switch (spd) {
+    case 'instant':
+      return 0;
+    case 'fast':
+      return 100;
+    case 'normal':
+      return 350;
+    case 'slow':
+      return 950;
+  }
 }
 
-function effectiveThinkMsForSpeed(baseThinkMs: number, spd: GameSpeed): number {
-  if (spd === 'turbo') return Math.max(120, Math.min(260, Math.round(baseThinkMs * 0.25)));
-  if (spd === 2) return Math.max(150, Math.round(baseThinkMs * 0.55));
-  if (spd === 0.5) return Math.min(8000, Math.round(baseThinkMs * 1.35));
-  return baseThinkMs;
+function speedToEngineTuning(
+  baseThinkMs: number,
+  spd: ReactionSpeed
+): { thinkTimeMs: number; maxDepthCap: number; bookDelayMs: number } {
+  switch (spd) {
+    case 'instant':
+      return {
+        thinkTimeMs: 40,
+        maxDepthCap: 2,
+        bookDelayMs: 0,
+      };
+    case 'fast':
+      return {
+        thinkTimeMs: Math.max(60, Math.min(180, Math.round(baseThinkMs * 0.25))),
+        maxDepthCap: 4,
+        bookDelayMs: 30,
+      };
+    case 'normal':
+      return {
+        thinkTimeMs: Math.max(120, Math.min(450, Math.round(baseThinkMs * 0.7))),
+        maxDepthCap: 0,
+        bookDelayMs: 80,
+      };
+    case 'slow':
+      return {
+        thinkTimeMs: Math.max(300, Math.min(6000, Math.round(baseThinkMs * 1.35))),
+        maxDepthCap: 0,
+        bookDelayMs: 160,
+      };
+  }
 }
 
 export function EngineBrawlView({
@@ -260,6 +322,9 @@ export function EngineBrawlView({
   const [rightTab, setRightTab] = useState<RightFeedTab>('chat');
   const [showAudioMixer, setShowAudioMixer] = useState(false);
   const [showConfigDrawer, setShowConfigDrawer] = useState(true);
+  const [showLiveAnalysis, setShowLiveAnalysis] = useState(false);
+  const showLiveAnalysisRef = useRef<boolean>(showLiveAnalysis);
+  showLiveAnalysisRef.current = showLiveAnalysis;
 
   const [capabilities, setCapabilities] = useState<InfinitCapabilities | null>(null);
   const [audioSettings, setAudioSettings] = useState<BrawlAudioSettings>(() =>
@@ -284,7 +349,8 @@ export function EngineBrawlView({
   const [fenError, setFenError] = useState<string | null>(null);
   const [seriesTargetGames, setSeriesTargetGames] = useState<number>(1);
   const [swapColorsPerGame, setSwapColorsPerGame] = useState<boolean>(true);
-  const [gameSpeed, setGameSpeed] = useState<GameSpeed>(1);
+  const [reactionSpeed, setReactionSpeed] = useState<ReactionSpeed>('normal');
+  const [pendingSideChoice, setPendingSideChoice] = useState<ControlledSide | null>(null);
   const [flipped, setFlipped] = useState<boolean>(false);
 
   // Authoritative game state
@@ -302,6 +368,8 @@ export function EngineBrawlView({
   ]);
   const [viewPly, setViewPly] = useState<number | null>(null); // null = live tip
   const [captureFlashSquare, setCaptureFlashSquare] = useState<[number, number] | null>(null);
+  const [brawlSelectedSq, setBrawlSelectedSq] = useState<[number, number] | null>(null);
+  const [brawlPendingPromo, setBrawlPendingPromo] = useState<Move[] | null>(null);
 
   const [whiteClockMs, setWhiteClockMs] = useState<number>(0);
   const [blackClockMs, setBlackClockMs] = useState<number>(0);
@@ -369,8 +437,8 @@ export function EngineBrawlView({
     mateIn: null,
   });
   const clocksRef = useRef<{ w: number; b: number }>({ w: 0, b: 0 });
-  const gameSpeedRef = useRef<GameSpeed>(gameSpeed);
-  gameSpeedRef.current = gameSpeed;
+  const reactionSpeedRef = useRef<ReactionSpeed>(reactionSpeed);
+  reactionSpeedRef.current = reactionSpeed;
   const audioSettingsRef = useRef<BrawlAudioSettings>(audioSettings);
   audioSettingsRef.current = audioSettings;
   const chatHistoryRef = useRef<BrawlChatMessage[]>([]);
@@ -379,6 +447,8 @@ export function EngineBrawlView({
   const dialogueInFlightRef = useRef<boolean>(false);
   const commentaryInFlightRef = useRef<boolean>(false);
   const turnTimerRef = useRef<number | null>(null);
+  const turnScheduleTokenRef = useRef<number>(0);
+  const turnWaitStartedAtRef = useRef<number>(0);
   const seriesTimerRef = useRef<number | null>(null);
   const switchedSideTimerRef = useRef<number | null>(null);
   const activelyComputingMoveRef = useRef<Color | null>(null);
@@ -399,7 +469,9 @@ export function EngineBrawlView({
     overrideWhiteId?: string;
     overrideBlackId?: string;
     customStartFen?: string;
+    forceFresh?: boolean;
   } | null>(null);
+  const resumeExistingOnGrantRef = useRef<boolean>(false);
   const ctrlGenRef = useRef<number>(autoCtrl.generation);
   ctrlGenRef.current =
     autoCtrl.activeBoardId === 'nexus-brawl' && autoCtrl.controlState === 'SYSTEM_CONTROL'
@@ -438,11 +510,25 @@ export function EngineBrawlView({
   const blackDepthCapRef = useRef(blackDepthCap);
   blackDepthCapRef.current = blackDepthCap;
 
-  // Probe server INFINIT capabilities once on mount & clean up workers/audio/controller on unmount
+  // Probe server INFINIT capabilities, prewarm local workers on mount, & clean up on unmount
   useEffect(() => {
+    brawlEngine.prewarm();
     stockfishService.getInfinitCapabilities().then(setCapabilities).catch(() => {});
     const unregister = registerBoardCleanup('nexus-brawl', () => {
+      const snap = getAutonomousBoardSnapshot();
+      if (
+        snap.pendingPromptBoardId === 'nexus-brawl' &&
+        (battleStatusRef.current === 'RUNNING' ||
+          battleStatusRef.current === 'PAUSED' ||
+          resumeExistingOnGrantRef.current) &&
+        movesRef.current.length > 0
+      ) {
+        resumeExistingOnGrantRef.current = true;
+      } else {
+        resumeExistingOnGrantRef.current = false;
+      }
       battleEpochRef.current += 1;
+      turnScheduleTokenRef.current += 1;
       activelyComputingMoveRef.current = null;
       if (turnTimerRef.current) {
         window.clearTimeout(turnTimerRef.current);
@@ -465,6 +551,7 @@ export function EngineBrawlView({
       unregister();
       disconnectBoardController('nexus-brawl', 'Left BOT BRAWLS Arena');
       battleEpochRef.current += 1;
+      turnScheduleTokenRef.current += 1;
       activelyComputingMoveRef.current = null;
       if (turnTimerRef.current) window.clearTimeout(turnTimerRef.current);
       if (seriesTimerRef.current) window.clearTimeout(seriesTimerRef.current);
@@ -554,6 +641,8 @@ export function EngineBrawlView({
       setEvalTimeline([{ scoreCp: 0, mateIn: null }]);
       setViewPly(null);
       setCaptureFlashSquare(null);
+      setBrawlSelectedSq(null);
+      setBrawlPendingPromo(null);
       setThinkingColor(null);
       setLiveTelemetry(null);
       setResultBanner(null);
@@ -1001,19 +1090,42 @@ export function EngineBrawlView({
     [initialStateSnapshot, recordTournamentGameResult]
   );
 
-  // Core recursive Engine vs Engine loop
+  // Core recursive Engine vs Engine loop (microtask for Instant, single timer otherwise, strict duplicate/stale protection)
   const scheduleNextEngineTurn = useCallback(
     (epoch: number, delayMs: number, expectedCtrlGen: number) => {
       if (epoch !== battleEpochRef.current) return;
       if (battleStatusRef.current !== 'RUNNING') return;
       if (!canBoardExecuteAutonomous('nexus-brawl', expectedCtrlGen)) return;
 
-      if (turnTimerRef.current) window.clearTimeout(turnTimerRef.current);
-      turnTimerRef.current = window.setTimeout(async () => {
+      const preTurn = liveStateRef.current.turn;
+      if (!canSideExecuteAutonomous('nexus-brawl', preTurn, expectedCtrlGen)) {
+        const snapNow = getAutonomousBoardSnapshot();
         if (
+          snapNow.activeBoardId === 'nexus-brawl' &&
+          snapNow.controlState === 'SYSTEM_CONTROL'
+        ) {
+          setAutonomousActivityStatus(
+            'nexus-brawl',
+            `Waiting for manual ${preTurn === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(snapNow.controlledSide)})`
+          );
+        }
+        return;
+      }
+
+      if (turnTimerRef.current) {
+        window.clearTimeout(turnTimerRef.current);
+        turnTimerRef.current = null;
+      }
+      const scheduleToken = ++turnScheduleTokenRef.current;
+      turnWaitStartedAtRef.current = Date.now();
+
+      const executeTurnStep = async () => {
+        if (
+          scheduleToken !== turnScheduleTokenRef.current ||
           epoch !== battleEpochRef.current ||
           battleStatusRef.current !== 'RUNNING' ||
-          !canBoardExecuteAutonomous('nexus-brawl', expectedCtrlGen)
+          !canBoardExecuteAutonomous('nexus-brawl', expectedCtrlGen) ||
+          activelyComputingMoveRef.current !== null
         ) {
           return;
         }
@@ -1031,17 +1143,37 @@ export function EngineBrawlView({
         }
 
         const turnColor = st.turn;
+        if (!canSideExecuteAutonomous('nexus-brawl', turnColor, expectedCtrlGen)) {
+          const snapWait = getAutonomousBoardSnapshot();
+          setThinkingColor(null);
+          setAutonomousActivityStatus(
+            'nexus-brawl',
+            `Waiting for manual ${turnColor === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(snapWait.controlledSide)})`
+          );
+          return;
+        }
+
+        const startFenSnapshot = stateToFen(st);
         const activeBot = turnColor === 'w' ? whiteBotRef.current : blackBotRef.current;
         const oppBot = turnColor === 'w' ? blackBotRef.current : whiteBotRef.current;
         const rawThinkMs = turnColor === 'w' ? whiteThinkMsRef.current : blackThinkMsRef.current;
-        const thinkMs = effectiveThinkMsForSpeed(rawThinkMs, gameSpeedRef.current);
-        const maxDepth = turnColor === 'w' ? whiteDepthCapRef.current : blackDepthCapRef.current;
+        const activeSpeed = reactionSpeedRef.current;
+        const speedTuning = speedToEngineTuning(rawThinkMs, activeSpeed);
+        const userDepthCap = turnColor === 'w' ? whiteDepthCapRef.current : blackDepthCapRef.current;
+        const maxDepth =
+          userDepthCap > 0 && speedTuning.maxDepthCap > 0
+            ? Math.min(userDepthCap, speedTuning.maxDepthCap)
+            : userDepthCap > 0
+              ? userDepthCap
+              : speedTuning.maxDepthCap;
         const activeIdentity = getBrawlCharacterIdentity(activeBot);
 
         setThinkingColor(turnColor);
-        setLiveTelemetry(null);
+        if (activeSpeed !== 'instant') {
+          setLiveTelemetry(null);
+          setAutonomousActivityStatus('nexus-brawl', `${activeBot.name} calculating move...`);
+        }
         activelyComputingMoveRef.current = turnColor;
-        setAutonomousActivityStatus('nexus-brawl', `${activeBot.name} calculating move...`);
 
         const moveStartedAt = performance.now();
         let outcome;
@@ -1050,29 +1182,32 @@ export function EngineBrawlView({
             side: turnColor,
             sideConfig: {
               bot: activeBot,
-              thinkTimeMs: thinkMs,
+              thinkTimeMs: speedTuning.thinkTimeMs,
               maxDepth,
+              bookDelayMs: speedTuning.bookDelayMs,
             },
             opponentIsInfinit: isInfinitBot(oppBot),
-            fen: stateToFen(st),
+            fen: startFenSnapshot,
             moveHistoryUci: movesRef.current.map((m) => m.uci),
             capabilities,
-            onProgress: (snap) => {
-              if (epoch !== battleEpochRef.current) return;
-              if (!canBoardExecuteAutonomous('nexus-brawl', expectedCtrlGen)) return;
-              setLiveTelemetry({
-                depth: snap.depth || 0,
-                nps: snap.nps || 0,
-                source: snap.source,
-              });
-            },
+            onProgress:
+              activeSpeed === 'instant'
+                ? undefined
+                : (snap) => {
+                    if (epoch !== battleEpochRef.current) return;
+                    if (!canSideExecuteAutonomous('nexus-brawl', turnColor, expectedCtrlGen)) return;
+                    setLiveTelemetry({
+                      depth: snap.depth || 0,
+                      nps: snap.nps || 0,
+                      source: snap.source,
+                    });
+                  },
           });
         } catch {
           if (activelyComputingMoveRef.current === turnColor) {
             activelyComputingMoveRef.current = null;
           }
           if (epoch !== battleEpochRef.current) return;
-          // If paused or aborted cleanly, do not finalize or crash
           return;
         }
         if (activelyComputingMoveRef.current === turnColor) {
@@ -1080,14 +1215,32 @@ export function EngineBrawlView({
         }
 
         if (
+          scheduleToken !== turnScheduleTokenRef.current ||
           epoch !== battleEpochRef.current ||
           battleStatusRef.current !== 'RUNNING' ||
-          !canBoardExecuteAutonomous('nexus-brawl', expectedCtrlGen)
+          !canSideExecuteAutonomous('nexus-brawl', turnColor, expectedCtrlGen) ||
+          liveStateRef.current.turn !== turnColor ||
+          stateToFen(liveStateRef.current) !== startFenSnapshot
         ) {
+          setThinkingColor(null);
           return;
         }
 
-        const elapsedMs = Math.max(40, Math.round(performance.now() - moveStartedAt));
+        const legalNow = generateLegalMoves(st);
+        const verifiedMove = legalNow.find(
+          (cand) =>
+            cand.fr === outcome.move.fr &&
+            cand.fc === outcome.move.fc &&
+            cand.tr === outcome.move.tr &&
+            cand.tc === outcome.move.tc &&
+            cand.promo === outcome.move.promo
+        );
+        if (!verifiedMove) {
+          setThinkingColor(null);
+          return;
+        }
+
+        const elapsedMs = Math.max(15, Math.round(performance.now() - moveStartedAt));
         const tc = selectedTimeControlRef.current;
         if (!tc.untimed) {
           const remainingAfterThink = Math.max(0, clocksRef.current[turnColor] - elapsedMs);
@@ -1110,7 +1263,7 @@ export function EngineBrawlView({
           else setBlackClockMs(updatedClock);
         }
 
-        const mv = outcome.move;
+        const mv = verifiedMove;
         const capturedPiece = st.board[mv.tr][mv.tc];
         const nextState = applyMove(st, mv);
         const san = toAlgebraic(st, mv, nextState);
@@ -1137,26 +1290,15 @@ export function EngineBrawlView({
 
         movesRef.current = [...movesRef.current, record];
         const plyNumber = movesRef.current.length;
+        const runId = matchRunIdRef.current;
 
-        // Verified eval after the move
+        // Commit board & UI state immediately so refs and visible board never diverge
         const evalBefore = evalRef.current;
-        let evalAfter: { scoreCp: number | null; mateIn: number | null } = {
-          scoreCp: outcome.scoreCp,
-          mateIn: outcome.mateIn,
-        };
-        let bestLineSan = outcome.bestLineSan;
-        if (evalAfter.scoreCp === null && evalAfter.mateIn === null) {
-          const refEval = await brawlEngine.evaluatePosition(nextFen);
-          if (
-            epoch !== battleEpochRef.current ||
-            battleStatusRef.current !== 'RUNNING' ||
-            !canBoardExecuteAutonomous('nexus-brawl', expectedCtrlGen)
-          ) {
-            return;
-          }
-          evalAfter = { scoreCp: refEval.scoreCp, mateIn: refEval.mateIn };
-          if (bestLineSan.length === 0) bestLineSan = refEval.bestLineSan;
-        }
+        const hasOutcomeEval = outcome.scoreCp !== null || outcome.mateIn !== null;
+        const evalAfter: { scoreCp: number | null; mateIn: number | null } = hasOutcomeEval
+          ? { scoreCp: outcome.scoreCp, mateIn: outcome.mateIn }
+          : { scoreCp: evalBefore.scoreCp, mateIn: evalBefore.mateIn };
+        const bestLineSan = outcome.bestLineSan;
         evalRef.current = evalAfter;
 
         setMoves([...movesRef.current]);
@@ -1166,6 +1308,28 @@ export function EngineBrawlView({
         setThinkingColor(null);
         setLiveTelemetry({ depth: outcome.depth, nps: outcome.nps, source: outcome.source });
         setAutonomousActivityStatus('nexus-brawl', `${activeBot.name} played ${san}`);
+
+        if (showLiveAnalysisRef.current && !hasOutcomeEval && reactionSpeedRef.current !== 'instant') {
+          void brawlEngine
+            .evaluatePosition(nextFen)
+            .then((refEval) => {
+              if (matchRunIdRef.current !== runId) return;
+              if (refEval.scoreCp === null && refEval.mateIn === null) return;
+              const resolvedEval = { scoreCp: refEval.scoreCp, mateIn: refEval.mateIn };
+              if (movesRef.current.length === plyNumber) {
+                evalRef.current = resolvedEval;
+              }
+              setEvalTimeline((prev) => {
+                if (plyNumber >= prev.length) return prev;
+                const next = [...prev];
+                next[plyNumber] = resolvedEval;
+                return next;
+              });
+            })
+            .catch(() => {
+              // Non-blocking eval patch failure
+            });
+        }
 
         if (capturedPiece || mv.enPassant) {
           setCaptureFlashSquare([mv.tr, mv.tc]);
@@ -1230,7 +1394,11 @@ export function EngineBrawlView({
         if (eventTags.includes('checkmate')) {
           setLastEventBanner(`CHECKMATE · ${activeBot.name} plays ${san}`);
         } else if (eventTags.includes('blunder')) {
-          setLastEventBanner(`EVAL SWING · ${san} (${formatEvalText(evalAfter.scoreCp, evalAfter.mateIn)})`);
+          setLastEventBanner(
+            showLiveAnalysisRef.current
+              ? `EVAL SWING · ${san} (${formatEvalText(evalAfter.scoreCp, evalAfter.mateIn)})`
+              : `BLUNDER ALERT · ${san}`
+          );
         } else if (eventTags.includes('comeback')) {
           setLastEventBanner(`COMEBACK TURNAROUND · ${san}`);
         } else if (eventTags.includes('check')) {
@@ -1250,12 +1418,11 @@ export function EngineBrawlView({
           eventTags.includes('heavy_capture');
         const pliesSinceDialogue = plyNumber - lastDialoguePlyRef.current;
 
-        const runId = matchRunIdRef.current;
         if (
           (isMajorEvent && pliesSinceDialogue >= 1) ||
           (plyNumber === 1) ||
           (plyNumber === 2) ||
-          (pliesSinceDialogue >= (gameSpeedRef.current === 'turbo' ? 5 : 3) &&
+          (pliesSinceDialogue >= (reactionSpeedRef.current === 'instant' ? 6 : 3) &&
             Math.random() < activeIdentity.talkativeness * 0.72)
         ) {
           // Alternate organically between mover & defender reaction
@@ -1302,7 +1469,7 @@ export function EngineBrawlView({
             fen: nextFen,
             evalBefore,
             evalAfter,
-            bestLineSan,
+            bestLineSan: showLiveAnalysisRef.current ? bestLineSan : [],
             eventTags,
           });
         }
@@ -1317,10 +1484,29 @@ export function EngineBrawlView({
           return;
         }
 
-        // Pacing delay governed by speed control
-        const interMoveDelay = speedToDelayMs(gameSpeedRef.current);
-        scheduleNextEngineTurn(epoch, interMoveDelay, expectedCtrlGen);
-      }, delayMs);
+        // Pacing delay governed immediately by reactionSpeedRef; never block on animations or audio
+        if (canSideExecuteAutonomous('nexus-brawl', nextState.turn, expectedCtrlGen)) {
+          const interMoveDelay = speedToDelayMs(reactionSpeedRef.current);
+          scheduleNextEngineTurn(epoch, interMoveDelay, expectedCtrlGen);
+        } else {
+          const snapAfter = getAutonomousBoardSnapshot();
+          setAutonomousActivityStatus(
+            'nexus-brawl',
+            `Waiting for manual ${nextState.turn === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(snapAfter.controlledSide)})`
+          );
+        }
+      };
+
+      if (delayMs <= 0) {
+        queueMicrotask(() => {
+          void executeTurnStep();
+        });
+      } else {
+        turnTimerRef.current = window.setTimeout(() => {
+          turnTimerRef.current = null;
+          void executeTurnStep();
+        }, delayMs);
+      }
     },
     [capabilities, finalizeCurrentGame, triggerDynamicDialogueAndVoice, triggerLiveCommentary]
   );
@@ -1355,6 +1541,7 @@ export function EngineBrawlView({
       overrideWhiteId?: string;
       overrideBlackId?: string;
       customStartFen?: string;
+      forceFresh?: boolean;
     }) => {
       const snap = getAutonomousBoardSnapshot();
       if (
@@ -1367,6 +1554,7 @@ export function EngineBrawlView({
 
       clearScheduledTimers();
       battleEpochRef.current += 1;
+      turnScheduleTokenRef.current += 1;
 
       const wId = opts?.overrideWhiteId || whiteBotRef.current.id;
       const bId = opts?.overrideBlackId || blackBotRef.current.id;
@@ -1375,10 +1563,18 @@ export function EngineBrawlView({
       whiteBotRef.current = wBot;
       blackBotRef.current = bBot;
 
-      const prepared = prepareFreshBoardState(opts?.customStartFen);
-      if (!prepared) return;
+      const shouldContinueLivePosition =
+        !opts?.forceFresh &&
+        !opts?.customStartFen &&
+        movesRef.current.length > 0 &&
+        !evaluateTerminalState(liveStateRef.current, posCountsRef.current).over;
 
-      if (!opts?.skipSeriesReset) {
+      const boardSnapshot = shouldContinueLivePosition
+        ? liveStateRef.current
+        : prepareFreshBoardState(opts?.customStartFen);
+      if (!boardSnapshot) return;
+
+      if (!shouldContinueLivePosition && !opts?.skipSeriesReset) {
         setSeriesGameIndex(1);
         setSeriesScores({
           p1BotId: wBot.id,
@@ -1398,7 +1594,18 @@ export function EngineBrawlView({
       setShowConfigDrawer(false);
       setBattleStatus('RUNNING');
       battleStatusRef.current = 'RUNNING';
-      scheduleNextEngineTurn(battleEpochRef.current, Math.min(280, speedToDelayMs(gameSpeedRef.current)), snap.generation);
+      if (canSideExecuteAutonomous('nexus-brawl', boardSnapshot.turn, snap.generation)) {
+        scheduleNextEngineTurn(
+          battleEpochRef.current,
+          speedToDelayMs(reactionSpeedRef.current) === 0 ? 0 : Math.min(80, speedToDelayMs(reactionSpeedRef.current)),
+          snap.generation
+        );
+      } else {
+        setAutonomousActivityStatus(
+          'nexus-brawl',
+          `Waiting for manual ${boardSnapshot.turn === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(snap.controlledSide)})`
+        );
+      }
     },
     [prepareFreshBoardState, scheduleNextEngineTurn]
   );
@@ -1406,10 +1613,13 @@ export function EngineBrawlView({
   const pauseBattleInternal = useCallback(() => {
     clearScheduledTimers();
     battleEpochRef.current += 1;
+    turnScheduleTokenRef.current += 1;
     activelyComputingMoveRef.current = null;
     brawlEngine.stopAll();
     brawlAudio.stopAmbience();
     setThinkingColor(null);
+    setBrawlSelectedSq(null);
+    setBrawlPendingPromo(null);
     setBattleStatus('PAUSED');
     battleStatusRef.current = 'PAUSED';
   }, []);
@@ -1423,18 +1633,33 @@ export function EngineBrawlView({
     }
     setBattleStatus('RUNNING');
     battleStatusRef.current = 'RUNNING';
-    scheduleNextEngineTurn(battleEpochRef.current, Math.min(160, speedToDelayMs(gameSpeedRef.current)), snap.generation);
+    const turnNow = liveStateRef.current.turn;
+    if (canSideExecuteAutonomous('nexus-brawl', turnNow, snap.generation)) {
+      scheduleNextEngineTurn(
+        battleEpochRef.current,
+        speedToDelayMs(reactionSpeedRef.current) === 0 ? 0 : Math.min(80, speedToDelayMs(reactionSpeedRef.current)),
+        snap.generation
+      );
+    } else {
+      setAutonomousActivityStatus(
+        'nexus-brawl',
+        `Waiting for manual ${turnNow === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(snap.controlledSide)})`
+      );
+    }
   }, [scheduleNextEngineTurn]);
 
   const stopBattleInternal = useCallback(() => {
     clearScheduledTimers();
     battleEpochRef.current += 1;
+    turnScheduleTokenRef.current += 1;
     activelyComputingMoveRef.current = null;
     brawlEngine.stopAll();
     brawlAudio.stopAmbience();
     brawlAudio.stopAllVoices();
     setThinkingColor(null);
     setLiveTelemetry(null);
+    setBrawlSelectedSq(null);
+    setBrawlPendingPromo(null);
     setActiveTournamentMatchId(null);
     setBattleStatus('IDLE');
     battleStatusRef.current = 'IDLE';
@@ -1444,11 +1669,25 @@ export function EngineBrawlView({
   useEffect(() => {
     const isThisBoard = autoCtrl.activeBoardId === 'nexus-brawl';
     if (isThisBoard && autoCtrl.controlState === 'SYSTEM_CONTROL') {
+      if (autoCtrl.controlledSide) {
+        setPendingSideChoice(autoCtrl.controlledSide);
+      }
       if (battleStatusRef.current === 'IDLE' || battleStatusRef.current === 'FINISHED') {
-        const pending = pendingStartOptsRef.current || undefined;
-        pendingStartOptsRef.current = null;
-        startArenaBattleInternal(pending);
+        const shouldContinueExisting =
+          resumeExistingOnGrantRef.current &&
+          battleStatusRef.current === 'IDLE' &&
+          movesRef.current.length > 0 &&
+          !resultBanner;
+        resumeExistingOnGrantRef.current = false;
+        if (shouldContinueExisting) {
+          resumeBattleInternal();
+        } else {
+          const pending = pendingStartOptsRef.current || undefined;
+          pendingStartOptsRef.current = null;
+          startArenaBattleInternal(pending);
+        }
       } else if (battleStatusRef.current === 'PAUSED') {
+        resumeExistingOnGrantRef.current = false;
         resumeBattleInternal();
       }
       return;
@@ -1463,15 +1702,25 @@ export function EngineBrawlView({
 
     if (!autoCtrl.pendingPromptBoardId) {
       pendingStartOptsRef.current = null;
+      resumeExistingOnGrantRef.current = false;
     }
     if (battleStatusRef.current === 'RUNNING' || battleStatusRef.current === 'PAUSED') {
+      if (
+        autoCtrl.pendingPromptBoardId === 'nexus-brawl' &&
+        movesRef.current.length > 0 &&
+        !resultBanner
+      ) {
+        resumeExistingOnGrantRef.current = true;
+      }
       stopBattleInternal();
     }
   }, [
     autoCtrl.activeBoardId,
     autoCtrl.controlState,
+    autoCtrl.controlledSide,
     autoCtrl.generation,
     autoCtrl.pendingPromptBoardId,
+    resultBanner,
     pauseBattleInternal,
     resumeBattleInternal,
     startArenaBattleInternal,
@@ -1483,14 +1732,38 @@ export function EngineBrawlView({
     overrideWhiteId?: string;
     overrideBlackId?: string;
     customStartFen?: string;
+    forceFresh?: boolean;
   }) {
     brawlAudio.unlockFromGesture();
+    resumeExistingOnGrantRef.current = false;
     pendingStartOptsRef.current = opts || {};
-    const outcome = requestBoardControl('nexus-brawl', 'BOT BRAWLS Arena');
+    const outcome = requestBoardControl('nexus-brawl', 'Engine Brawl Arena', pendingSideChoice);
     if (outcome === 'activated') {
       const pending = pendingStartOptsRef.current || undefined;
       pendingStartOptsRef.current = null;
       startArenaBattleInternal(pending);
+    }
+  }
+
+  function handleGrantControlFromSection() {
+    if (!pendingSideChoice) return;
+    brawlAudio.unlockFromGesture();
+    resumeExistingOnGrantRef.current = false;
+    pendingStartOptsRef.current = null;
+    const outcome = requestBoardControl('nexus-brawl', 'Engine Brawl Arena', pendingSideChoice);
+    if (outcome === 'activated') {
+      startArenaBattleInternal();
+    }
+  }
+
+  function handleSelectSideInSection(side: ControlledSide) {
+    setPendingSideChoice(side);
+    const snap = getAutonomousBoardSnapshot();
+    const isActiveOrPaused =
+      snap.activeBoardId === 'nexus-brawl' &&
+      (snap.controlState === 'SYSTEM_CONTROL' || snap.controlState === 'PAUSED');
+    if (isActiveOrPaused && snap.controlledSide !== side) {
+      requestSideChange('nexus-brawl', 'Engine Brawl Arena', side);
     }
   }
 
@@ -1500,7 +1773,7 @@ export function EngineBrawlView({
       pauseAutonomousControl('nexus-brawl');
       pauseBattleInternal();
     } else if (battleStatus === 'PAUSED') {
-      resumeAutonomousControl('nexus-brawl', 'BOT BRAWLS Arena');
+      resumeAutonomousControl('nexus-brawl', 'Engine Brawl Arena');
     }
   }
 
@@ -1509,20 +1782,30 @@ export function EngineBrawlView({
     takeBackBoardControl('nexus-brawl');
   }
 
-  function handleSelectGameSpeed(spd: GameSpeed) {
-    setGameSpeed(spd);
-    gameSpeedRef.current = spd;
+  function handleRevokeSystemControl() {
+    stopBattleInternal();
+    setPendingSideChoice(null);
+    revokeAutonomousControlPermission();
+  }
+
+  function handleSelectReactionSpeed(spd: ReactionSpeed) {
+    setReactionSpeed(spd);
+    reactionSpeedRef.current = spd;
     const nextDelay = speedToDelayMs(spd);
     setAutonomousSpeedMs(nextDelay);
+    const snap = getAutonomousBoardSnapshot();
     if (
       battleStatusRef.current === 'RUNNING' &&
       activelyComputingMoveRef.current === null &&
       turnTimerRef.current !== null &&
-      canBoardExecuteAutonomous('nexus-brawl', ctrlGenRef.current)
+      snap.activeBoardId === 'nexus-brawl' &&
+      snap.controlState === 'SYSTEM_CONTROL'
     ) {
+      const elapsed = Math.max(0, Date.now() - turnWaitStartedAtRef.current);
+      const remaining = Math.max(0, nextDelay - elapsed);
       window.clearTimeout(turnTimerRef.current);
       turnTimerRef.current = null;
-      scheduleNextEngineTurn(battleEpochRef.current, nextDelay, ctrlGenRef.current);
+      scheduleNextEngineTurn(battleEpochRef.current, remaining, snap.generation);
     }
   }
 
@@ -1662,6 +1945,191 @@ export function EngineBrawlView({
   const evalWhitePct = evalToWhitePercent(displayedEval.scoreCp, displayedEval.mateIn);
   const evalLabel = formatEvalText(displayedEval.scoreCp, displayedEval.mateIn);
 
+  const isThisBrawlActive =
+    autoCtrl.activeBoardId === 'nexus-brawl' &&
+    autoCtrl.permission === 'granted' &&
+    autoCtrl.controlState === 'SYSTEM_CONTROL';
+
+  const isThisBrawlPaused =
+    autoCtrl.activeBoardId === 'nexus-brawl' && autoCtrl.controlState === 'PAUSED';
+
+  const isHumanTurnInBrawl =
+    activeTab === 'arena' &&
+    !resultBanner &&
+    !isScrubbingHistory &&
+    !thinkingColor &&
+    !isThisBrawlPaused &&
+    (isThisBrawlActive
+      ? battleStatus === 'RUNNING' &&
+        autoCtrl.controlledSide !== null &&
+        !doesControlledSideMatchTurn(autoCtrl.controlledSide, displayedState.turn)
+      : battleStatus !== 'FINISHED');
+
+  const brawlLegalMoves = useMemo(() => {
+    if (!isHumanTurnInBrawl) return [];
+    return generateLegalMoves(displayedState);
+  }, [isHumanTurnInBrawl, displayedState]);
+
+  const brawlSelectedTargets = useMemo(() => {
+    if (!isHumanTurnInBrawl || !brawlSelectedSq) return [];
+    return brawlLegalMoves.filter(
+      (m) => m.fr === brawlSelectedSq[0] && m.fc === brawlSelectedSq[1]
+    );
+  }, [isHumanTurnInBrawl, brawlSelectedSq, brawlLegalMoves]);
+
+  function commitManualBrawlMove(mv: Move) {
+    const snap = getAutonomousBoardSnapshot();
+    const isSystemRunningOnBrawl =
+      snap.activeBoardId === 'nexus-brawl' &&
+      snap.permission === 'granted' &&
+      snap.controlState === 'SYSTEM_CONTROL';
+
+    if (snap.activeBoardId === 'nexus-brawl' && snap.controlState === 'PAUSED') {
+      return;
+    }
+
+    const st = liveStateRef.current;
+    if (isSystemRunningOnBrawl && doesControlledSideMatchTurn(snap.controlledSide, st.turn)) {
+      return;
+    }
+
+    const legal = generateLegalMoves(st);
+    const verifiedMove = legal.find(
+      (cand) =>
+        cand.fr === mv.fr &&
+        cand.fc === mv.fc &&
+        cand.tr === mv.tr &&
+        cand.tc === mv.tc &&
+        cand.promo === mv.promo
+    );
+    if (!verifiedMove) return;
+
+    const moverColor = st.turn;
+    const tc = selectedTimeControlRef.current;
+    if (isSystemRunningOnBrawl && !tc.untimed && tc.incrementSec > 0) {
+      const updatedClock = clocksRef.current[moverColor] + tc.incrementSec * 1000;
+      clocksRef.current[moverColor] = updatedClock;
+      if (moverColor === 'w') setWhiteClockMs(updatedClock);
+      else setBlackClockMs(updatedClock);
+    }
+
+    const capturedPiece = st.board[verifiedMove.tr][verifiedMove.tc];
+    const nextState = applyMove(st, verifiedMove);
+    const san = toAlgebraic(st, verifiedMove, nextState);
+    const uci = moveToUci(verifiedMove);
+    const nextFen = stateToFen(nextState);
+    const nextKey = getPositionKey(nextState);
+
+    posCountsRef.current[nextKey] = (posCountsRef.current[nextKey] || 0) + 1;
+    liveStateRef.current = nextState;
+
+    const record: ChessMoveRecord = {
+      uci,
+      san,
+      fen: nextFen,
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      color: moverColor,
+      captured: capturedPiece?.type || (verifiedMove.enPassant ? 'p' : null),
+      castle: verifiedMove.castle || null,
+      promo: verifiedMove.promo || null,
+      isCheck: san.includes('+'),
+      isCheckmate: san.includes('#'),
+      playedAtMs: Date.now(),
+    };
+
+    movesRef.current = [...movesRef.current, record];
+    const prevEval = evalRef.current;
+
+    setMoves([...movesRef.current]);
+    setStatesTimeline((prev) => [...prev, nextState]);
+    setLastMovesTimeline((prev) => [...prev, verifiedMove]);
+    setEvalTimeline((prev) => [...prev, prevEval]);
+    setBrawlSelectedSq(null);
+    setBrawlPendingPromo(null);
+    setCaptureFlashSquare(
+      capturedPiece || verifiedMove.enPassant ? [verifiedMove.tr, verifiedMove.tc] : null
+    );
+    if (isSystemRunningOnBrawl) {
+      setAutonomousActivityStatus('nexus-brawl', `User played ${san}`);
+    }
+
+    const postTerm = evaluateTerminalState(nextState, posCountsRef.current);
+    const inChk = isInCheck(nextState.board, nextState.turn);
+    const moverBot = moverColor === 'w' ? whiteBotRef.current : blackBotRef.current;
+    const moverVoice = getBrawlCharacterIdentity(moverBot).voiceHierarchy;
+
+    if (postTerm.over && postTerm.termination === 'checkmate') {
+      brawlAudio.playCheckmate(moverVoice);
+    } else if (inChk) {
+      brawlAudio.playCheck(moverVoice);
+    } else if (verifiedMove.castle) {
+      brawlAudio.playCastle(moverVoice);
+    } else if (capturedPiece || verifiedMove.enPassant) {
+      brawlAudio.playCapture(moverVoice);
+    } else {
+      brawlAudio.playMove(moverVoice);
+    }
+
+    if (postTerm.over) {
+      finalizeCurrentGame({
+        result: postTerm.result || '1/2-1/2',
+        termination: postTerm.termination || 'stalemate',
+        winnerColor: postTerm.winnerColor,
+        label: postTerm.label || 'Game Over',
+      });
+      return;
+    }
+
+    if (
+      isSystemRunningOnBrawl &&
+      canSideExecuteAutonomous('nexus-brawl', nextState.turn, snap.generation)
+    ) {
+      const interMoveDelay = speedToDelayMs(reactionSpeedRef.current);
+      scheduleNextEngineTurn(battleEpochRef.current, interMoveDelay, snap.generation);
+    }
+  }
+
+  function handleBrawlSquareClick(r: number, c: number) {
+    if (!isHumanTurnInBrawl || brawlPendingPromo) return;
+    const matching = brawlSelectedTargets.filter((m) => m.tr === r && m.tc === c);
+    if (matching.length > 0) {
+      if (matching.length > 1 && matching[0].promo) {
+        setBrawlPendingPromo(matching);
+      } else {
+        commitManualBrawlMove(matching[0]);
+      }
+      return;
+    }
+    const piece = displayedState.board[r][c];
+    if (piece && piece.color === displayedState.turn) {
+      setBrawlSelectedSq([r, c]);
+    } else {
+      setBrawlSelectedSq(null);
+    }
+  }
+
+  function canBrawlDragPiece(r: number, c: number): boolean {
+    if (!isHumanTurnInBrawl || brawlPendingPromo) return false;
+    const piece = displayedState.board[r][c];
+    return Boolean(piece && piece.color === displayedState.turn);
+  }
+
+  function handleBrawlMoveDrop(fr: number, fc: number, tr: number, tc: number) {
+    if (!isHumanTurnInBrawl || brawlPendingPromo) return;
+    if (fr === tr && fc === tc) return;
+    const matching = brawlLegalMoves.filter(
+      (m) => m.fr === fr && m.fc === fc && m.tr === tr && m.tc === tc
+    );
+    if (matching.length > 0) {
+      if (matching.length > 1 && matching[0].promo) {
+        setBrawlPendingPromo(matching);
+      } else {
+        commitManualBrawlMove(matching[0]);
+      }
+    }
+  }
+
   // Move pairs for move-list table
   const movePairs = useMemo(() => {
     const pairs: Array<{
@@ -1710,6 +2178,12 @@ export function EngineBrawlView({
     const clockMs = side === 'w' ? whiteClockMs : blackClockMs;
     const sideLabel = side === 'w' ? 'WHITE' : 'BLACK';
     const isInf = isInfinitBot(bot);
+    const isBrawlBoardSelected =
+      autoCtrl.activeBoardId === 'nexus-brawl' &&
+      autoCtrl.permission === 'granted' &&
+      autoCtrl.controlledSide !== null;
+    const sideIsSystemControlled =
+      isBrawlBoardSelected && doesControlledSideMatchTurn(autoCtrl.controlledSide, side);
 
     return (
       <div
@@ -1733,7 +2207,7 @@ export function EngineBrawlView({
               <BotAvatarSvg bot={bot} className={`${compact ? 'w-11 h-11' : 'w-13 h-13'} shrink-0`} />
             )}
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400">
                 <span
                   className={`inline-block h-2 w-2 rounded-xs border ${
                     side === 'w' ? 'bg-white border-slate-300' : 'bg-slate-900 border-slate-500'
@@ -1742,6 +2216,17 @@ export function EngineBrawlView({
                 <span>{sideLabel}</span>
                 <span>·</span>
                 <span className="text-violet-300 tabular-nums">{formatBotRating(bot)}</span>
+                {isBrawlBoardSelected && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold tracking-wider ${
+                      sideIsSystemControlled
+                        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                        : 'bg-slate-800 text-slate-300 border border-white/15'
+                    }`}
+                  >
+                    {sideIsSystemControlled ? 'SYSTEM' : 'MANUAL'}
+                  </span>
+                )}
               </div>
               <h3 className="font-display text-sm sm:text-base font-extrabold text-white truncate">
                 {bot.name}
@@ -2208,50 +2693,212 @@ export function EngineBrawlView({
           </div>
 
           {/* LIVE 3-COLUMN ARENA */}
-          <div className="grid grid-cols-1 xl:grid-cols-[270px_minmax(0,1fr)_370px] gap-5 items-start">
-            {/* LEFT PANEL: Bottom/Left Engine Card + Autonomous Control & Speed */}
+          <div className="grid grid-cols-1 xl:grid-cols-[315px_minmax(0,1fr)_350px] gap-5 items-start">
+            {/* LEFT PANEL: Dedicated SYSTEM CONTROL Section + Left Fighter Card */}
             <div className="space-y-4">
-              {renderFighterCard(leftSideColor)}
-
-              <AutonomousControlBar
-                boardId="nexus-brawl"
-                boardLabel="BOT BRAWLS Arena"
-                speedLabel={gameSpeed === 'turbo' ? 'Turbo' : `${gameSpeed}x`}
-                speedOptions={([0.5, 1, 2, 'turbo'] as const).map((spd) => ({
-                  label: spd === 'turbo' ? 'Turbo' : `${spd}x`,
-                  ms: speedToDelayMs(spd),
-                  active: gameSpeed === spd,
-                  onSelect: () => handleSelectGameSpeed(spd),
-                }))}
-                compact
-              />
-
-              {/* Quick Arena Toggles & Speed */}
-              <div className="rounded-2xl border border-white/10 bg-[#0D101B] p-4 space-y-3">
-                <div className="flex items-center justify-between text-xs font-bold text-white">
-                  <span className="flex items-center gap-1.5">
-                    <Zap className="h-3.5 w-3.5 text-amber-300" />
-                    <span>Match Speed</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-400">
-                    {gameSpeed === 'turbo' ? 'Turbo' : `${gameSpeed}x`}
+              {/* DEDICATED SYSTEM CONTROL SECTION */}
+              <section
+                aria-label="SYSTEM CONTROL"
+                data-brawl-system-control="true"
+                className={`rounded-2xl border p-4 space-y-3.5 transition-colors ${
+                  isThisBrawlActive
+                    ? 'border-emerald-400/50 bg-gradient-to-b from-[#0A1718] to-[#080B14] shadow-[0_0_28px_-12px_rgba(16,185,129,0.55)]'
+                    : isThisBrawlPaused
+                      ? 'border-amber-400/50 bg-gradient-to-b from-[#17130A] to-[#080B14]'
+                      : 'border-violet-400/35 bg-gradient-to-b from-[#101222] to-[#080B14]'
+                }`}
+              >
+                {/* Header & Control Status Badge */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${
+                        isThisBrawlActive
+                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                          : isThisBrawlPaused
+                            ? 'bg-amber-400'
+                            : 'bg-slate-400'
+                      }`}
+                    />
+                    <h2 className="font-display text-xs font-extrabold uppercase tracking-widest text-white">
+                      SYSTEM CONTROL
+                    </h2>
+                  </div>
+                  <span
+                    data-brawl-control-status={
+                      isThisBrawlActive
+                        ? 'SYSTEM CONTROL'
+                        : isThisBrawlPaused
+                          ? 'PAUSED'
+                          : 'USER CONTROL'
+                    }
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold tracking-wide ${
+                      isThisBrawlActive
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : isThisBrawlPaused
+                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                          : 'border-white/15 bg-[#070910] text-slate-200'
+                    }`}
+                  >
+                    {isThisBrawlActive
+                      ? 'SYSTEM CONTROL'
+                      : isThisBrawlPaused
+                        ? 'PAUSED'
+                        : 'USER CONTROL'}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {([0.5, 1, 2, 'turbo'] as const).map((spd) => (
-                    <button
-                      key={String(spd)}
-                      type="button"
-                      onClick={() => handleSelectGameSpeed(spd)}
-                      className={`rounded-lg border py-1.5 text-[11px] font-mono font-bold transition-colors ${
-                        gameSpeed === spd
-                          ? 'border-amber-400 bg-amber-500/20 text-white'
-                          : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
-                      }`}
+
+                {/* Live Telemetry Readout: Controlled Side & Activity */}
+                <div className="rounded-xl border border-white/10 bg-[#060810] px-3 py-2 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Current Controlled Side</span>
+                    <span
+                      data-brawl-controlled-side={
+                        (isThisBrawlActive || isThisBrawlPaused) && autoCtrl.controlledSide
+                          ? autoCtrl.controlledSide.toUpperCase()
+                          : 'NONE'
+                      }
+                      className="font-mono font-extrabold text-cyan-200"
                     >
-                      {spd === 'turbo' ? 'Turbo' : `${spd}x`}
+                      {(isThisBrawlActive || isThisBrawlPaused) && autoCtrl.controlledSide
+                        ? autoCtrl.controlledSide.toUpperCase()
+                        : 'Not Selected'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {isThisBrawlActive || isThisBrawlPaused
+                      ? autoCtrl.activityStatus
+                      : 'User in manual control — pick a side and grant control'}
+                  </div>
+                </div>
+
+                {/* Side Selection (Never auto-selected) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-white">
+                      Which side should the system play?
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Which side should the system play?">
+                    {SIDE_SELECTION_OPTIONS.map((opt) => {
+                      const activeSide =
+                        isThisBrawlActive || isThisBrawlPaused
+                          ? autoCtrl.controlledSide === opt.id
+                          : pendingSideChoice === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={activeSide}
+                          data-brawl-side={opt.id}
+                          onClick={() => handleSelectSideInSection(opt.id)}
+                          title={opt.description}
+                          className={`rounded-xl border px-2 py-2 text-center transition-colors ${
+                            activeSide
+                              ? 'border-emerald-400 bg-emerald-500/20 text-white shadow-[0_0_16px_-8px_rgba(16,185,129,0.75)]'
+                              : 'border-white/10 bg-[#070910] text-slate-300 hover:border-violet-400/45'
+                          }`}
+                        >
+                          <div className="font-mono text-[11px] font-extrabold">{opt.label}</div>
+                          <div className="text-[9px] text-slate-400 leading-tight mt-0.5">
+                            {opt.id === 'white'
+                              ? 'White only'
+                              : opt.id === 'black'
+                                ? 'Black only'
+                                : 'Both sides'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Primary Permission & Lifecycle Buttons */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={isThisBrawlActive || isThisBrawlPaused || !pendingSideChoice}
+                    onClick={handleGrantControlFromSection}
+                    className="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/20 disabled:text-slate-400 disabled:cursor-not-allowed px-3 py-2 text-xs font-extrabold text-slate-950 transition-colors"
+                  >
+                    {isThisBrawlActive || isThisBrawlPaused
+                      ? `Grant Control (${autoCtrl.controlledSide?.toUpperCase() || 'ACTIVE'})`
+                      : pendingSideChoice
+                        ? 'Grant Control'
+                        : 'Grant Control (Select Side First)'}
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!isThisBrawlActive}
+                      onClick={() => {
+                        pauseAutonomousControl('nexus-brawl');
+                        pauseBattleInternal();
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-35 disabled:cursor-not-allowed px-2.5 py-1.5 text-[11px] font-bold text-amber-100"
+                    >
+                      <Pause className="h-3 w-3" />
+                      <span>Pause</span>
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      disabled={!isThisBrawlPaused}
+                      onClick={() => resumeAutonomousControl('nexus-brawl', 'Engine Brawl Arena')}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-35 disabled:cursor-not-allowed px-2.5 py-1.5 text-[11px] font-bold text-emerald-100"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      <span>Resume</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isThisBrawlActive && !isThisBrawlPaused}
+                      onClick={handleStopBattle}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-400/40 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 disabled:cursor-not-allowed px-2.5 py-1.5 text-[11px] font-bold text-rose-100"
+                    >
+                      <span>Take Back Control</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={autoCtrl.permission !== 'granted' && !isThisBrawlActive && !isThisBrawlPaused}
+                      onClick={handleRevokeSystemControl}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#070910] hover:border-rose-400/45 hover:text-rose-200 disabled:opacity-35 disabled:cursor-not-allowed px-2.5 py-1.5 text-[11px] font-bold text-slate-200"
+                    >
+                      <span>Revoke Permission</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Reaction Speed Selector */}
+                <div className="space-y-1.5 pt-1 border-t border-white/10">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="flex items-center gap-1 font-bold text-white">
+                      <Zap className="h-3.5 w-3.5 text-cyan-300" />
+                      <span>Reaction Speed</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-cyan-300 uppercase">
+                      {reactionSpeed}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {REACTION_SPEED_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-brawl-speed={opt.id}
+                        onClick={() => handleSelectReactionSpeed(opt.id)}
+                        title={opt.sub}
+                        className={`rounded-lg border py-1.5 px-1 text-[10px] font-bold transition-colors ${
+                          reactionSpeed === opt.id
+                            ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                            : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Quick Voice & Chat Toggles */}
@@ -2292,7 +2939,9 @@ export function EngineBrawlView({
                     Broadcast: {audioSettings.liveCommentaryEnabled ? 'On' : 'Off'}
                   </button>
                 </div>
-              </div>
+              </section>
+
+              {renderFighterCard(leftSideColor)}
 
               {/* Dual INFINIT Core Info */}
               {(isInfinitBot(whiteBot) || isInfinitBot(blackBot)) && (
@@ -2339,26 +2988,48 @@ export function EngineBrawlView({
 
               {/* Eval Bar + Chessboard */}
               <div className="flex items-stretch justify-center gap-3">
-                {/* Live Evaluation Bar */}
-                <div className="w-7 sm:w-8 rounded-xl border border-white/15 bg-[#090B14] overflow-hidden flex flex-col justify-between select-none shrink-0">
-                  <div className="flex-1 relative w-full bg-[#181B2C] flex flex-col justify-end">
-                    <div
-                      style={{ height: `${flipped ? 100 - evalWhitePct : evalWhitePct}%` }}
-                      className={`w-full transition-all duration-300 ${
-                        flipped ? 'bg-[#1D2235]' : 'bg-[#ECE9DF]'
-                      }`}
-                    />
-                    <span
-                      className={`absolute inset-x-0 text-center font-mono text-[9px] font-extrabold tabular-nums ${
-                        evalWhitePct >= 50
-                          ? 'bottom-1.5 text-slate-950'
-                          : 'top-1.5 text-slate-100'
-                      }`}
+                {/* Live Evaluation Bar — hidden unless explicitly requested by user */}
+                {showLiveAnalysis ? (
+                  <div className="w-8 sm:w-9 rounded-xl border border-white/15 bg-[#090B14] overflow-hidden flex flex-col justify-between select-none shrink-0">
+                    <div className="flex-1 relative w-full bg-[#181B2C] flex flex-col justify-end">
+                      <div
+                        style={{ height: `${flipped ? 100 - evalWhitePct : evalWhitePct}%` }}
+                        className={`w-full transition-all duration-300 ${
+                          flipped ? 'bg-[#1D2235]' : 'bg-[#ECE9DF]'
+                        }`}
+                      />
+                      <span
+                        className={`absolute inset-x-0 text-center font-mono text-[9px] font-extrabold tabular-nums ${
+                          evalWhitePct >= 50
+                            ? 'bottom-1.5 text-slate-950'
+                            : 'top-1.5 text-slate-100'
+                        }`}
+                      >
+                        {evalLabel}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowLiveAnalysis(false)}
+                      title="Hide live evaluation"
+                      className="border-t border-white/10 bg-[#070910] hover:bg-white/10 py-1 text-[9px] font-mono font-bold text-slate-400 hover:text-white"
                     >
-                      {evalLabel}
-                    </span>
+                      HIDE
+                    </button>
                   </div>
-                </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowLiveAnalysis(true)}
+                    title="Request live position evaluation"
+                    className="w-8 sm:w-9 rounded-xl border border-white/10 bg-[#090B14] hover:border-violet-400/45 flex flex-col items-center justify-center gap-2 text-slate-400 hover:text-violet-200 transition-colors shrink-0"
+                  >
+                    <Microscope className="h-3.5 w-3.5" />
+                    <span className="[writing-mode:vertical-rl] rotate-180 font-mono text-[9px] font-bold uppercase tracking-wider">
+                      Eval
+                    </span>
+                  </button>
+                )}
 
                 {/* Main Chessboard */}
                 <div className="flex-1 max-w-[600px]">
@@ -2366,7 +3037,16 @@ export function EngineBrawlView({
                     gameState={displayedState}
                     config={chessPrefs}
                     orientation={flipped ? 'b' : 'w'}
-                    interactive={false}
+                    interactive={isHumanTurnInBrawl}
+                    selected={isHumanTurnInBrawl ? brawlSelectedSq : null}
+                    legalTargets={isHumanTurnInBrawl ? brawlSelectedTargets : []}
+                    pendingPromo={isHumanTurnInBrawl ? brawlPendingPromo : null}
+                    onSelectPromo={(mv) => commitManualBrawlMove(mv)}
+                    onCancelPromo={() => setBrawlPendingPromo(null)}
+                    onSquareClick={handleBrawlSquareClick}
+                    onMoveDrop={handleBrawlMoveDrop}
+                    canDragPiece={canBrawlDragPiece}
+                    onDragStartSquare={(r, c) => setBrawlSelectedSq([r, c])}
                     lastMove={displayedLastMove}
                     captureFlashSquare={isScrubbingHistory ? null : captureFlashSquare}
                     maxWidthClass="max-w-[600px]"
@@ -2443,7 +3123,7 @@ export function EngineBrawlView({
 
                   <button
                     type="button"
-                    onClick={() => startArenaBattle({ skipSeriesReset: true })}
+                    onClick={() => startArenaBattle({ skipSeriesReset: true, forceFresh: true })}
                     title="Restart current game"
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#070910] hover:border-white/30 px-3 py-2 text-xs font-semibold text-slate-200 whitespace-nowrap"
                   >
@@ -2672,9 +3352,11 @@ export function EngineBrawlView({
                               <span className="text-amber-300 font-bold">
                                 AI Broadcast · Ply {entry.ply} ({entry.moveSan})
                               </span>
-                              <span className="text-emerald-300 tabular-nums">
-                                Eval: {entry.verifiedEvalLabel}
-                              </span>
+                              {showLiveAnalysis && (
+                                <span className="text-emerald-300 tabular-nums">
+                                  Eval: {entry.verifiedEvalLabel}
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs font-bold text-white">{entry.headline}</div>
                             <p className="text-xs text-slate-300 leading-relaxed">

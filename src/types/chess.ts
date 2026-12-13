@@ -366,6 +366,7 @@ export interface BrawlSideConfig {
   bot: ChessBotProfile;
   thinkTimeMs: number;
   maxDepth: number; // 0 = bot default / unrestricted
+  bookDelayMs?: number;
   threads?: number;
   hashMb?: number;
 }

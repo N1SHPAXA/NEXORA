@@ -18,6 +18,7 @@ interface Props {
   isAuthed: boolean;
   selectedBot: ChessBotProfile | null;
   playerColor: 'w' | 'b';
+  defaultPlayMode?: 'ai' | 'local';
   timeControlId: string;
   initialFen?: string | null;
   isExperimental?: boolean;
@@ -37,6 +38,7 @@ export function ChessVoidView({
   isAuthed,
   selectedBot,
   playerColor,
+  defaultPlayMode,
   timeControlId,
   initialFen = null,
   isExperimental = false,
@@ -170,6 +172,7 @@ export function ChessVoidView({
           isAuthed={isAuthed}
           selectedBot={selectedBot}
           defaultPlayerColor={playerColor}
+          defaultPlayMode={defaultPlayMode}
           defaultTimeControlId={timeControlId}
           autoStartBot={Boolean(selectedBot || initialFen)}
           initialFen={initialFen}

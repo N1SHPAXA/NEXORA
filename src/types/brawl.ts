@@ -95,7 +95,7 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   timeControlClass: 'blitz',
   responseBudgetMs: 500,
   customBudgetMs: 1200,
-  highlightMode: 'best_move',
+  highlightMode: 'none',
   autoDetectBoard: true,
   autoSync: true,
   showNotification: true,

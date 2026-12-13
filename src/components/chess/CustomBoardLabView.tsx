@@ -16,25 +16,50 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  applyMove,
   cloneChessState,
   createInitialChessState,
+  evaluateTerminalState,
   fenToState,
+  generateLegalMoves,
+  getPositionKey,
+  parseUciMove,
   stateToFen,
+  toAlgebraic,
   type ChessState,
   type Color,
+  type Move,
   type Piece,
   type PieceType,
 } from '../../../shared/chessRules';
 import {
   CUSTOM_BOARD_PRESETS,
+  applyExperimentalMove,
   classifyCustomPosition,
+  countPieces,
   createEmptyChessState,
+  evaluateExperimentalTerminal,
+  generateExperimentalMoves,
   mirrorBoardVertical,
+  pickExperimentalAiMove,
   swapBoardColors,
+  toExperimentalAlgebraic,
 } from '../../../shared/experimentalChess';
 import { CHESS_BOTS, INFINIT_ENTITY, getBotById } from '../../data/chessBots';
 import { arcadeAudio } from '../../engine/arcadeAudio';
+import { pickFallbackAiMove } from '../../engine/chessEngine';
+import { stockfishService } from '../../engine/stockfishService';
 import { apiRequest } from '../../services/api';
+import {
+  canSideExecuteAutonomous,
+  disconnectBoardController,
+  doesControlledSideMatchTurn,
+  formatControlledSideLabel,
+  registerBoardCleanup,
+  setAutonomousActivityStatus,
+  setAutonomousSpeedMs,
+  useAutonomousBoardControl,
+} from '../../services/autonomousBoardController';
 import { useChessPreferences } from '../../services/chessPreferences';
 import {
   NO_TIME_CONTROL,
@@ -42,9 +67,12 @@ import {
   type ChessBotProfile,
   type CustomPositionRecord,
 } from '../../types/chess';
+import { AutonomousControlBar } from '../AutonomousControlBar';
 import { useToast } from '../ToastContext';
 import { resolveBoardFrameStyle, resolveBoardTheme } from './BoardThemes';
 import { ChessPieceSvg } from './ChessPieceSvg';
+
+const LAB_BOARD_ID = 'nexus-custom-lab';
 
 const GUEST_STORAGE_KEY = 'nexus_guest_custom_positions';
 const FILES = 'abcdefgh';
@@ -91,6 +119,7 @@ function readGuestPositions(): CustomPositionRecord[] {
 export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }: Props) {
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
+  const autoCtrl = useAutonomousBoardControl();
   const theme = resolveBoardTheme(prefs);
   const frame = resolveBoardFrameStyle(prefs);
 
@@ -112,6 +141,26 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
   const [playerSide, setPlayerSide] = useState<'w' | 'b' | 'random'>('w');
   const [timeControlId, setTimeControlId] = useState<string>('5+0');
 
+  // Autonomous Sandbox Play state
+  const [labSpeedMs, setLabSpeedMs] = useState<number>(500);
+  const labSpeedMsRef = useRef<number>(labSpeedMs);
+  labSpeedMsRef.current = labSpeedMs;
+  const [selectedSq, setSelectedSq] = useState<[number, number] | null>(null);
+  const [lastMove, setLastMove] = useState<Move | null>(null);
+  const [labMoveHistory, setLabMoveHistory] = useState<string[]>([]);
+  const [labResult, setLabResult] = useState<string | null>(null);
+  const [labThinking, setLabThinking] = useState<boolean>(false);
+  const labPosCountsRef = useRef<Record<string, number>>({});
+  const initialLabKingsRef = useRef<{ w: boolean; b: boolean } | null>(null);
+  const autoSeqRef = useRef<number>(0);
+  const activeWaitRef = useRef<{
+    startedAtMs: number;
+    selectionBeatMs: number;
+    timerId: number | null;
+    resolved: boolean;
+    resolve: () => void;
+  } | null>(null);
+
   // Saved setups
   const [savedPositions, setSavedPositions] = useState<CustomPositionRecord[]>([]);
   const [savingSetup, setSavingSetup] = useState(false);
@@ -125,6 +174,87 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
 
   const analysis = useMemo(() => classifyCustomPosition(boardState), [boardState]);
   const currentFen = useMemo(() => stateToFen(boardState), [boardState]);
+  const selectedBotProfile = useMemo(
+    () => getBotById(selectedBotId) || CHESS_BOTS.find((b) => b.id === 'bot_tactician_1150') || CHESS_BOTS[0],
+    [selectedBotId]
+  );
+  const selectedBotRef = useRef(selectedBotProfile);
+  selectedBotRef.current = selectedBotProfile;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+
+  const isSystemControllingLab =
+    autoCtrl.permission === 'granted' &&
+    autoCtrl.activeBoardId === LAB_BOARD_ID &&
+    autoCtrl.controlState === 'SYSTEM_CONTROL';
+
+  const isLabControllerConnected =
+    autoCtrl.permission === 'granted' &&
+    autoCtrl.activeBoardId === LAB_BOARD_ID &&
+    (autoCtrl.controlState === 'SYSTEM_CONTROL' || autoCtrl.controlState === 'PAUSED');
+
+  const isLabTurnAuthorized =
+    isSystemControllingLab &&
+    doesControlledSideMatchTurn(autoCtrl.controlledSide, boardState.turn);
+
+  const isLabAwaitingManualMove =
+    isSystemControllingLab &&
+    !labResult &&
+    autoCtrl.controlledSide !== null &&
+    !doesControlledSideMatchTurn(autoCtrl.controlledSide, boardState.turn);
+
+  const labManualLegalMoves = useMemo(() => {
+    if (!isLabAwaitingManualMove) return [];
+    return analysis.mode === 'experimental'
+      ? generateExperimentalMoves(boardState)
+      : generateLegalMoves(boardState);
+  }, [isLabAwaitingManualMove, analysis.mode, boardState]);
+
+  const labSelectedTargets = useMemo(() => {
+    if (!selectedSq || !isLabAwaitingManualMove) return [];
+    return labManualLegalMoves.filter((m) => m.fr === selectedSq[0] && m.fc === selectedSq[1]);
+  }, [selectedSq, isLabAwaitingManualMove, labManualLegalMoves]);
+
+  function resetLabPlayProgress(baseState?: ChessState) {
+    autoSeqRef.current += 1;
+    if (activeWaitRef.current?.timerId != null) {
+      window.clearTimeout(activeWaitRef.current.timerId);
+      activeWaitRef.current = null;
+    }
+    setSelectedSq(null);
+    setLastMove(null);
+    setLabMoveHistory([]);
+    setLabResult(null);
+    setLabThinking(false);
+    initialLabKingsRef.current = null;
+    labPosCountsRef.current = baseState ? { [getPositionKey(baseState)]: 1 } : {};
+  }
+
+  function handleSelectLabSpeed(nextMs: number) {
+    setLabSpeedMs(nextMs);
+    labSpeedMsRef.current = nextMs;
+    setAutonomousSpeedMs(nextMs);
+
+    const pending = activeWaitRef.current;
+    if (pending && !pending.resolved) {
+      const nextPreDelay = Math.max(0, nextMs - pending.selectionBeatMs);
+      const elapsed = Math.max(0, Date.now() - pending.startedAtMs);
+      const remaining = Math.max(0, nextPreDelay - elapsed);
+      if (pending.timerId !== null) {
+        window.clearTimeout(pending.timerId);
+      }
+      pending.timerId = window.setTimeout(() => {
+        if (!pending.resolved) {
+          pending.resolved = true;
+          pending.timerId = null;
+          if (activeWaitRef.current === pending) {
+            activeWaitRef.current = null;
+          }
+          pending.resolve();
+        }
+      }, remaining);
+    }
+  }
 
   useEffect(() => {
     setFenInput(currentFen);
@@ -133,9 +263,251 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
   useEffect(() => {
     if (initialFen) {
       const parsed = fenToState(initialFen);
-      if (parsed) setBoardState(parsed);
+      if (parsed) {
+        setBoardState(parsed);
+        resetLabPlayProgress(parsed);
+      }
     }
   }, [initialFen]);
+
+  useEffect(() => {
+    const unregister = registerBoardCleanup(LAB_BOARD_ID, () => {
+      autoSeqRef.current += 1;
+      if (activeWaitRef.current?.timerId != null) {
+        window.clearTimeout(activeWaitRef.current.timerId);
+        activeWaitRef.current = null;
+      }
+      stockfishService.stopActiveSearch();
+      setSelectedSq(null);
+      setLabThinking(false);
+    });
+    return () => {
+      unregister();
+      disconnectBoardController(LAB_BOARD_ID, 'Left Custom Board Lab');
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isLabControllerConnected) {
+      setLabThinking(false);
+      setSelectedSq(null);
+      if (autoCtrl.activeBoardId !== LAB_BOARD_ID) {
+        initialLabKingsRef.current = null;
+      }
+    } else if (initialLabKingsRef.current === null) {
+      const c = countPieces(boardState.board);
+      initialLabKingsRef.current = { w: c.whiteKings > 0, b: c.blackKings > 0 };
+      if (Object.keys(labPosCountsRef.current).length === 0) {
+        labPosCountsRef.current = { [getPositionKey(boardState)]: 1 };
+      }
+    }
+  }, [isLabControllerConnected, autoCtrl.activeBoardId, boardState]);
+
+  useEffect(() => {
+    if (!isSystemControllingLab || labResult) {
+      setLabThinking(false);
+      return;
+    }
+
+    if (!isLabTurnAuthorized) {
+      setLabThinking(false);
+      setAutonomousActivityStatus(
+        LAB_BOARD_ID,
+        `Waiting for manual ${boardState.turn === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(autoCtrl.controlledSide)})`
+      );
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++autoSeqRef.current;
+    const ctrlGen = autoCtrl.generation;
+    const turnAtStart = boardState.turn;
+    let selectionBeatTimer: number | null = null;
+
+    const stillAllowed = () =>
+      !cancelled &&
+      seq === autoSeqRef.current &&
+      canSideExecuteAutonomous(LAB_BOARD_ID, turnAtStart, ctrlGen);
+
+    const runSandboxTurn = async () => {
+      const snapshot = boardState;
+      const posAnalysis = classifyCustomPosition(snapshot);
+      if (!posAnalysis.canPlay) {
+        setLabResult(posAnalysis.reason);
+        disconnectBoardController(LAB_BOARD_ID, posAnalysis.reason);
+        return;
+      }
+
+      const hadKings =
+        initialLabKingsRef.current ||
+        (() => {
+          const c = countPieces(snapshot.board);
+          const derived = { w: c.whiteKings > 0, b: c.blackKings > 0 };
+          initialLabKingsRef.current = derived;
+          return derived;
+        })();
+
+      if (Object.keys(labPosCountsRef.current).length === 0) {
+        labPosCountsRef.current = { [getPositionKey(snapshot)]: 1 };
+      }
+
+      const expMode = posAnalysis.mode === 'experimental';
+      const termBefore = expMode
+        ? evaluateExperimentalTerminal(snapshot, labPosCountsRef.current, hadKings)
+        : evaluateTerminalState(snapshot, labPosCountsRef.current);
+
+      if (termBefore.over) {
+        const reason = termBefore.label || 'Position complete';
+        setLabResult(reason);
+        disconnectBoardController(LAB_BOARD_ID, reason);
+        return;
+      }
+
+      const legalPool = expMode
+        ? generateExperimentalMoves(snapshot)
+        : generateLegalMoves(snapshot);
+      if (legalPool.length === 0) {
+        setLabResult('No legal moves');
+        disconnectBoardController(LAB_BOARD_ID, 'No legal moves');
+        return;
+      }
+
+      const activeBot = selectedBotRef.current;
+      const initialSpeed = labSpeedMsRef.current;
+      const selectionBeatMs = Math.min(115, Math.floor(initialSpeed * 0.3));
+      const preDelayMs = Math.max(0, initialSpeed - selectionBeatMs);
+
+      setLabThinking(true);
+      setAutonomousActivityStatus(
+        LAB_BOARD_ID,
+        expMode
+          ? `Analyzing experimental rules (${activeBot.name})...`
+          : `Calculating standard chess move (${activeBot.name})...`
+      );
+
+      const delayPromise = new Promise<void>((resolve) => {
+        const handle = {
+          startedAtMs: Date.now(),
+          selectionBeatMs,
+          timerId: null as number | null,
+          resolved: false,
+          resolve,
+        };
+        handle.timerId = window.setTimeout(() => {
+          if (!handle.resolved) {
+            handle.resolved = true;
+            handle.timerId = null;
+            if (activeWaitRef.current === handle) {
+              activeWaitRef.current = null;
+            }
+            resolve();
+          }
+        }, preDelayMs);
+        activeWaitRef.current = handle;
+      });
+
+      const calcPromise = (async (): Promise<Move | null> => {
+        if (expMode) {
+          const picked = pickExperimentalAiMove(
+            snapshot,
+            activeBot.rating || 2200,
+            hadKings
+          );
+          return picked.move || legalPool[0] || null;
+        }
+
+        const fen = stateToFen(snapshot);
+        const picked = await stockfishService.getBotMove(fen, activeBot, [], {
+          isCustomStart: true,
+          targetResponseMs: Math.max(120, Math.min(1400, initialSpeed)),
+          maxResponseMs: Math.max(450, initialSpeed + 450),
+        });
+        if (!stillAllowed()) return null;
+        if (picked.uci && !picked.aborted) {
+          const parsed = parseUciMove(snapshot, picked.uci);
+          if (parsed) return parsed;
+        }
+        const fb = pickFallbackAiMove(snapshot, activeBot.rating || 1800);
+        return fb.move || legalPool[0] || null;
+      })();
+
+      const [pickedMove] = await Promise.all([calcPromise, delayPromise]);
+      if (!stillAllowed()) return;
+
+      const candidate = pickedMove || legalPool[0];
+      const exactLegal =
+        legalPool.find(
+          (cand) =>
+            cand.fr === candidate.fr &&
+            cand.fc === candidate.fc &&
+            cand.tr === candidate.tr &&
+            cand.tc === candidate.tc &&
+            cand.promo === candidate.promo
+        ) || legalPool[0];
+
+      if (!exactLegal) return;
+
+      if (selectionBeatMs > 0) {
+        const fromSq = `${FILES[exactLegal.fc]}${8 - exactLegal.fr}`;
+        const toSq = `${FILES[exactLegal.tc]}${8 - exactLegal.tr}`;
+        setSelectedSq([exactLegal.fr, exactLegal.fc]);
+        setAutonomousActivityStatus(LAB_BOARD_ID, `Moving ${fromSq} → ${toSq}`);
+        await new Promise<void>((resolve) => {
+          selectionBeatTimer = window.setTimeout(resolve, selectionBeatMs);
+        });
+        if (!stillAllowed()) return;
+      }
+
+      const nextState = expMode
+        ? applyExperimentalMove(snapshot, exactLegal)
+        : applyMove(snapshot, exactLegal);
+      const san = expMode
+        ? toExperimentalAlgebraic(snapshot, exactLegal)
+        : toAlgebraic(snapshot, exactLegal, nextState);
+      const captured = Boolean(snapshot.board[exactLegal.tr][exactLegal.tc] || exactLegal.enPassant);
+
+      if (prefsRef.current.soundEffects) {
+        if (exactLegal.castle) arcadeAudio.playChessCastle();
+        else if (captured) arcadeAudio.playChessCapture();
+        else arcadeAudio.playChessMove();
+      }
+
+      const nextKey = getPositionKey(nextState);
+      labPosCountsRef.current[nextKey] = (labPosCountsRef.current[nextKey] || 0) + 1;
+
+      setBoardState(nextState);
+      setLastMove(exactLegal);
+      setSelectedSq(null);
+      setLabMoveHistory((prev) => [...prev, san]);
+      setLabThinking(false);
+      setAutonomousActivityStatus(LAB_BOARD_ID, `Played ${san}`);
+
+      const termAfter = expMode
+        ? evaluateExperimentalTerminal(nextState, labPosCountsRef.current, hadKings)
+        : evaluateTerminalState(nextState, labPosCountsRef.current);
+      if (termAfter.over) {
+        const reason = termAfter.label || 'Position complete';
+        setLabResult(reason);
+        disconnectBoardController(LAB_BOARD_ID, reason);
+      }
+    };
+
+    const kickOffTimer = window.setTimeout(() => {
+      void runSandboxTurn();
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      autoSeqRef.current += 1;
+      window.clearTimeout(kickOffTimer);
+      if (activeWaitRef.current?.timerId != null) {
+        window.clearTimeout(activeWaitRef.current.timerId);
+        activeWaitRef.current = null;
+      }
+      if (selectionBeatTimer !== null) window.clearTimeout(selectionBeatTimer);
+      stockfishService.stopActiveSearch();
+    };
+  }, [isSystemControllingLab, isLabTurnAuthorized, autoCtrl.generation, autoCtrl.controlledSide, boardState, labResult]);
 
   useEffect(() => {
     if (!isAuthed) {
@@ -151,14 +523,17 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
   const cols = orientation === 'w' ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
 
   function updateSquare(r: number, c: number, piece: Piece | null) {
+    if (isSystemControllingLab) return;
     setBoardState((prev) => {
       const next = cloneChessState(prev);
       next.board[r][c] = piece ? { ...piece } : null;
+      resetLabPlayProgress(next);
       return next;
     });
   }
 
   function applyDropAtPoint(clientX: number, clientY: number, d: DragPayload) {
+    if (isSystemControllingLab) return;
     const grid = gridRef.current;
     if (!grid) return;
     const rect = grid.getBoundingClientRect();
@@ -195,6 +570,7 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
       } else if (d.piece) {
         next.board[tr][tc] = { ...d.piece };
       }
+      resetLabPlayProgress(next);
       return next;
     });
     if (prefs.soundEffects) arcadeAudio.playChessMove();
@@ -232,9 +608,66 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [Boolean(drag), orientation]);
+  }, [Boolean(drag), orientation, isSystemControllingLab]);
+
+  function executeLabManualMove(mv: Move) {
+    const expMode = analysis.mode === 'experimental';
+    const hadKings =
+      initialLabKingsRef.current ||
+      (() => {
+        const c = countPieces(boardState.board);
+        const derived = { w: c.whiteKings > 0, b: c.blackKings > 0 };
+        initialLabKingsRef.current = derived;
+        return derived;
+      })();
+    const nextState = expMode
+      ? applyExperimentalMove(boardState, mv)
+      : applyMove(boardState, mv);
+    const san = expMode
+      ? toExperimentalAlgebraic(boardState, mv)
+      : toAlgebraic(boardState, mv, nextState);
+    const captured = Boolean(boardState.board[mv.tr][mv.tc] || mv.enPassant);
+    if (prefs.soundEffects) {
+      if (mv.castle) arcadeAudio.playChessCastle();
+      else if (captured) arcadeAudio.playChessCapture();
+      else arcadeAudio.playChessMove();
+    }
+    const nextKey = getPositionKey(nextState);
+    labPosCountsRef.current[nextKey] = (labPosCountsRef.current[nextKey] || 0) + 1;
+    setBoardState(nextState);
+    setLastMove(mv);
+    setSelectedSq(null);
+    setLabMoveHistory((prev) => [...prev, san]);
+    setAutonomousActivityStatus(LAB_BOARD_ID, `User played ${san}`);
+
+    const termAfter = expMode
+      ? evaluateExperimentalTerminal(nextState, labPosCountsRef.current, hadKings)
+      : evaluateTerminalState(nextState, labPosCountsRef.current);
+    if (termAfter.over) {
+      const reason = termAfter.label || 'Position complete';
+      setLabResult(reason);
+      disconnectBoardController(LAB_BOARD_ID, reason);
+    }
+  }
 
   function handleSquareClick(r: number, c: number) {
+    if (isLabAwaitingManualMove) {
+      const matching = labSelectedTargets.filter((m) => m.tr === r && m.tc === c);
+      if (matching.length > 0) {
+        executeLabManualMove(matching[0]);
+        return;
+      }
+      const existing = boardState.board[r][c];
+      if (existing && existing.color === boardState.turn) {
+        if (prefs.soundEffects) arcadeAudio.playClick();
+        setSelectedSq([r, c]);
+      } else {
+        setSelectedSq(null);
+      }
+      return;
+    }
+
+    if (isSystemControllingLab) return;
     if (suppressClickRef.current) return;
     if (activeBrush.kind === 'erase') {
       updateSquare(r, c, null);
@@ -258,8 +691,11 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
   function loadPreset(presetId: string) {
     const preset = CUSTOM_BOARD_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
-    setBoardState(preset.build());
+    disconnectBoardController(LAB_BOARD_ID, `Loaded preset: ${preset.name}`);
+    const next = preset.build();
+    setBoardState(next);
     setSetupLabel(preset.name);
+    resetLabPlayProgress(next);
     if (prefs.soundEffects) arcadeAudio.playClick();
     pushToast(`Loaded preset: ${preset.name}`, 'info');
   }
@@ -326,6 +762,7 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
       pushToast(analysis.reason, 'error');
       return;
     }
+    disconnectBoardController(LAB_BOARD_ID, 'Launched custom match');
     const chosenColor: Color =
       playerSide === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : playerSide;
     const bot =
@@ -371,7 +808,14 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
           </button>
           <button
             type="button"
-            onClick={() => setBoardState((st) => swapBoardColors(st))}
+            onClick={() => {
+              disconnectBoardController(LAB_BOARD_ID, 'Swapped board colors');
+              setBoardState((st) => {
+                const next = swapBoardColors(st);
+                resetLabPlayProgress(next);
+                return next;
+              });
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#070910] hover:border-white/30 px-3.5 py-2 text-xs font-semibold text-white"
           >
             <ArrowLeftRight className="h-3.5 w-3.5 text-violet-300" />
@@ -379,7 +823,14 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
           </button>
           <button
             type="button"
-            onClick={() => setBoardState((st) => mirrorBoardVertical(st))}
+            onClick={() => {
+              disconnectBoardController(LAB_BOARD_ID, 'Mirrored board');
+              setBoardState((st) => {
+                const next = mirrorBoardVertical(st);
+                resetLabPlayProgress(next);
+                return next;
+              });
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#070910] hover:border-white/30 px-3.5 py-2 text-xs font-semibold text-white"
           >
             <Shuffle className="h-3.5 w-3.5 text-emerald-300" />
@@ -387,7 +838,12 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
           </button>
           <button
             type="button"
-            onClick={() => setBoardState(createInitialChessState())}
+            onClick={() => {
+              disconnectBoardController(LAB_BOARD_ID, 'Reset board');
+              const next = createInitialChessState();
+              setBoardState(next);
+              resetLabPlayProgress(next);
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#070910] hover:border-white/30 px-3.5 py-2 text-xs font-semibold text-white"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -395,7 +851,12 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
           </button>
           <button
             type="button"
-            onClick={() => setBoardState(createEmptyChessState())}
+            onClick={() => {
+              disconnectBoardController(LAB_BOARD_ID, 'Cleared board');
+              const next = createEmptyChessState();
+              setBoardState(next);
+              resetLabPlayProgress(next);
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 px-3.5 py-2 text-xs font-semibold text-rose-200"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -425,66 +886,11 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                     key={`b-${t}`}
                     type="button"
                     onClick={() => setActiveBrush({ kind: 'piece', piece })}
-                    onPointerDown={(e) => {
-                      if (e.button !== 0) return;
-                      setDrag({
-                        piece,
-                        fromSq: null,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        curX: e.clientX,
-                        curY: e.clientY,
-                        active: false,
-                      });
-                    }}
-                    title={`Place or drag Black ${t.toUpperCase()}`}
-                    className={`w-9 h-9 rounded-lg border flex items-center justify-center touch-none cursor-grab active:cursor-grabbing ${
-                      isSelected
-                        ? 'border-violet-400 bg-violet-500/25'
-                        : 'border-white/10 bg-[#070910] hover:border-white/25'
-                    }`}
-                  >
-                    <ChessPieceSvg color="b" type={t} pieceSet={prefs.pieceSet} className="w-7 h-7" />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 8x8 Editor Grid */}
-          <div
-            style={frame.style}
-            className="w-full max-w-[540px] mx-auto rounded-2xl border p-2.5 shadow-2xl select-none"
-          >
-            <div
-              ref={gridRef}
-              className="grid grid-cols-8 aspect-square w-full overflow-hidden rounded-xl border border-black/35 touch-none"
-            >
-              {rows.map((r) =>
-                cols.map((c) => {
-                  const piece = boardState.board[r][c];
-                  const isLight = (r + c) % 2 === 0;
-                  const sqColor = isLight ? theme.light : theme.dark;
-                  const sqPattern = isLight ? theme.lightPattern : theme.darkPattern;
-                  const isBeingDragged =
-                    drag?.active && drag.fromSq?.[0] === r && drag.fromSq?.[1] === c;
-
-                  const showRank = c === (orientation === 'w' ? 0 : 7);
-                  const showFile = r === (orientation === 'w' ? 7 : 0);
-
-                  return (
-                    <div
-                      key={`${r}-${c}`}
-                      onClick={() => handleSquareClick(r, c)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        updateSquare(r, c, null);
-                      }}
                       onPointerDown={(e) => {
-                        if (e.button !== 0 || !piece) return;
+                        if (e.button !== 0 || isSystemControllingLab) return;
                         setDrag({
                           piece,
-                          fromSq: [r, c],
+                          fromSq: null,
                           startX: e.clientX,
                           startY: e.clientY,
                           curX: e.clientX,
@@ -492,12 +898,93 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                           active: false,
                         });
                       }}
-                      style={{
-                        backgroundColor: sqColor,
-                        backgroundImage: sqPattern,
-                      }}
-                      className="relative flex items-center justify-center cursor-pointer"
+                      title={`Place or drag Black ${t.toUpperCase()}`}
+                      className={`w-9 h-9 rounded-lg border flex items-center justify-center touch-none cursor-grab active:cursor-grabbing ${
+                        isSelected
+                          ? 'border-violet-400 bg-violet-500/25'
+                          : 'border-white/10 bg-[#070910] hover:border-white/25'
+                      }`}
                     >
+                      <ChessPieceSvg color="b" type={t} pieceSet={prefs.pieceSet} className="w-7 h-7" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 8x8 Editor Grid */}
+            <div
+              style={frame.style}
+              className="w-full max-w-[540px] mx-auto rounded-2xl border p-2.5 shadow-2xl select-none"
+            >
+              <div
+                ref={gridRef}
+                data-nexus-board="true"
+                data-fen={currentFen}
+                data-board-context="custom_lab"
+                data-board-label={setupLabel.trim() || 'Custom Board Lab'}
+                className="grid grid-cols-8 aspect-square w-full overflow-hidden rounded-xl border border-black/35 touch-none"
+              >
+                {rows.map((r) =>
+                  cols.map((c) => {
+                    const piece = boardState.board[r][c];
+                    const isLight = (r + c) % 2 === 0;
+                    const sqColor = isLight ? theme.light : theme.dark;
+                    const sqPattern = isLight ? theme.lightPattern : theme.darkPattern;
+                    const isBeingDragged =
+                      drag?.active && drag.fromSq?.[0] === r && drag.fromSq?.[1] === c;
+                    const isSelectedSq = selectedSq?.[0] === r && selectedSq?.[1] === c;
+                    const isLegalTargetSq = labSelectedTargets.some((m) => m.tr === r && m.tc === c);
+                    const isLastMoveSq =
+                      lastMove !== null &&
+                      ((lastMove.fr === r && lastMove.fc === c) ||
+                        (lastMove.tr === r && lastMove.tc === c));
+
+                    const showRank = c === (orientation === 'w' ? 0 : 7);
+                    const showFile = r === (orientation === 'w' ? 7 : 0);
+
+                    return (
+                      <div
+                        key={`${r}-${c}`}
+                        onClick={() => handleSquareClick(r, c)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          if (!isSystemControllingLab) updateSquare(r, c, null);
+                        }}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || !piece || isSystemControllingLab) return;
+                          setDrag({
+                            piece,
+                            fromSq: [r, c],
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            curX: e.clientX,
+                            curY: e.clientY,
+                            active: false,
+                          });
+                        }}
+                        style={{
+                          backgroundColor: sqColor,
+                          backgroundImage: sqPattern,
+                        }}
+                        className="relative flex items-center justify-center cursor-pointer"
+                      >
+                        {(isSelectedSq || isLastMoveSq) && (
+                          <div
+                            className={`pointer-events-none absolute inset-0 ${
+                              isSelectedSq ? 'bg-cyan-400/35 ring-2 ring-inset ring-cyan-300/75' : 'bg-amber-400/25'
+                            }`}
+                          />
+                        )}
+                        {isLegalTargetSq && (
+                          <div
+                            className={`pointer-events-none absolute z-10 ${
+                              piece
+                                ? 'inset-1 rounded-full ring-2 ring-emerald-400/75'
+                                : 'h-3 w-3 rounded-full bg-emerald-400/70'
+                            }`}
+                          />
+                        )}
                       {showRank && (
                         <span
                           style={{ color: isLight ? theme.dark : theme.light }}
@@ -546,7 +1033,7 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                     type="button"
                     onClick={() => setActiveBrush({ kind: 'piece', piece })}
                     onPointerDown={(e) => {
-                      if (e.button !== 0) return;
+                      if (e.button !== 0 || isSystemControllingLab) return;
                       setDrag({
                         piece,
                         fromSq: null,
@@ -597,8 +1084,48 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
             </div>
           </div>
 
+          <AutonomousControlBar
+            boardId={LAB_BOARD_ID}
+            boardLabel={setupLabel.trim() || 'Custom Board Lab'}
+            speedLabel={`${(labSpeedMs / 1000).toFixed(labSpeedMs % 1000 === 0 ? 0 : 2)}s`}
+            speedOptions={[250, 500, 1000, 2000].map((ms) => ({
+              label: `${ms / 1000}s`,
+              ms,
+              active: labSpeedMs === ms,
+              onSelect: () => handleSelectLabSpeed(ms),
+            }))}
+            disabledReason={!analysis.canPlay ? analysis.reason : labResult}
+            compact
+          />
+
+          {(labMoveHistory.length > 0 || labResult || labThinking) && (
+            <div className="rounded-xl border border-white/10 bg-[#101320] p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-200">
+                  {labResult
+                    ? labResult
+                    : labThinking
+                      ? `Live Sandbox · ${analysis.mode === 'experimental' ? 'Experimental' : 'Standard'} Move ${Math.floor(labMoveHistory.length / 2) + 1}...`
+                      : `Sandbox Moves (${labMoveHistory.length})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => resetLabPlayProgress(boardState)}
+                  className="text-[11px] font-semibold text-cyan-300 hover:text-white"
+                >
+                  Clear Log
+                </button>
+              </div>
+              {labMoveHistory.length > 0 && (
+                <p className="font-mono text-[11px] text-slate-300 break-words leading-relaxed">
+                  {labMoveHistory.slice(-16).join(' · ')}
+                </p>
+              )}
+            </div>
+          )}
+
           <p className="text-[11px] text-slate-400 text-center">
-            Tip: Drag pieces directly from either tray onto any square, drag pieces off the board to remove them, or right-click a square to clear it.
+            Tip: Drag pieces directly from either tray onto any square, drag pieces off the board to remove them, or toggle Autonomous Play to test this position live.
           </p>
         </div>
 
@@ -685,9 +1212,14 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                     <button
                       key={c}
                       type="button"
-                      onClick={() =>
-                        setBoardState((prev) => ({ ...cloneChessState(prev), turn: c }))
-                      }
+                      onClick={() => {
+                        if (isSystemControllingLab) return;
+                        setBoardState((prev) => {
+                          const next = { ...cloneChessState(prev), turn: c };
+                          resetLabPlayProgress(next);
+                          return next;
+                        });
+                      }}
                       className={`rounded-lg border py-1.5 text-xs font-bold ${
                         boardState.turn === c
                           ? 'border-violet-400 bg-violet-500/20 text-white'
@@ -718,13 +1250,15 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                       <button
                         key={key}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          if (isSystemControllingLab) return;
                           setBoardState((prev) => {
                             const next = cloneChessState(prev);
                             next.castling[key] = !next.castling[key];
+                            resetLabPlayProgress(next);
                             return next;
-                          })
-                        }
+                          });
+                        }}
                         className={`rounded-lg border py-1.5 font-mono text-[10px] font-bold ${
                           enabled
                             ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
@@ -774,7 +1308,9 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                       pushToast('Invalid FEN string.', 'error');
                       return;
                     }
+                    disconnectBoardController(LAB_BOARD_ID, 'Loaded FEN position');
                     setBoardState(parsed);
+                    resetLabPlayProgress(parsed);
                     pushToast('Applied FEN position.', 'success');
                   }}
                   className="rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 px-3 py-1.5 text-xs font-semibold text-white"
@@ -921,8 +1457,10 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                       onClick={() => {
                         const st = fenToState(pos.fen);
                         if (st) {
+                          disconnectBoardController(LAB_BOARD_ID, `Loaded "${pos.name}"`);
                           setBoardState(st);
                           setSetupLabel(pos.name);
+                          resetLabPlayProgress(st);
                           pushToast(`Loaded "${pos.name}"`, 'info');
                         }
                       }}

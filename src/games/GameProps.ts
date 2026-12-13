@@ -30,6 +30,7 @@ export interface PlayableGameProps {
   defaultTimeControlId?: string;
   selectedBot?: ChessBotProfile | null;
   defaultPlayerColor?: 'w' | 'b';
+  defaultPlayMode?: 'ai' | 'local';
   autoStartBot?: boolean;
   isAuthed?: boolean;
   onOpenCustomize?: () => void;

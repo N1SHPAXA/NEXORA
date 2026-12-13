@@ -41,6 +41,7 @@ interface Props {
   defaultTimeControlId?: string;
   selectedBot?: ChessBotProfile | null;
   defaultPlayerColor?: 'w' | 'b';
+  defaultPlayMode?: 'ai' | 'local';
   autoStartBot?: boolean;
   infinitConfig?: InfinitMatchConfig | null;
   pendingRoomCode?: string | null;
@@ -71,6 +72,7 @@ export function GameDetailView({
   defaultTimeControlId = '5+0',
   selectedBot = null,
   defaultPlayerColor = 'w',
+  defaultPlayMode,
   autoStartBot = false,
   infinitConfig = null,
   pendingRoomCode,
@@ -809,6 +811,7 @@ export function GameDetailView({
                   defaultTimeControlId={defaultTimeControlId}
                   selectedBot={selectedBot}
                   defaultPlayerColor={defaultPlayerColor}
+                  defaultPlayMode={defaultPlayMode}
                   autoStartBot={autoStartBot}
                   infinitConfig={infinitConfig}
                   isAuthed={Boolean(user)}

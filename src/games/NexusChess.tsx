@@ -83,7 +83,10 @@ import {
 } from '../services/chessAiControlSettings';
 import {
   canBoardExecuteAutonomous,
+  canSideExecuteAutonomous,
   disconnectBoardController,
+  doesControlledSideMatchTurn,
+  formatControlledSideLabel,
   registerBoardCleanup,
   setAutonomousActivityStatus,
   setAutonomousSpeedMs,
@@ -157,6 +160,7 @@ export function NexusChess({
   selectedBot = null,
   onSelectBot,
   defaultPlayerColor = 'w',
+  defaultPlayMode,
   autoStartBot = false,
   isAuthed = false,
   initialFen = null,
@@ -168,6 +172,8 @@ export function NexusChess({
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
   const aiControl = useChessAiControlSettings();
+  const aiControlRef = useRef(aiControl);
+  aiControlRef.current = aiControl;
   const autoCtrl = useAutonomousBoardControl();
   const isOnline = Boolean(multiplayer);
 
@@ -189,6 +195,10 @@ export function NexusChess({
   }, [isOnline, isExperimental, initialFen, parsedInitial]);
 
   const isCustomStart = Boolean(!isOnline && initialFen);
+  const boardId = isCustomStart || effectiveExperimental ? 'nexus-custom-chess' : 'nexus-chess';
+  const defaultBoardLabel = isCustomStart
+    ? customSetupLabel || 'Custom Board Match'
+    : 'NEXUS Chess';
   const startingFen = useMemo(() => stateToFen(parsedInitial), [parsedInitial]);
   const initialHadKings = useMemo(() => {
     const counts = countPieces(parsedInitial.board);
@@ -213,7 +223,9 @@ export function NexusChess({
 
   const [timePreset, setTimePreset] = useState<TimeControlPreset>(initialPreset);
   const [chosenBot, setChosenBot] = useState<ChessBotProfile | null>(() => selectedBot);
-  const [playMode, setPlayMode] = useState<'ai' | 'local'>('ai');
+  const [playMode, setPlayMode] = useState<'ai' | 'local'>(
+    () => defaultPlayMode ?? (isCustomStart && !selectedBot ? 'local' : 'ai')
+  );
   const [colorPreference, setColorPreference] = useState<'w' | 'b' | 'random'>(defaultPlayerColor);
   const [playerColor, setPlayerColor] = useState<Color>(isOnline ? myOnlineColor : defaultPlayerColor);
   const [flippedOverride, setFlippedOverride] = useState(false);
@@ -252,6 +264,14 @@ export function NexusChess({
   } | null>(null);
   const infinitCancelRef = useRef<(() => void) | null>(null);
   const aiSearchSeqRef = useRef(0);
+  const activeTurnWaitRef = useRef<{
+    startedAtMs: number;
+    selectionBeatMs: number;
+    timerId: number | null;
+    resolved: boolean;
+    resolve: () => void;
+  } | null>(null);
+  const prevStartedForDisconnectRef = useRef(started);
   const [botSwitcherOpen, setBotSwitcherOpen] = useState(false);
   const [switchTransitionBanner, setSwitchTransitionBanner] = useState<{
     botName: string;
@@ -326,8 +346,33 @@ export function NexusChess({
   }, [selectedBot]);
 
   useEffect(() => {
-    const unregister = registerBoardCleanup('nexus-chess', () => {
+    if (
+      !isOnline &&
+      started &&
+      playMode === 'ai' &&
+      selectedBot &&
+      aiControlRef.current.playAs !== 'both' &&
+      !(autoCtrl.activeBoardId === boardId && autoCtrl.controlState === 'SYSTEM_CONTROL')
+    ) {
+      const targetPlayAs: PlayAsOption = defaultPlayerColor === 'w' ? 'black' : 'white';
+      if (aiControlRef.current.playAs !== targetPlayAs) {
+        updateChessAiControlSettings((prev) => ({
+          ...prev,
+          playAs: targetPlayAs,
+        }));
+      }
+    }
+    // Sync initial AI side once on auto-started entry
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const unregister = registerBoardCleanup(boardId, () => {
       aiSearchSeqRef.current += 1;
+      if (activeTurnWaitRef.current?.timerId != null) {
+        window.clearTimeout(activeTurnWaitRef.current.timerId);
+        activeTurnWaitRef.current = null;
+      }
       infinitCancelRef.current?.();
       infinitCancelRef.current = null;
       stockfishService.stopActiveSearch();
@@ -339,26 +384,57 @@ export function NexusChess({
     });
     return () => {
       unregister();
-      disconnectBoardController('nexus-chess', 'Left NEXUS Chess');
+      disconnectBoardController(boardId, `Left ${defaultBoardLabel}`);
       if (switchBannerTimerRef.current) {
         window.clearTimeout(switchBannerTimerRef.current);
       }
     };
-  }, []);
+  }, [boardId, defaultBoardLabel]);
 
   useEffect(() => {
+    const wasStarted = prevStartedForDisconnectRef.current;
+    prevStartedForDisconnectRef.current = started;
+
     if (isOnline) {
-      disconnectBoardController('nexus-chess', 'Online PvP active');
+      disconnectBoardController(boardId, 'Online PvP active');
     } else if (result) {
-      disconnectBoardController('nexus-chess', 'Match completed');
-    } else if (!started) {
-      disconnectBoardController('nexus-chess', 'Returned to setup');
+      disconnectBoardController(boardId, 'Match completed');
+    } else if (wasStarted && !started) {
+      disconnectBoardController(boardId, 'Returned to setup');
     }
-  }, [isOnline, result, started]);
+  }, [isOnline, result, started, boardId]);
 
   useEffect(() => {
     const preview = sampleResponseBudget(aiControl.responseTime, () => 0.5);
     setAutonomousSpeedMs(preview.targetMs);
+
+    const pending = activeTurnWaitRef.current;
+    if (pending && !pending.resolved) {
+      const nextTargetMs = Math.max(250, preview.targetMs);
+      const nextPreSelectionMs = Math.max(0, nextTargetMs - pending.selectionBeatMs);
+      const elapsedMs = Math.max(0, Date.now() - pending.startedAtMs);
+      const remainingMs = Math.max(0, nextPreSelectionMs - elapsedMs);
+      if (pending.timerId !== null) {
+        window.clearTimeout(pending.timerId);
+      }
+      pending.timerId = window.setTimeout(() => {
+        if (!pending.resolved) {
+          pending.resolved = true;
+          pending.timerId = null;
+          pending.resolve();
+        }
+      }, remainingMs);
+      setActiveSearchInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              targetMs: nextTargetMs,
+              maxMs: preview.maxMs,
+              isRange: preview.isRange,
+            }
+          : prev
+      );
+    }
   }, [aiControl.responseTime]);
 
   useEffect(() => {
@@ -913,9 +989,13 @@ export function NexusChess({
     if (prefs.soundEffects) arcadeAudio.playClick();
   }
 
-  function takeManualControl() {
+  function pauseAutoPlaySearch() {
     if (isOnline) return;
     aiSearchSeqRef.current += 1;
+    if (activeTurnWaitRef.current?.timerId != null) {
+      window.clearTimeout(activeTurnWaitRef.current.timerId);
+      activeTurnWaitRef.current = null;
+    }
     infinitCancelRef.current?.();
     infinitCancelRef.current = null;
     stockfishService.stopActiveSearch();
@@ -923,12 +1003,17 @@ export function NexusChess({
     setActiveSearchInfo(null);
     setInfinitTelemetry(null);
     setSelected(null);
-    takeBackBoardControl('nexus-chess');
+  }
+
+  function takeManualControl() {
+    if (isOnline) return;
+    pauseAutoPlaySearch();
+    takeBackBoardControl(boardId);
   }
 
   function handleTakeback() {
     if (!takebacksAllowed || timeline.length === 0) return;
-    if (autoCtrl.activeBoardId === 'nexus-chess' && autoCtrl.controlState === 'SYSTEM_CONTROL') {
+    if (autoCtrl.activeBoardId === boardId && autoCtrl.controlState === 'SYSTEM_CONTROL') {
       takeManualControl();
     }
     // In bot mode, step back to the player's previous turn when possible (2 plies if bot replied, 1 ply if currently bot's turn or initial)
@@ -1021,31 +1106,27 @@ export function NexusChess({
 
   const isAutonomousPermitted = !isOnline && autoCtrl.permission === 'granted';
   const isAutonomousForThisBoard =
-    !isOnline && autoCtrl.activeBoardId === 'nexus-chess';
+    !isOnline && autoCtrl.activeBoardId === boardId;
   const isAutonomousActive =
     isAutonomousPermitted &&
     isAutonomousForThisBoard &&
     autoCtrl.controlState === 'SYSTEM_CONTROL';
   const isAutonomousPaused =
     isAutonomousForThisBoard && autoCtrl.controlState === 'PAUSED';
-  const isTurnAiSelected = !isOnline && doesPlayAsMatchTurn(aiControl.playAs, gameState.turn);
+  const isTurnAiSelected =
+    !isOnline &&
+    (isAutonomousForThisBoard
+      ? doesControlledSideMatchTurn(autoCtrl.controlledSide, gameState.turn)
+      : doesPlayAsMatchTurn(aiControl.playAs, gameState.turn));
   const manualStepPending = manualAiStepNonce > manualAiStepConsumedRef.current;
 
   const wasAutonomousActiveRef = useRef(false);
-  const preAutonomousPlayAsRef = useRef<PlayAsOption | null>(null);
 
   useEffect(() => {
     const prevActive = wasAutonomousActiveRef.current;
     wasAutonomousActiveRef.current = isAutonomousActive;
 
     if (!prevActive && isAutonomousActive) {
-      if (aiControl.playAs !== 'both') {
-        preAutonomousPlayAsRef.current = aiControl.playAs;
-        updateChessAiControlSettings((prev) => ({
-          ...prev,
-          playAs: 'both',
-        }));
-      }
       if (viewPly !== null) {
         setViewPly(null);
       }
@@ -1060,22 +1141,9 @@ export function NexusChess({
               : colorPreference;
         startNewGame(finalColor, chosenBot, playMode, timePreset);
       }
-    } else if (prevActive && !isAutonomousActive) {
-      if (preAutonomousPlayAsRef.current !== null && autoCtrl.controlState !== 'PAUSED') {
-        const restore = preAutonomousPlayAsRef.current;
-        preAutonomousPlayAsRef.current = null;
-        if (aiControl.playAs === 'both') {
-          updateChessAiControlSettings((prev) => ({
-            ...prev,
-            playAs: restore,
-          }));
-        }
-      }
     }
   }, [
     isAutonomousActive,
-    autoCtrl.controlState,
-    aiControl.playAs,
     viewPly,
     started,
     isOnline,
@@ -1086,6 +1154,30 @@ export function NexusChess({
     timePreset,
   ]);
 
+  useEffect(() => {
+    if (
+      isAutonomousActive &&
+      started &&
+      !result &&
+      !paused &&
+      autoCtrl.controlledSide !== null &&
+      !doesControlledSideMatchTurn(autoCtrl.controlledSide, gameState.turn)
+    ) {
+      setAutonomousActivityStatus(
+        boardId,
+        `Waiting for manual ${gameState.turn === 'w' ? 'White' : 'Black'} move (${formatControlledSideLabel(autoCtrl.controlledSide)})`
+      );
+    }
+  }, [
+    isAutonomousActive,
+    started,
+    result,
+    paused,
+    autoCtrl.controlledSide,
+    gameState.turn,
+    boardId,
+  ]);
+
   const shouldAiMoveThisTurn =
     !isOnline &&
     started &&
@@ -1094,7 +1186,7 @@ export function NexusChess({
     isTurnAiSelected &&
     (manualStepPending ||
       (isAutonomousForThisBoard
-        ? isAutonomousActive
+        ? isAutonomousActive && canSideExecuteAutonomous(boardId, gameState.turn, autoCtrl.generation)
         : playMode === 'ai' && aiControl.playAs !== 'both'));
 
   // Native Autonomous Chess Board Control & AI Turn Loop
@@ -1113,27 +1205,29 @@ export function NexusChess({
     let cancelled = false;
     const mySeq = ++aiSearchSeqRef.current;
     const ctrlGenAtStart = isAutonomousActive ? autoCtrl.generation : null;
+    const turnAtStart = gameState.turn;
     const stillAllowed = () =>
       !cancelled &&
       mySeq === aiSearchSeqRef.current &&
-      (ctrlGenAtStart === null || canBoardExecuteAutonomous('nexus-chess', ctrlGenAtStart));
+      (ctrlGenAtStart === null || canSideExecuteAutonomous(boardId, turnAtStart, ctrlGenAtStart));
 
     let elapsedTimer: number | null = null;
     let preDelayTimer: number | null = null;
     let selectionBeatTimer: number | null = null;
 
     // Step 1: Identify current board state & start configured response delay
+    const liveAiSettings = aiControlRef.current;
     const currentSnapshot = stateRef.current;
     const plyCount = timelineRef.current.length;
     const snipeeRes = resolveSnipeeBot(
       currentSnapshot,
       plyCount,
-      aiControl.snipee,
+      liveAiSettings.snipee,
       activeBotProfile
     );
     const effectiveBot = snipeeRes.effectiveBot;
     const activePhase = snipeeRes.metrics.phase;
-    const budget = sampleResponseBudget(aiControl.responseTime);
+    const budget = sampleResponseBudget(liveAiSettings.responseTime);
     const configuredDelayMs = Math.max(250, budget.targetMs);
     const selectionBeatMs = isAutonomousActive ? Math.min(135, Math.floor(configuredDelayMs * 0.35)) : 0;
     const preSelectionDelayMs = Math.max(0, configuredDelayMs - selectionBeatMs);
@@ -1150,7 +1244,7 @@ export function NexusChess({
         : `${effectiveBot.name} (${activePhase})`,
     });
     if (isAutonomousActive) {
-      setAutonomousActivityStatus('nexus-chess', `Observing & calculating (${effectiveBot.name})...`);
+      setAutonomousActivityStatus(boardId, `Observing & calculating (${effectiveBot.name})...`);
     }
 
     const fen = stateToFen(currentSnapshot);
@@ -1163,7 +1257,11 @@ export function NexusChess({
     const executeAndVerifyMove = async (mv: Move, timedOut = false) => {
       if (!stillAllowed()) return;
       const preExecState = stateRef.current;
-      if (!doesPlayAsMatchTurn(aiControl.playAs, preExecState.turn)) return;
+      const preExecAuthorized =
+        ctrlGenAtStart !== null
+          ? canSideExecuteAutonomous(boardId, preExecState.turn, ctrlGenAtStart)
+          : doesPlayAsMatchTurn(aiControlRef.current.playAs, preExecState.turn);
+      if (!preExecAuthorized) return;
 
       // Ensure move is legal on current board state
       const legalPool = effectiveExperimental
@@ -1180,21 +1278,24 @@ export function NexusChess({
         ) || legalPool[0];
       if (!exactLegal) return;
 
+      const activeBudget = sampleResponseBudget(aiControlRef.current.responseTime, () => 0.5);
+      const activeDelayMs = Math.max(250, activeBudget.targetMs);
+
       // Step 3: Select the appropriate piece internally on the live NEXUS chessboard
       if (selectionBeatMs > 0) {
         const fromSq = formatSquare(exactLegal.fr, exactLegal.fc);
         const toSq = formatSquare(exactLegal.tr, exactLegal.tc);
         setSelected([exactLegal.fr, exactLegal.fc]);
         setActiveSearchInfo({
-          targetMs: configuredDelayMs,
-          maxMs: budget.maxMs,
-          isRange: budget.isRange,
+          targetMs: activeDelayMs,
+          maxMs: activeBudget.maxMs,
+          isRange: activeBudget.isRange,
           phase: activePhase,
           botName: effectiveBot.name,
           stageLabel: `Selected ${fromSq} → moving to ${toSq}`,
         });
         if (isAutonomousActive) {
-          setAutonomousActivityStatus('nexus-chess', `Moving ${fromSq} → ${toSq}`);
+          setAutonomousActivityStatus(boardId, `Moving ${fromSq} → ${toSq}`);
         }
         await new Promise<void>((resolve) => {
           selectionBeatTimer = window.setTimeout(resolve, selectionBeatMs);
@@ -1204,7 +1305,11 @@ export function NexusChess({
 
       // Step 4: Execute move through the actual NEXUS chessboard interface
       const latestBeforeCommit = stateRef.current;
-      if (!doesPlayAsMatchTurn(aiControl.playAs, latestBeforeCommit.turn)) return;
+      const commitAuthorized =
+        ctrlGenAtStart !== null
+          ? canSideExecuteAutonomous(boardId, latestBeforeCommit.turn, ctrlGenAtStart)
+          : doesPlayAsMatchTurn(aiControlRef.current.playAs, latestBeforeCommit.turn);
+      if (!commitAuthorized) return;
       if (!stillAllowed()) return;
       const verification = commitMoveRef.current(exactLegal, latestBeforeCommit);
 
@@ -1221,7 +1326,7 @@ export function NexusChess({
       }
 
       if (isAutonomousActive && finalVerification.registered) {
-        setAutonomousActivityStatus('nexus-chess', `Played ${finalVerification.san}`);
+        setAutonomousActivityStatus(boardId, `Played ${finalVerification.san}`);
       }
 
       const elapsedMs = Math.max(
@@ -1233,9 +1338,9 @@ export function NexusChess({
         san: finalVerification.san,
         uci: moveToUci(exactLegal),
         elapsedMs,
-        targetMs: configuredDelayMs,
-        maxMs: budget.maxMs,
-        isRange: budget.isRange,
+        targetMs: activeDelayMs,
+        maxMs: activeBudget.maxMs,
+        isRange: activeBudget.isRange,
         phase: activePhase,
         botName: effectiveBot.name,
         botRating: effectiveBot.rating,
@@ -1250,9 +1355,27 @@ export function NexusChess({
       try {
         if (!stillAllowed()) return;
 
-        // Start configured turn delay concurrently with move calculation
+        // Start configured turn delay concurrently with move calculation (reschedulable on speed changes)
         const delayPromise = new Promise<void>((resolve) => {
-          preDelayTimer = window.setTimeout(resolve, preSelectionDelayMs);
+          const waitHandle = {
+            startedAtMs: Date.now(),
+            selectionBeatMs,
+            timerId: null as number | null,
+            resolved: false,
+            resolve,
+          };
+          waitHandle.timerId = window.setTimeout(() => {
+            if (!waitHandle.resolved) {
+              waitHandle.resolved = true;
+              waitHandle.timerId = null;
+              if (activeTurnWaitRef.current === waitHandle) {
+                activeTurnWaitRef.current = null;
+              }
+              resolve();
+            }
+          }, preSelectionDelayMs);
+          preDelayTimer = waitHandle.timerId;
+          activeTurnWaitRef.current = waitHandle;
         });
 
         const calcBudgetMs = Math.max(110, Math.min(budget.maxMs, configuredDelayMs - selectionBeatMs));
@@ -1388,6 +1511,10 @@ export function NexusChess({
       aiSearchSeqRef.current += 1;
       window.clearTimeout(kickOffTimer);
       if (preDelayTimer !== null) window.clearTimeout(preDelayTimer);
+      if (activeTurnWaitRef.current?.timerId != null) {
+        window.clearTimeout(activeTurnWaitRef.current.timerId);
+        activeTurnWaitRef.current = null;
+      }
       if (selectionBeatTimer !== null) window.clearTimeout(selectionBeatTimer);
       if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
       infinitCancelRef.current?.();
@@ -1395,6 +1522,7 @@ export function NexusChess({
       stockfishService.stopActiveSearch();
     };
   }, [
+    boardId,
     shouldAiMoveThisTurn,
     isAutonomousActive,
     autoCtrl.generation,
@@ -1407,8 +1535,6 @@ export function NexusChess({
     paused,
     gameState,
     aiControl.playAs,
-    aiControl.responseTime,
-    aiControl.snipee,
     activeBotProfile,
     effectiveExperimental,
     isCustomStart,
@@ -1420,7 +1546,8 @@ export function NexusChess({
     ? myOnlineColor
     : gameState.turn;
 
-  // During autonomous AI turns, board accepts zero manual interference; user uses Take Back Control / Pause
+  // During autonomous AI turns, board accepts zero manual interference on authorized turns;
+  // on the opponent's turn (when Play White or Play Black is selected), user can play normally.
   const humanCanMoveNow = isOnline
     ? gameState.turn === myOnlineColor
     : isAutonomousActive && isTurnAiSelected
@@ -1432,7 +1559,7 @@ export function NexusChess({
 
   function executeMoveChoice(matchingMoves: Move[]) {
     if (matchingMoves.length === 0) return;
-    if (!isOnline && isAutonomousActive) {
+    if (!isOnline && isAutonomousActive && isTurnAiSelected) {
       takeManualControl();
     }
     if (matchingMoves.length > 1 && matchingMoves[0].promo) {
@@ -1468,7 +1595,7 @@ export function NexusChess({
     const piece = gameState.board[r][c];
     if (piece && piece.color === activeTurnColor) {
       if (prefs.soundEffects) arcadeAudio.playClick();
-      if (!isOnline && isAutonomousActive) {
+      if (!isOnline && isAutonomousActive && isTurnAiSelected) {
         takeManualControl();
       }
       setSelected([r, c]);
@@ -1486,7 +1613,7 @@ export function NexusChess({
 
   function handleDragStartSquare(r: number, c: number) {
     if (!canDragPiece(r, c)) return;
-    if (!isOnline && isAutonomousActive) {
+    if (!isOnline && isAutonomousActive && isTurnAiSelected) {
       takeManualControl();
     }
     setSelected([r, c]);
@@ -1522,13 +1649,16 @@ export function NexusChess({
     ? `${activeBotProfile.name} (UNRATED)`
     : `${activeBotProfile.name} (${activeBotProfile.rating})`;
 
+  const effectivePlayAs = isAutonomousForThisBoard
+    ? autoCtrl.controlledSide
+    : aiControl.playAs;
   const whiteIsAi =
     !isOnline &&
-    (aiControl.playAs === 'white' || aiControl.playAs === 'both') &&
+    (effectivePlayAs === 'white' || effectivePlayAs === 'both') &&
     (playMode === 'ai' || isAutonomousForThisBoard);
   const blackIsAi =
     !isOnline &&
-    (aiControl.playAs === 'black' || aiControl.playAs === 'both') &&
+    (effectivePlayAs === 'black' || effectivePlayAs === 'both') &&
     (playMode === 'ai' || isAutonomousForThisBoard);
 
   const whiteName = isOnline
@@ -2008,6 +2138,9 @@ export function NexusChess({
             isTurnAiSelected={isTurnAiSelected}
             onRequestManualAiStep={() => setManualAiStepNonce((n) => n + 1)}
             onTakeManualControl={takeManualControl}
+            onPauseAutoPlay={pauseAutoPlaySearch}
+            boardId={boardId}
+            boardLabel={defaultBoardLabel}
           />
 
           {/* 4. Start Game CTA */}
@@ -2074,8 +2207,14 @@ export function NexusChess({
 
         {!isOnline && (
           <AutonomousControlBar
-            boardId="nexus-chess"
-            boardLabel={playMode === 'local' ? 'Pass & Play Board' : `VS ${activeBotProfile.name}`}
+            boardId={boardId}
+            boardLabel={
+              isCustomStart
+                ? defaultBoardLabel
+                : playMode === 'local'
+                  ? 'Pass & Play Board'
+                  : `VS ${activeBotProfile.name}`
+            }
             speedLabel={
               aiControl.responseTime.mode === 'custom_range'
                 ? `${aiControl.responseTime.rangeMinSec}–${aiControl.responseTime.rangeMaxSec}s`
@@ -2469,6 +2608,15 @@ export function NexusChess({
             isTurnAiSelected={isTurnAiSelected}
             onRequestManualAiStep={() => setManualAiStepNonce((n) => n + 1)}
             onTakeManualControl={takeManualControl}
+            onPauseAutoPlay={pauseAutoPlaySearch}
+            boardId={boardId}
+            boardLabel={
+              isCustomStart
+                ? defaultBoardLabel
+                : playMode === 'local'
+                  ? 'Pass & Play Board'
+                  : `VS ${activeBotProfile.name}`
+            }
             defaultExpanded
           />
         )}

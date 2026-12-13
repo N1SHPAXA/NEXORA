@@ -3,15 +3,18 @@ import { useSyncExternalStore } from 'react';
 export type ControlState = 'USER_CONTROL' | 'SYSTEM_CONTROL' | 'PAUSED';
 export type ControlPermissionStatus = 'unset' | 'granted' | 'denied';
 export type SessionRememberPreference = 'ask_each_time' | 'this_session' | 'persistent';
+export type ControlledSide = 'white' | 'black' | 'both';
 
 export interface AutonomousBoardSnapshot {
   controlState: ControlState;
   permission: ControlPermissionStatus;
   sessionPreference: SessionRememberPreference;
+  controlledSide: ControlledSide | null;
   activeBoardId: string | null;
   activeBoardLabel: string | null;
   pendingPromptBoardId: string | null;
   pendingPromptBoardLabel: string | null;
+  pendingPromptRequestedSide: ControlledSide | null;
   activityStatus: string;
   speedMs: number;
   generation: number;
@@ -80,18 +83,37 @@ function persistPermissionPreference(
   }
 }
 
+export function doesControlledSideMatchTurn(
+  controlledSide: ControlledSide | null,
+  turn: 'w' | 'b'
+): boolean {
+  if (controlledSide === 'both') return true;
+  if (controlledSide === 'white') return turn === 'w';
+  if (controlledSide === 'black') return turn === 'b';
+  return false;
+}
+
+export function formatControlledSideLabel(controlledSide: ControlledSide | null): string {
+  if (controlledSide === 'white') return 'Play White';
+  if (controlledSide === 'black') return 'Play Black';
+  if (controlledSide === 'both') return 'Play Both';
+  return 'Not Selected';
+}
+
 function createInitialSnapshot(): AutonomousBoardSnapshot {
   const stored = readStoredPermission();
   return {
     controlState: 'USER_CONTROL',
     permission: stored?.permission ?? 'unset',
     sessionPreference: stored?.sessionPreference ?? 'this_session',
+    controlledSide: null,
     activeBoardId: null,
     activeBoardLabel: null,
     pendingPromptBoardId: null,
     pendingPromptBoardLabel: null,
+    pendingPromptRequestedSide: null,
     activityStatus: 'User in manual control',
-    speedMs: typeof stored?.speedMs === 'number' ? Math.max(250, stored.speedMs) : 500,
+    speedMs: typeof stored?.speedMs === 'number' ? Math.max(40, stored.speedMs) : 350,
     generation: 1,
   };
 }
@@ -123,7 +145,6 @@ export function registerBoardCleanup(boardId: string, onDisconnect: () => void):
 function invokeCleanupForOtherBoards(keepBoardId: string | null) {
   for (const [id, fn] of cleanupCallbacks.entries()) {
     if (id === keepBoardId) continue;
-    if (keepBoardId !== null && id !== state.activeBoardId) continue;
     try {
       fn();
     } catch {
@@ -134,6 +155,10 @@ function invokeCleanupForOtherBoards(keepBoardId: string | null) {
 
 export function getAutonomousBoardSnapshot(): AutonomousBoardSnapshot {
   return state;
+}
+
+export function getAutonomousSpeedMs(): number {
+  return state.speedMs;
 }
 
 export function setAutonomousSpeedMs(speedMs: number): void {
@@ -150,24 +175,30 @@ export function setSessionPreference(sessionPreference: SessionRememberPreferenc
 
 /**
  * Requests Autonomous System Control for a given board.
- * If permission has already been explicitly granted under the active session preference,
- * activates SYSTEM_CONTROL immediately (and disconnects any previously controlled board).
- * Otherwise opens the "May I take over the board?" permission dialog without starting control.
+ * Never selects a side automatically: if no side has been explicitly authorized for
+ * this board (or permission is not yet granted), opens the side-selection & permission dialog.
  */
 export function requestBoardControl(
   boardId: string,
-  boardLabel: string
+  boardLabel: string,
+  requestedSide: ControlledSide | null = null
 ): 'activated' | 'prompted' {
-  // Prevent duplicate activations if already controlling this exact board
   if (
     state.permission === 'granted' &&
     state.activeBoardId === boardId &&
-    state.controlState === 'SYSTEM_CONTROL'
+    state.controlState === 'SYSTEM_CONTROL' &&
+    state.controlledSide !== null &&
+    (requestedSide === null || state.controlledSide === requestedSide)
   ) {
     return 'activated';
   }
 
-  if (state.permission === 'granted') {
+  if (
+    state.permission === 'granted' &&
+    state.activeBoardId === boardId &&
+    state.controlledSide !== null &&
+    (requestedSide === null || state.controlledSide === requestedSide)
+  ) {
     invokeCleanupForOtherBoards(boardId);
     setState({
       controlState: 'SYSTEM_CONTROL',
@@ -175,38 +206,77 @@ export function requestBoardControl(
       activeBoardLabel: boardLabel,
       pendingPromptBoardId: null,
       pendingPromptBoardLabel: null,
-      activityStatus: `System controlling ${boardLabel}`,
+      pendingPromptRequestedSide: null,
+      activityStatus: `System controlling ${boardLabel} (${formatControlledSideLabel(state.controlledSide)})`,
       generation: state.generation + 1,
     });
     return 'activated';
   }
 
+  // Always ask user for explicit side selection & permission confirmation before starting
   setState({
+    controlledSide: null,
     pendingPromptBoardId: boardId,
     pendingPromptBoardLabel: boardLabel,
+    pendingPromptRequestedSide: requestedSide ?? null,
   });
   return 'prompted';
 }
 
+/**
+ * Stops the currently active board controller safely, clears existing side authorization,
+ * and asks the user to explicitly select and approve the new controlled side.
+ */
+export function requestSideChange(
+  boardId: string,
+  boardLabel: string,
+  requestedSide: ControlledSide | null = null
+): void {
+  state = {
+    ...state,
+    pendingPromptBoardId: boardId,
+    pendingPromptBoardLabel: boardLabel,
+    pendingPromptRequestedSide: requestedSide ?? null,
+  };
+  invokeCleanupForOtherBoards(null);
+  setState({
+    controlState: 'USER_CONTROL',
+    controlledSide: null,
+    activeBoardId: null,
+    activeBoardLabel: null,
+    pendingPromptBoardId: boardId,
+    pendingPromptBoardLabel: boardLabel,
+    pendingPromptRequestedSide: requestedSide ?? null,
+    activityStatus: 'Side selection required — existing controller stopped',
+    generation: state.generation + 1,
+  });
+}
+
 export function respondToControlPermission(
   decision: 'grant' | 'deny' | 'not_now',
-  sessionPreference: SessionRememberPreference = state.sessionPreference
+  sessionPreference: SessionRememberPreference = state.sessionPreference,
+  selectedSide: ControlledSide | null = null
 ): AutonomousBoardSnapshot {
   const targetBoardId = state.pendingPromptBoardId || state.activeBoardId || 'nexus-chess';
   const targetBoardLabel = state.pendingPromptBoardLabel || state.activeBoardLabel || 'NEXUS Board';
 
   if (decision === 'grant') {
+    if (selectedSide !== 'white' && selectedSide !== 'black' && selectedSide !== 'both') {
+      return state;
+    }
     invokeCleanupForOtherBoards(targetBoardId);
     persistPermissionPreference('granted', sessionPreference, state.speedMs);
     setState({
       permission: 'granted',
       sessionPreference,
+      controlledSide: selectedSide,
       controlState: 'SYSTEM_CONTROL',
       activeBoardId: targetBoardId,
       activeBoardLabel: targetBoardLabel,
       pendingPromptBoardId: null,
       pendingPromptBoardLabel: null,
-      activityStatus: `System controlling ${targetBoardLabel}`,
+      pendingPromptRequestedSide: null,
+      activityStatus: `System controlling ${targetBoardLabel} (${formatControlledSideLabel(selectedSide)})`,
       generation: state.generation + 1,
     });
     return state;
@@ -218,11 +288,13 @@ export function respondToControlPermission(
     setState({
       permission: 'denied',
       sessionPreference,
+      controlledSide: null,
       controlState: 'USER_CONTROL',
       activeBoardId: null,
       activeBoardLabel: null,
       pendingPromptBoardId: null,
       pendingPromptBoardLabel: null,
+      pendingPromptRequestedSide: null,
       activityStatus: 'Control permission denied — User control active',
       generation: state.generation + 1,
     });
@@ -231,10 +303,13 @@ export function respondToControlPermission(
 
   // 'not_now': close dialog cleanly without taking control or saving permanent denial
   setState({
-    controlState: 'USER_CONTROL',
+    controlState: state.activeBoardId && state.controlledSide ? state.controlState : 'USER_CONTROL',
+    controlledSide: state.activeBoardId ? state.controlledSide : null,
     pendingPromptBoardId: null,
     pendingPromptBoardLabel: null,
-    activityStatus: 'User in manual control',
+    pendingPromptRequestedSide: null,
+    activityStatus:
+      state.activeBoardId && state.controlledSide ? state.activityStatus : 'User in manual control',
   });
   return state;
 }
@@ -244,13 +319,17 @@ export function pauseAutonomousControl(boardId?: string): void {
   if (state.controlState !== 'SYSTEM_CONTROL') return;
   setState({
     controlState: 'PAUSED',
-    activityStatus: 'System control paused — User can act or resume',
+    activityStatus: `System control paused (${formatControlledSideLabel(state.controlledSide)})`,
     generation: state.generation + 1,
   });
 }
 
 export function resumeAutonomousControl(boardId: string, boardLabel?: string): boolean {
-  if (state.permission !== 'granted') {
+  if (
+    state.permission !== 'granted' ||
+    state.controlledSide === null ||
+    state.activeBoardId !== boardId
+  ) {
     requestBoardControl(boardId, boardLabel || 'NEXUS Board');
     return false;
   }
@@ -259,7 +338,7 @@ export function resumeAutonomousControl(boardId: string, boardLabel?: string): b
     controlState: 'SYSTEM_CONTROL',
     activeBoardId: boardId,
     activeBoardLabel: boardLabel || state.activeBoardLabel || 'NEXUS Board',
-    activityStatus: `Resumed system control on ${boardLabel || state.activeBoardLabel || 'board'}`,
+    activityStatus: `Resumed ${formatControlledSideLabel(state.controlledSide)} on ${boardLabel || state.activeBoardLabel || 'board'}`,
     generation: state.generation + 1,
   });
   return true;
@@ -274,10 +353,12 @@ export function takeBackBoardControl(boardId?: string): void {
   }
   setState({
     controlState: 'USER_CONTROL',
+    controlledSide: null,
     activeBoardId: null,
     activeBoardLabel: null,
     pendingPromptBoardId: null,
     pendingPromptBoardLabel: null,
+    pendingPromptRequestedSide: null,
     activityStatus: 'User reclaimed control',
     generation: state.generation + 1,
   });
@@ -289,10 +370,12 @@ export function revokeAutonomousControlPermission(): void {
   setState({
     permission: 'unset',
     controlState: 'USER_CONTROL',
+    controlledSide: null,
     activeBoardId: null,
     activeBoardLabel: null,
     pendingPromptBoardId: null,
     pendingPromptBoardLabel: null,
+    pendingPromptRequestedSide: null,
     activityStatus: 'Permission revoked — User control active',
     generation: state.generation + 1,
   });
@@ -300,7 +383,7 @@ export function revokeAutonomousControlPermission(): void {
 
 /**
  * Safely disconnects autonomous control when a game ends, restarts, or switches.
- * If remember preference is 'ask_each_time', resets granted permission after disconnect.
+ * Always clears controlledSide so the next autonomous session explicitly confirms side choice.
  */
 export function disconnectBoardController(boardId: string, reason = 'Session disconnected'): void {
   cleanupCallbacks.get(boardId)?.();
@@ -309,10 +392,12 @@ export function disconnectBoardController(boardId: string, reason = 'Session dis
     setState({
       controlState: 'USER_CONTROL',
       permission: shouldClearOneTimePermission ? 'unset' : state.permission,
+      controlledSide: null,
       activeBoardId: null,
       activeBoardLabel: null,
       pendingPromptBoardId: null,
       pendingPromptBoardLabel: null,
+      pendingPromptRequestedSide: null,
       activityStatus: reason,
       generation: state.generation + 1,
     });
@@ -330,7 +415,19 @@ export function canBoardExecuteAutonomous(boardId: string, expectedGeneration: n
     state.permission === 'granted' &&
     state.controlState === 'SYSTEM_CONTROL' &&
     state.activeBoardId === boardId &&
+    state.controlledSide !== null &&
     state.generation === expectedGeneration
+  );
+}
+
+export function canSideExecuteAutonomous(
+  boardId: string,
+  turn: 'w' | 'b',
+  expectedGeneration: number
+): boolean {
+  return (
+    canBoardExecuteAutonomous(boardId, expectedGeneration) &&
+    doesControlledSideMatchTurn(state.controlledSide, turn)
   );
 }
 
@@ -344,12 +441,14 @@ export function resetAutonomousControllerForTests(): void {
     controlState: 'USER_CONTROL',
     permission: 'unset',
     sessionPreference: 'this_session',
+    controlledSide: null,
     activeBoardId: null,
     activeBoardLabel: null,
     pendingPromptBoardId: null,
     pendingPromptBoardLabel: null,
+    pendingPromptRequestedSide: null,
     activityStatus: 'User in manual control',
-    speedMs: 500,
+    speedMs: 350,
     generation: 1,
   };
   emit();
@@ -370,12 +469,14 @@ export function useAutonomousBoardControl(): AutonomousBoardSnapshot {
       controlState: 'USER_CONTROL',
       permission: 'unset',
       sessionPreference: 'this_session',
+      controlledSide: null,
       activeBoardId: null,
       activeBoardLabel: null,
       pendingPromptBoardId: null,
       pendingPromptBoardLabel: null,
+      pendingPromptRequestedSide: null,
       activityStatus: 'User in manual control',
-      speedMs: 500,
+      speedMs: 350,
       generation: 1,
     })
   );

@@ -187,6 +187,7 @@ function NexusChessVoidApp() {
     fen: string;
     isExperimental: boolean;
     label: string;
+    localMode?: boolean;
   } | null>(null);
 
   const [analysisPgn, setAnalysisPgn] = useState<string | null>(null);
@@ -495,6 +496,7 @@ function NexusChessVoidApp() {
     customFen?: string | null;
     isExperimental?: boolean;
     customLabel?: string | null;
+    localMode?: boolean;
   }) {
     const target = chessVoidGame || activeGame;
     if (options?.timeControlId) setSelectedTimeControlId(options.timeControlId);
@@ -508,6 +510,7 @@ function NexusChessVoidApp() {
               fen: options.customFen,
               isExperimental: Boolean(options.isExperimental),
               label: options.customLabel || 'Custom Board Match',
+              localMode: Boolean(options.localMode),
             }
           : null
       );
@@ -956,6 +959,7 @@ function NexusChessVoidApp() {
                 fen: opts.fen,
                 isExperimental: opts.isExperimental,
                 label: opts.label,
+                localMode: opts.localMode,
               });
               if (opts.localMode) {
                 launchChessVoid({
@@ -963,10 +967,11 @@ function NexusChessVoidApp() {
                   bot: null,
                   playerColor: opts.playerColor,
                   timeControlId: opts.timeControlId,
-                  autoStart: false,
+                  autoStart: true,
                   customFen: opts.fen,
                   isExperimental: opts.isExperimental,
                   customLabel: opts.label,
+                  localMode: true,
                 });
               } else {
                 launchChessVoid({
@@ -978,6 +983,7 @@ function NexusChessVoidApp() {
                   customFen: opts.fen,
                   isExperimental: opts.isExperimental,
                   customLabel: opts.label,
+                  localMode: false,
                 });
               }
             }}
@@ -989,6 +995,7 @@ function NexusChessVoidApp() {
             isAuthed={Boolean(user)}
             selectedBot={selectedBot}
             playerColor={selectedBotColor}
+            defaultPlayMode={customMatchConfig?.localMode ? 'local' : undefined}
             timeControlId={selectedTimeControlId}
             initialFen={customMatchConfig?.fen || null}
             isExperimental={Boolean(customMatchConfig?.isExperimental)}
@@ -1046,6 +1053,7 @@ function NexusChessVoidApp() {
             defaultTimeControlId={selectedTimeControlId}
             selectedBot={selectedBot}
             defaultPlayerColor={selectedBotColor}
+            defaultPlayMode={customMatchConfig?.localMode ? 'local' : undefined}
             autoStartBot={autoStartBot}
             infinitConfig={infinitConfig}
             pendingRoomCode={pendingRoomCode}

@@ -28,8 +28,10 @@ import {
   type SnipeeStageKey,
 } from '../../services/chessAiControlSettings';
 import {
+  formatControlledSideLabel,
   pauseAutonomousControl,
   requestBoardControl,
+  requestSideChange,
   resumeAutonomousControl,
   setAutonomousSpeedMs,
   takeBackBoardControl,
@@ -75,6 +77,9 @@ interface ChessAiControlPanelProps {
   isTurnAiSelected: boolean;
   onRequestManualAiStep: () => void;
   onTakeManualControl: () => void;
+  onPauseAutoPlay?: () => void;
+  boardId?: string;
+  boardLabel?: string;
   defaultExpanded?: boolean;
 }
 
@@ -103,6 +108,9 @@ export function ChessAiControlPanel({
   isTurnAiSelected,
   onRequestManualAiStep,
   onTakeManualControl,
+  onPauseAutoPlay,
+  boardId = 'nexus-chess',
+  boardLabel = 'NEXUS Chess',
   defaultExpanded = false,
 }: ChessAiControlPanelProps) {
   const settings = useChessAiControlSettings();
@@ -111,7 +119,7 @@ export function ChessAiControlPanel({
 
   const isBoardAutoActive =
     autoCtrl.permission === 'granted' &&
-    autoCtrl.activeBoardId === 'nexus-chess' &&
+    autoCtrl.activeBoardId === boardId &&
     (autoCtrl.controlState === 'SYSTEM_CONTROL' || autoCtrl.controlState === 'PAUSED');
   const isBoardAutoPaused = isBoardAutoActive && autoCtrl.controlState === 'PAUSED';
 
@@ -131,14 +139,25 @@ export function ChessAiControlPanel({
       ? `${settings.responseTime.rangeMinSec}–${settings.responseTime.rangeMaxSec}s`
       : `${settings.responseTime.presetSec}s`;
 
-  const playAsLabel =
-    settings.playAs === 'white'
+  const effectivePlayAs = isBoardAutoActive
+    ? autoCtrl.controlledSide || settings.playAs
+    : settings.playAs;
+
+  const playAsLabel = isBoardAutoActive
+    ? formatControlledSideLabel(autoCtrl.controlledSide)
+    : effectivePlayAs === 'white'
       ? 'White'
-      : settings.playAs === 'black'
+      : effectivePlayAs === 'black'
         ? 'Black'
         : 'Both';
 
   function handleSetPlayAs(playAs: PlayAsOption) {
+    if (isBoardAutoActive) {
+      if (autoCtrl.controlledSide === playAs) return;
+      onPauseAutoPlay?.();
+      requestSideChange(boardId, boardLabel);
+      return;
+    }
     updateChessAiControlSettings((prev) => ({
       ...prev,
       playAs,
@@ -171,25 +190,25 @@ export function ChessAiControlPanel({
   function handleToggleAutoPlay() {
     if (isBoardAutoActive) {
       onTakeManualControl();
-      takeBackBoardControl('nexus-chess');
+      takeBackBoardControl(boardId);
       return;
     }
-    requestBoardControl('nexus-chess', 'NEXUS Chess');
+    requestBoardControl(boardId, boardLabel);
   }
 
   function handlePauseResumeAutoPlay() {
     if (!isBoardAutoActive) return;
     if (!isBoardAutoPaused) {
-      onTakeManualControl();
-      pauseAutonomousControl('nexus-chess');
+      onPauseAutoPlay?.();
+      pauseAutonomousControl(boardId);
     } else {
-      resumeAutonomousControl('nexus-chess', 'NEXUS Chess');
+      resumeAutonomousControl(boardId, boardLabel);
     }
   }
 
   function handleStopAutoPlay() {
     onTakeManualControl();
-    takeBackBoardControl('nexus-chess');
+    takeBackBoardControl(boardId);
   }
 
   function renderStageRow(stage: SnipeeStageKey) {
@@ -452,9 +471,9 @@ export function ChessAiControlPanel({
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-bold uppercase tracking-wider text-slate-400">Play As (AI Side)</span>
               <span className="text-slate-400 text-[10px]">
-                {settings.playAs === 'white'
+                {effectivePlayAs === 'white'
                   ? 'AI moves White only'
-                  : settings.playAs === 'black'
+                  : effectivePlayAs === 'black'
                     ? 'AI moves Black only'
                     : 'AI can move both sides'}
               </span>
@@ -472,7 +491,7 @@ export function ChessAiControlPanel({
                   type="button"
                   onClick={() => handleSetPlayAs(opt.id)}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-1.5 px-2 text-[11px] font-bold transition-colors whitespace-nowrap ${
-                    settings.playAs === opt.id
+                    effectivePlayAs === opt.id
                       ? 'border-violet-400 bg-violet-500/20 text-white'
                       : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
                   }`}
@@ -646,20 +665,23 @@ export function ChessAiControlPanel({
           {/* 4. Autonomous Board Control + Reset Controls */}
           <div className="pt-2 border-t border-white/10 space-y-2">
             <AutonomousControlBar
-              boardId="nexus-chess"
-              boardLabel="NEXUS Chess"
+              boardId={boardId}
+              boardLabel={boardLabel}
               speedLabel={responseSummary}
               disabledReason={gameOver ? 'Match finished' : null}
               compact
             />
 
-            {isBoardAutoActive && settings.playAs !== 'both' && (
+            {isBoardAutoActive && (
               <button
                 type="button"
-                onClick={() => handleSetPlayAs('both')}
+                onClick={() => {
+                  onPauseAutoPlay?.();
+                  requestSideChange(boardId, boardLabel);
+                }}
                 className="w-full rounded-lg border border-cyan-400/35 bg-cyan-500/12 hover:bg-cyan-500/20 py-1.5 px-2 text-[11px] font-bold text-cyan-100"
               >
-                Switch to Both Sides (Watch Entire Match)
+                Change Controlled Side ({formatControlledSideLabel(autoCtrl.controlledSide)})
               </button>
             )}
 
@@ -668,7 +690,7 @@ export function ChessAiControlPanel({
               onClick={() => {
                 const fresh = resetChessAiControlSettings();
                 setAutonomousSpeedMs(sampleResponseBudget(fresh.responseTime, () => 0.5).targetMs);
-                takeBackBoardControl('nexus-chess');
+                takeBackBoardControl(boardId);
               }}
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-[#070910] hover:border-white/25 py-1.5 text-[11px] font-semibold text-slate-300"
             >

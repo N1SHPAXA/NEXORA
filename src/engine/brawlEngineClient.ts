@@ -34,6 +34,11 @@ class IndependentStockfishWorkerSlot {
   private activeJob: WorkerSearchJob | null = null;
   private epoch = 0;
   private broken = false;
+  private lastOptionsSignature: string | null = null;
+
+  public prewarm(): void {
+    void this.ensureWorker().catch(() => {});
+  }
 
   private ensureWorker(): Promise<void> {
     if (typeof window === 'undefined' || typeof Worker === 'undefined' || this.broken) {
@@ -202,6 +207,7 @@ class IndependentStockfishWorkerSlot {
     this.worker = null;
     this.initPromise = null;
     this.readyResolvers = [];
+    this.lastOptionsSignature = null;
     if (this.activeJob) {
       window.clearTimeout(this.activeJob.timeoutId);
       this.activeJob = null;
@@ -236,14 +242,23 @@ class IndependentStockfishWorkerSlot {
     }
 
     const w = this.worker;
-    w.postMessage('stop');
-    w.postMessage(`setoption name MultiPV value ${Math.max(1, Math.min(4, params.multiPv ?? 1))}`);
-    w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20, params.skillLevel))}`);
-    w.postMessage(`setoption name UCI_LimitStrength value ${params.limitStrength ? 'true' : 'false'}`);
-    if (params.limitStrength) {
-      w.postMessage(`setoption name UCI_Elo value ${Math.max(1320, Math.min(3190, Math.round(params.uciElo)))}`);
+    if (this.activeJob) {
+      w.postMessage('stop');
     }
-    await this.waitReady();
+    const multiPv = Math.max(1, Math.min(4, params.multiPv ?? 1));
+    const skillLevel = Math.max(0, Math.min(20, params.skillLevel));
+    const uciElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
+    const optionsSignature = `${multiPv}|${skillLevel}|${params.limitStrength}|${params.limitStrength ? uciElo : 0}`;
+    if (optionsSignature !== this.lastOptionsSignature) {
+      w.postMessage(`setoption name MultiPV value ${multiPv}`);
+      w.postMessage(`setoption name Skill Level value ${skillLevel}`);
+      w.postMessage(`setoption name UCI_LimitStrength value ${params.limitStrength ? 'true' : 'false'}`);
+      if (params.limitStrength) {
+        w.postMessage(`setoption name UCI_Elo value ${uciElo}`);
+      }
+      await this.waitReady();
+      this.lastOptionsSignature = optionsSignature;
+    }
 
     if (myEpoch !== this.epoch) {
       return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
@@ -252,7 +267,7 @@ class IndependentStockfishWorkerSlot {
     return new Promise((resolve, reject) => {
       const timeoutId = window.setTimeout(() => {
         if (this.activeJob) w.postMessage('stop');
-      }, params.movetimeMs + 2500);
+      }, params.movetimeMs + 1800);
 
       this.activeJob = {
         lines: new Map(),
@@ -299,6 +314,11 @@ class BrawlEngineOrchestrator {
   private sideEpochs: Record<Color, number> = { w: 0, b: 0 };
   private sideAbortControllers: Record<Color, AbortController | null> = { w: null, b: null };
   private sideSearchIds: Record<Color, string | null> = { w: null, b: null };
+
+  public prewarm() {
+    this.whiteSlot.prewarm();
+    this.blackSlot.prewarm();
+  }
 
   public resetForNewMatch() {
     this.stopAll();
@@ -521,8 +541,13 @@ class BrawlEngineOrchestrator {
         const picked = candidates[Math.floor(Math.random() * candidates.length)][ply];
         const parsedBook = parseUciMove(state, picked);
         if (parsedBook) {
-          // Small realistic delay
-          await new Promise((r) => setTimeout(r, Math.min(320, Math.max(40, Math.round(params.sideConfig.thinkTimeMs * 0.4)))));
+          const bookDelayMs =
+            params.sideConfig.bookDelayMs !== undefined
+              ? Math.max(0, params.sideConfig.bookDelayMs)
+              : Math.min(180, Math.max(25, Math.round(params.sideConfig.thinkTimeMs * 0.3)));
+          if (bookDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, bookDelayMs));
+          }
           ensureNotCancelled();
           return {
             move: parsedBook,
@@ -543,7 +568,7 @@ class BrawlEngineOrchestrator {
     ensureNotCancelled();
     const slotWorker = params.side === 'w' ? this.whiteSlot : this.blackSlot;
     const useLimitStrength = bot.rating >= 1320 && bot.rating < 3050;
-    const effectiveTime = Math.max(120, params.sideConfig.thinkTimeMs);
+    const effectiveTime = Math.max(25, params.sideConfig.thinkTimeMs);
     const effectiveDepth = params.sideConfig.maxDepth > 0 ? params.sideConfig.maxDepth : bot.maxDepth;
 
     try {

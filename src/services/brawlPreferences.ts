@@ -90,7 +90,7 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     : 'blitz';
   const highlightMode: BrawlHighlightMode = VALID_HIGHLIGHTS.has(r.highlightMode as BrawlHighlightMode)
     ? (r.highlightMode as BrawlHighlightMode)
-    : 'best_move';
+    : 'none';
 
   const buttonPosRaw = r.buttonPos as { x?: unknown; y?: unknown } | null;
   const buttonPos =

@@ -37,6 +37,7 @@ export function BrawlAssistantHost() {
   const [suggestion, setSuggestion] = useState<BrawlSuggestion | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisNonce, setAnalysisNonce] = useState(0);
+  const [explicitAnalysisRequested, setExplicitAnalysisRequested] = useState(false);
 
   const debounceRef = useRef<number | null>(null);
   const scanTimerRef = useRef<number | null>(null);
@@ -57,6 +58,7 @@ export function BrawlAssistantHost() {
     setDismissedBoardId(null);
     setSuggestion(null);
     setAnalyzing(false);
+    setExplicitAnalysisRequested(false);
     setPickMode(false);
     setPhase('idle');
     setStatusMessage(null);
@@ -236,23 +238,40 @@ export function BrawlAssistantHost() {
     return () => document.removeEventListener('click', handleClick, true);
   }, [settings.active, pickMode, refreshBoards]);
 
-  const startVisualScan = useCallback(() => {
-    if (!detectedBoard || detectedBoard.isLivePvpLocked) return;
-    setDismissedBoardId(null);
-    setConfirmedBoardId(detectedBoard.id);
-    setPhase('scanning');
-    if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
-    scanTimerRef.current = window.setTimeout(() => {
-      refreshBoards();
-      setPhase((cur) => (cur === 'uncertain' || cur === 'locked_pvp' ? cur : 'ready'));
-      updateBrawlSettings({ panelOpen: true });
-      setAnalysisNonce((n) => n + 1);
-    }, 750);
-  }, [detectedBoard, refreshBoards]);
+  const startVisualScan = useCallback(
+    (preserveExplicitRequest = false) => {
+      if (!detectedBoard || detectedBoard.isLivePvpLocked) return;
+      if (!preserveExplicitRequest) {
+        setExplicitAnalysisRequested(false);
+        setSuggestion(null);
+      }
+      setDismissedBoardId(null);
+      setConfirmedBoardId(detectedBoard.id);
+      setPhase('scanning');
+      if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = window.setTimeout(() => {
+        refreshBoards();
+        setPhase((cur) => (cur === 'uncertain' || cur === 'locked_pvp' ? cur : 'ready'));
+        updateBrawlSettings({ panelOpen: true });
+        setAnalysisNonce((n) => n + 1);
+      }, 750);
+    },
+    [detectedBoard, refreshBoards]
+  );
 
-  // Progressive Ultra-Fast Chess Engine Analysis when phase === 'ready'
   useEffect(() => {
-    if (!settings.active || !settings.permissions.screenReadingGranted) {
+    setExplicitAnalysisRequested(false);
+    setSuggestion(null);
+  }, [detectedBoard?.fen]);
+
+  // Progressive Ultra-Fast Chess Engine Analysis ONLY when explicitly requested by the user
+  useEffect(() => {
+    if (
+      !settings.active ||
+      !settings.permissions.screenReadingGranted ||
+      !explicitAnalysisRequested ||
+      settings.highlightMode === 'none'
+    ) {
       setSuggestion(null);
       setAnalyzing(false);
       brawlAnalysisEngine.cancelCurrent();
@@ -310,11 +329,13 @@ export function BrawlAssistantHost() {
   }, [
     settings.active,
     settings.permissions.screenReadingGranted,
+    settings.highlightMode,
     settings.selectedBotId,
     settings.personality,
     settings.timeControlClass,
     settings.responseBudgetMs,
     settings.difficultyEloOverride,
+    explicitAnalysisRequested,
     phase,
     detectedBoard?.fen,
     detectedBoard?.isLivePvpLocked,
@@ -338,15 +359,23 @@ export function BrawlAssistantHost() {
     const idx = PERSONALITY_CYCLE.indexOf(settings.personality);
     const nextPersonality = PERSONALITY_CYCLE[(idx + 1) % PERSONALITY_CYCLE.length];
     updateBrawlSettings({ personality: nextPersonality });
-    // Switches personality immediately on the already-scanned position without rescanning
-    setAnalysisNonce((n) => n + 1);
-  }, [settings.personality]);
+    // Switches personality immediately on the already-scanned position without unsolicited calculation
+    if (explicitAnalysisRequested) {
+      setAnalysisNonce((n) => n + 1);
+    }
+  }, [settings.personality, explicitAnalysisRequested]);
 
   const handleSelectFeature = useCallback(
     (mode: BrawlHighlightMode) => {
       updateBrawlSettings({ highlightMode: mode });
+      if (mode === 'none') {
+        setExplicitAnalysisRequested(false);
+        setSuggestion(null);
+        return;
+      }
+      setExplicitAnalysisRequested(true);
       if (phase === 'discovered' && detectedBoard) {
-        startVisualScan();
+        startVisualScan(true);
       } else {
         setAnalysisNonce((n) => n + 1);
       }
@@ -358,6 +387,8 @@ export function BrawlAssistantHost() {
   if (!settings.active) return null;
 
   const overlayMove =
+    explicitAnalysisRequested &&
+    settings.highlightMode !== 'none' &&
     phase === 'ready' &&
     detectedBoard &&
     !detectedBoard.isLivePvpLocked &&

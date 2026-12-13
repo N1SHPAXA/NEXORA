@@ -14,6 +14,7 @@ export function GameRegistry({
   defaultTimeControlId,
   selectedBot,
   defaultPlayerColor,
+  defaultPlayMode,
   autoStartBot,
   isAuthed = false,
   onOpenCustomize,
@@ -38,6 +39,7 @@ export function GameRegistry({
       defaultTimeControlId={defaultTimeControlId}
       selectedBot={selectedBot}
       defaultPlayerColor={defaultPlayerColor}
+      defaultPlayMode={defaultPlayMode}
       autoStartBot={autoStartBot}
       isAuthed={isAuthed}
       onOpenCustomize={onOpenCustomize}
