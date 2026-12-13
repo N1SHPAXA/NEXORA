@@ -76,7 +76,7 @@ class StockfishService {
             this.initPromise = null;
             reject(new Error('Stockfish initialization timed out'));
           }
-        }, 15000);
+        }, 4500);
 
         w.onmessage = (event: MessageEvent<string>) => {
           const raw = typeof event.data === 'string' ? event.data : String(event.data || '');
@@ -183,8 +183,18 @@ class StockfishService {
 
   public stopActiveSearch() {
     this.searchEpoch += 1;
-    if (this.worker && this.activeJob) {
-      this.worker.postMessage('stop');
+    if (this.activeJob) {
+      const stalledJob = this.activeJob;
+      if (this.worker) {
+        this.worker.postMessage('stop');
+      }
+      window.setTimeout(() => {
+        if (this.activeJob === stalledJob) {
+          this.activeJob = null;
+          window.clearTimeout(stalledJob.timeoutId);
+          stalledJob.resolve({ bestMove: null, lines: [], depth: 0 });
+        }
+      }, 150);
     }
     for (const [id, entry] of this.activeInfinitSlots.entries()) {
       if (entry.slot === 'default') {
@@ -247,10 +257,23 @@ class StockfishService {
 
     return new Promise((resolve, reject) => {
       const timeoutId = window.setTimeout(() => {
-        if (this.activeJob) {
+        if (this.activeJob && this.activeJob.resolve === resolve) {
           w.postMessage('stop');
+          const pending = this.activeJob;
+          window.setTimeout(() => {
+            if (this.activeJob === pending) {
+              this.activeJob = null;
+              const sortedLines = Array.from(pending.lines.values()).sort((a, b) => a.multipv - b.multipv);
+              const maxDepth = sortedLines.reduce((acc, l) => Math.max(acc, l.depth), 0);
+              pending.resolve({
+                bestMove: sortedLines[0]?.pv[0] ?? null,
+                lines: sortedLines,
+                depth: maxDepth,
+              });
+            }
+          }, 220);
         }
-      }, params.movetimeMs + 2500);
+      }, params.movetimeMs + 350);
 
       this.activeJob = {
         lines: new Map(),
@@ -273,28 +296,111 @@ class StockfishService {
     fen: string,
     bot: ChessBotProfile,
     playedMovesUci: string[] = [],
-    options?: { isCustomStart?: boolean }
-  ): Promise<{ uci: string | null; evalCp: number | null; source: 'stockfish' | 'fallback' | 'book'; aborted?: boolean }> {
+    options?: {
+      isCustomStart?: boolean;
+      targetResponseMs?: number;
+      maxResponseMs?: number;
+    }
+  ): Promise<{
+    uci: string | null;
+    evalCp: number | null;
+    source: 'stockfish' | 'fallback' | 'book';
+    aborted?: boolean;
+    timedOut?: boolean;
+    elapsedMs?: number;
+  }> {
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const getElapsed = () =>
+      Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt));
+
     const epochAtStart = this.searchEpoch;
     const st = fenToState(fen);
-    if (!st) return { uci: null, evalCp: null, source: 'fallback' };
+    if (!st) return { uci: null, evalCp: null, source: 'fallback', elapsedMs: getElapsed() };
     const legal = generateLegalMoves(st);
-    if (legal.length === 0) return { uci: null, evalCp: 0, source: 'fallback' };
+    if (legal.length === 0) return { uci: null, evalCp: 0, source: 'fallback', elapsedMs: getElapsed() };
 
-    // 0. If INFINIT entity is routed through getBotMove directly, delegate to maximum-strength INFINIT stream
+    const hasBudget =
+      typeof options?.maxResponseMs === 'number' || typeof options?.targetResponseMs === 'number';
+    const rawTarget = options?.targetResponseMs ?? options?.maxResponseMs ?? bot.moveTimeMs ?? 500;
+    const rawMax = options?.maxResponseMs ?? rawTarget;
+    const budgetMs = hasBudget ? Math.max(80, Math.min(rawTarget, rawMax)) : null;
+
+    // 0. If INFINIT entity is routed through getBotMove directly, delegate to INFINIT stream under strict deadline
     if (bot.isInfinit || bot.id === 'bot_infinit') {
+      const infinitBudget = budgetMs !== null ? Math.max(60, Math.floor(budgetMs * 0.85)) : Math.max(500, bot.moveTimeMs || 3000);
+      let latestProvisional: InfinitSearchSnapshot | null = null;
       const streamHandle = this.streamInfinitSearch({
         fen,
-        movetimeMs: Math.max(500, bot.moveTimeMs || 3000),
+        movetimeMs: infinitBudget,
         maxDepth: bot.maxDepth || 0,
         multiPv: 1,
+        onProgress: (snap) => {
+          latestProvisional = snap;
+        },
       });
-      const res = await streamHandle.promise;
-      if (epochAtStart !== this.searchEpoch || res.cancelled) {
-        return { uci: null, evalCp: null, source: 'stockfish', aborted: true };
+
+      let deadlineTimer: number | null = null;
+      let hitDeadline = false;
+      const raceTarget = budgetMs !== null
+        ? Promise.race([
+            streamHandle.promise,
+            new Promise<InfinitSearchSnapshot>((resolve) => {
+              deadlineTimer = window.setTimeout(() => {
+                hitDeadline = true;
+                streamHandle.cancel();
+                if (latestProvisional) {
+                  resolve({ ...latestProvisional, cancelled: false });
+                  return;
+                }
+                const fb = pickFallbackAiMove(st, bot.rating || 3500);
+                const fbUci = fb.move ? moveToUci(fb.move) : null;
+                resolve({
+                  searchId: streamHandle.searchId,
+                  fen,
+                  depth: 2,
+                  seldepth: 2,
+                  nodes: 0,
+                  nps: 0,
+                  hashfull: 0,
+                  thinkingTimeMs: getElapsed(),
+                  bestMoveUci: fbUci,
+                  bestMoveSan: null,
+                  scoreCp: fb.evalCp,
+                  mateIn: null,
+                  wdl: null,
+                  lines: [],
+                  engineConfig: {
+                    engineName: 'Stockfish 17.1 (Deadline Fallback)',
+                    threads: 1,
+                    hashMb: 16,
+                    nnueFiles: [],
+                    skillLevel: 20,
+                    limitStrength: false,
+                  },
+                  cancelled: false,
+                  source: 'local-fallback',
+                });
+              }, Math.max(40, budgetMs - 15));
+            }),
+          ])
+        : streamHandle.promise;
+
+      const res = await raceTarget;
+      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
+      if (epochAtStart !== this.searchEpoch && !hitDeadline) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true, elapsedMs: getElapsed() };
+      }
+      if (res.cancelled && !hitDeadline) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true, elapsedMs: getElapsed() };
       }
       if (res.bestMoveUci && parseUciMove(st, res.bestMoveUci)) {
-        return { uci: res.bestMoveUci, evalCp: res.scoreCp, source: 'stockfish' };
+        return {
+          uci: res.bestMoveUci,
+          evalCp: res.scoreCp,
+          source: res.source === 'local-fallback' ? 'fallback' : 'stockfish',
+          timedOut: hitDeadline,
+          elapsedMs: getElapsed(),
+        };
       }
     }
 
@@ -326,13 +432,20 @@ class StockfishService {
       }
       if (candidates.length > 0) {
         const picked = candidates[Math.floor(Math.random() * candidates.length)];
-        return { uci: picked, evalCp: null, source: 'book' };
+        return { uci: picked, evalCp: null, source: 'book', elapsedMs: getElapsed() };
       }
     }
 
-    // 2. Calibrated Stockfish search (unrestricted Skill Level 20 for Elite / 3500 Final Boss)
+    // 2. Calibrated Stockfish search with strict response-time deadline
+    const searchMovetimeMs =
+      budgetMs !== null
+        ? Math.max(35, Math.floor(budgetMs * 0.8))
+        : bot.moveTimeMs;
+
+    let hitDeadline = false;
+    let deadlineTimer: number | null = null;
     try {
-      const searchResult = await this.runSerialized(async () => {
+      const searchPromise = this.runSerialized(async () => {
         const isSub1320 = bot.rating < 1320 && !bot.isInfinit;
         const isMaxPower = bot.rating >= 3050 || Boolean(bot.isInfinit);
         return this.executeSearch({
@@ -342,13 +455,38 @@ class StockfishService {
           uciElo: Math.max(1320, Math.min(3190, bot.limitStrengthElo)),
           skillLevel: isMaxPower ? 20 : bot.skillLevel,
           depth: bot.maxDepth > 0 ? bot.maxDepth : undefined,
-          movetimeMs: bot.moveTimeMs,
+          movetimeMs: searchMovetimeMs,
           epoch: epochAtStart,
         });
       });
 
-      if (epochAtStart !== this.searchEpoch) {
-        return { uci: null, evalCp: null, source: 'stockfish', aborted: true };
+      const searchResult = await (budgetMs !== null
+        ? Promise.race([
+            searchPromise,
+            new Promise<{ bestMove: string | null; lines: SearchLineParsed[]; depth: number }>((resolve) => {
+              deadlineTimer = window.setTimeout(() => {
+                hitDeadline = true;
+                const provisionalLines = this.activeJob
+                  ? Array.from(this.activeJob.lines.values()).sort((a, b) => a.multipv - b.multipv)
+                  : [];
+                const topMove = provisionalLines[0]?.pv[0] ?? null;
+                if (this.worker && this.activeJob) {
+                  this.worker.postMessage('stop');
+                }
+                resolve({
+                  bestMove: topMove,
+                  lines: provisionalLines,
+                  depth: provisionalLines[0]?.depth ?? 0,
+                });
+              }, Math.max(40, budgetMs - 16));
+            }),
+          ])
+        : searchPromise);
+
+      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
+
+      if (epochAtStart !== this.searchEpoch && !hitDeadline) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true, elapsedMs: getElapsed() };
       }
 
       if (bot.rating < 1320 && searchResult.lines.length > 1) {
@@ -364,6 +502,8 @@ class StockfishService {
               uci: pick.pv[0],
               evalCp: pick.scoreType === 'cp' ? pick.scoreValue : null,
               source: 'stockfish',
+              timedOut: hitDeadline,
+              elapsedMs: getElapsed(),
             };
           }
         }
@@ -375,11 +515,14 @@ class StockfishService {
           uci: searchResult.bestMove,
           evalCp: top?.scoreType === 'cp' ? top.scoreValue : null,
           source: 'stockfish',
+          timedOut: hitDeadline,
+          elapsedMs: getElapsed(),
         };
       }
     } catch {
-      if (epochAtStart !== this.searchEpoch) {
-        return { uci: null, evalCp: null, source: 'stockfish', aborted: true };
+      if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
+      if (epochAtStart !== this.searchEpoch && !hitDeadline) {
+        return { uci: null, evalCp: null, source: 'stockfish', aborted: true, elapsedMs: getElapsed() };
       }
     }
 
@@ -388,6 +531,8 @@ class StockfishService {
       uci: fb.move ? moveToUci(fb.move) : null,
       evalCp: fb.evalCp,
       source: 'fallback',
+      timedOut: hitDeadline,
+      elapsedMs: getElapsed(),
     };
   }
 
@@ -639,7 +784,7 @@ class StockfishService {
       const st = fenToState(params.fen);
       const localRes = await this.analyzePosition(params.fen, {
         depth: params.maxDepth && params.maxDepth > 0 ? Math.min(20, params.maxDepth) : 16,
-        movetimeMs: Math.min(4500, Math.max(800, params.movetimeMs ?? 2000)),
+        movetimeMs: Math.min(4500, Math.max(60, params.movetimeMs ?? 2000)),
         multiPv: Math.min(3, Math.max(1, params.multiPv ?? 1)),
       });
       const mv = st && localRes.bestMoveUci ? parseUciMove(st, localRes.bestMoveUci) : null;

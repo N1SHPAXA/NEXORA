@@ -716,10 +716,12 @@ class InfinitEngineManager {
 export const infinitEngine = new InfinitEngineManager();
 const brawlWhiteInfinitEngine = new InfinitEngineManager();
 const brawlBlackInfinitEngine = new InfinitEngineManager();
+const brawlAssistInfinitEngine = new InfinitEngineManager();
 
 export function getInfinitEngineForSlot(slot?: string | null): InfinitEngineManager {
   if (slot === 'brawl_w') return brawlWhiteInfinitEngine;
   if (slot === 'brawl_b') return brawlBlackInfinitEngine;
+  if (slot === 'brawl_assist') return brawlAssistInfinitEngine;
   return infinitEngine;
 }
 
@@ -732,6 +734,7 @@ function shutdownAllInfinitEngines() {
   infinitEngine.shutdown();
   brawlWhiteInfinitEngine.shutdown();
   brawlBlackInfinitEngine.shutdown();
+  brawlAssistInfinitEngine.shutdown();
 }
 
 process.once('exit', shutdownAllInfinitEngines);

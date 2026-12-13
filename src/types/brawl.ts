@@ -1,0 +1,162 @@
+import type { Color, Move, PieceType, PromoType } from '../../shared/chessRules';
+
+export type BrawlBoardContext =
+  | 'analysis'
+  | 'practice'
+  | 'bot_game'
+  | 'puzzles'
+  | 'openings'
+  | 'custom_lab'
+  | 'pvp_live'
+  | 'sandbox';
+
+export type BrawlPersonality =
+  | 'balanced'
+  | 'aggressive'
+  | 'defensive'
+  | 'positional'
+  | 'tactical'
+  | 'endgame_specialist';
+
+export type BrawlTimeControlClass =
+  | 'classical'
+  | 'rapid'
+  | 'blitz'
+  | 'bullet'
+  | 'ultrabullet';
+
+export type BrawlHighlightMode =
+  | 'none'
+  | 'which_piece'
+  | 'hint'
+  | 'best_move'
+  | 'analysis';
+
+export type BrawlScanPhase =
+  | 'idle'
+  | 'awaiting_permission'
+  | 'discovered'
+  | 'scanning'
+  | 'ready'
+  | 'uncertain'
+  | 'locked_pvp';
+
+export type BrawlPlatformKind =
+  | 'nexus'
+  | 'chesscom'
+  | 'lichess'
+  | 'facebook'
+  | 'universal_screen'
+  | 'web';
+
+export interface BrawlOverlayConfig {
+  enabled: boolean;
+  opacity: number; // 0.2 .. 1.0
+  brightness: number; // 0.6 .. 1.6
+  purpleIntensity: number; // 0.3 .. 1.5
+  animationSpeed: number; // 0.5 .. 2.0
+  showArrow: boolean;
+}
+
+export interface BrawlPermissionState {
+  screenReadingGranted: boolean;
+  screenCaptureGranted: boolean;
+  overlayDisplayGranted: boolean;
+  grantedAt: number | null;
+}
+
+export interface BrawlSettings {
+  active: boolean;
+  panelOpen: boolean;
+  buttonPos: { x: number; y: number } | null;
+  panelPos: { x: number; y: number } | null;
+  selectedBotId: string;
+  personality: BrawlPersonality;
+  difficultyEloOverride: number | null;
+  timeControlClass: BrawlTimeControlClass;
+  responseBudgetMs: number;
+  customBudgetMs: number;
+  highlightMode: BrawlHighlightMode;
+  autoDetectBoard: boolean;
+  autoSync: boolean;
+  showNotification: boolean;
+  overlay: BrawlOverlayConfig;
+  permissions: BrawlPermissionState;
+}
+
+export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
+  active: false,
+  panelOpen: false,
+  buttonPos: null,
+  panelPos: null,
+  selectedBotId: 'bot_strategist_1800',
+  personality: 'balanced',
+  difficultyEloOverride: null,
+  timeControlClass: 'blitz',
+  responseBudgetMs: 500,
+  customBudgetMs: 1200,
+  highlightMode: 'best_move',
+  autoDetectBoard: true,
+  autoSync: true,
+  showNotification: true,
+  overlay: {
+    enabled: true,
+    opacity: 0.9,
+    brightness: 1.05,
+    purpleIntensity: 1.0,
+    animationSpeed: 1.0,
+    showArrow: true,
+  },
+  permissions: {
+    screenReadingGranted: false,
+    screenCaptureGranted: false,
+    overlayDisplayGranted: false,
+    grantedAt: null,
+  },
+};
+
+export interface DetectedBoardInfo {
+  id: string;
+  label: string;
+  platform: BrawlPlatformKind;
+  source: 'nexus_dom' | 'external_dom' | 'screen_capture' | 'manual_pick';
+  context: BrawlBoardContext;
+  fen: string;
+  orientation: Color;
+  turn: Color;
+  legalMovesCount: number;
+  confidence: number; // 0..100
+  clockRemainingSec: number | null;
+  isLivePvpLocked: boolean;
+  fairPlayReason: string | null;
+  rect: { left: number; top: number; width: number; height: number } | null;
+}
+
+export interface BrawlSuggestion {
+  fen: string;
+  uci: string;
+  san: string;
+  fromSquare: string;
+  toSquare: string;
+  move: Move;
+  movedPiece: PieceType;
+  capturedPiece: PieceType | null;
+  promo: PromoType | null;
+  pieceSquareLabel: string;
+  hintText: string;
+  scoreCp: number | null;
+  mateIn: number | null;
+  evalLabel: string;
+  depth: number;
+  pvSan: string[];
+  explanation: string;
+  botId: string;
+  botName: string;
+  personality: BrawlPersonality;
+  timeControlClass: BrawlTimeControlClass;
+  computeMs: number;
+  targetBudgetMs: number;
+  isProvisional: boolean;
+  source: 'worker' | 'cache' | 'server_infinit' | 'fallback';
+  computedAt: number;
+}

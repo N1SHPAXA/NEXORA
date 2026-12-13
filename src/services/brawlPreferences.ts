@@ -1,0 +1,253 @@
+import { useEffect, useState } from 'react';
+import { CHESS_BOTS, INFINIT_ENTITY } from '../data/chessBots';
+import {
+  DEFAULT_BRAWL_SETTINGS,
+  type BrawlHighlightMode,
+  type BrawlPermissionState,
+  type BrawlPersonality,
+  type BrawlSettings,
+  type BrawlTimeControlClass,
+} from '../types/brawl';
+
+const STORAGE_KEY = 'nexus_brawl_settings_v2';
+const CHANNEL_NAME = 'nexus_brawl_sync_v2';
+const VALID_BOT_IDS = new Set([...CHESS_BOTS.map((b) => b.id), INFINIT_ENTITY.id]);
+
+const VALID_PERSONALITIES = new Set<BrawlPersonality>([
+  'balanced',
+  'aggressive',
+  'defensive',
+  'positional',
+  'tactical',
+  'endgame_specialist',
+]);
+
+const VALID_TIME_CLASSES = new Set<BrawlTimeControlClass>([
+  'classical',
+  'rapid',
+  'blitz',
+  'bullet',
+  'ultrabullet',
+]);
+
+const VALID_HIGHLIGHTS = new Set<BrawlHighlightMode>([
+  'none',
+  'which_piece',
+  'hint',
+  'best_move',
+  'analysis',
+]);
+
+let cachedSettings: BrawlSettings | null = null;
+const listeners = new Set<(next: BrawlSettings) => void>();
+
+let syncChannel: BroadcastChannel | null = null;
+if (typeof BroadcastChannel !== 'undefined') {
+  try {
+    syncChannel = new BroadcastChannel(CHANNEL_NAME);
+    syncChannel.addEventListener('message', (evt) => {
+      if (evt.data && evt.data.type === 'settings' && evt.data.payload) {
+        const sanitized = sanitizeBrawlSettings(evt.data.payload);
+        cachedSettings = sanitized;
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+        } catch {
+          // ignore storage quota errors
+        }
+        listeners.forEach((fn) => fn(sanitized));
+      }
+    });
+  } catch {
+    syncChannel = null;
+  }
+}
+
+function clamp(n: unknown, min: number, max: number, fallback: number): number {
+  const v = typeof n === 'number' && Number.isFinite(n) ? n : fallback;
+  return Math.max(min, Math.min(max, v));
+}
+
+export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_BRAWL_SETTINGS,
+      overlay: { ...DEFAULT_BRAWL_SETTINGS.overlay },
+      permissions: { ...DEFAULT_BRAWL_SETTINGS.permissions },
+    };
+  }
+  const r = raw as Record<string, unknown>;
+  const ov = (r.overlay && typeof r.overlay === 'object' ? r.overlay : {}) as Record<string, unknown>;
+  const pm = (r.permissions && typeof r.permissions === 'object' ? r.permissions : {}) as Record<string, unknown>;
+
+  const rawBotId = typeof r.selectedBotId === 'string' ? r.selectedBotId : DEFAULT_BRAWL_SETTINGS.selectedBotId;
+  const selectedBotId = VALID_BOT_IDS.has(rawBotId) ? rawBotId : DEFAULT_BRAWL_SETTINGS.selectedBotId;
+
+  const personality: BrawlPersonality = VALID_PERSONALITIES.has(r.personality as BrawlPersonality)
+    ? (r.personality as BrawlPersonality)
+    : 'balanced';
+  const timeControlClass: BrawlTimeControlClass = VALID_TIME_CLASSES.has(r.timeControlClass as BrawlTimeControlClass)
+    ? (r.timeControlClass as BrawlTimeControlClass)
+    : 'blitz';
+  const highlightMode: BrawlHighlightMode = VALID_HIGHLIGHTS.has(r.highlightMode as BrawlHighlightMode)
+    ? (r.highlightMode as BrawlHighlightMode)
+    : 'best_move';
+
+  const buttonPosRaw = r.buttonPos as { x?: unknown; y?: unknown } | null;
+  const buttonPos =
+    buttonPosRaw && typeof buttonPosRaw.x === 'number' && typeof buttonPosRaw.y === 'number'
+      ? { x: Math.round(buttonPosRaw.x), y: Math.round(buttonPosRaw.y) }
+      : null;
+
+  const panelPosRaw = r.panelPos as { x?: unknown; y?: unknown } | null;
+  const panelPos =
+    panelPosRaw && typeof panelPosRaw.x === 'number' && typeof panelPosRaw.y === 'number'
+      ? { x: Math.round(panelPosRaw.x), y: Math.round(panelPosRaw.y) }
+      : null;
+
+  const permissions: BrawlPermissionState = {
+    screenReadingGranted: Boolean(pm.screenReadingGranted),
+    screenCaptureGranted: Boolean(pm.screenCaptureGranted),
+    overlayDisplayGranted: pm.overlayDisplayGranted === undefined ? Boolean(pm.screenReadingGranted) : Boolean(pm.overlayDisplayGranted),
+    grantedAt: typeof pm.grantedAt === 'number' && Number.isFinite(pm.grantedAt) ? pm.grantedAt : null,
+  };
+
+  return {
+    active: Boolean(r.active),
+    panelOpen: Boolean(r.active && r.panelOpen),
+    buttonPos,
+    panelPos,
+    selectedBotId,
+    personality,
+    difficultyEloOverride:
+      typeof r.difficultyEloOverride === 'number' && Number.isFinite(r.difficultyEloOverride)
+        ? Math.round(clamp(r.difficultyEloOverride, 400, 3500, 1800))
+        : null,
+    timeControlClass,
+    responseBudgetMs: Math.round(clamp(r.responseBudgetMs, 150, 10000, DEFAULT_BRAWL_SETTINGS.responseBudgetMs)),
+    customBudgetMs: Math.round(clamp(r.customBudgetMs, 150, 10000, DEFAULT_BRAWL_SETTINGS.customBudgetMs)),
+    highlightMode,
+    autoDetectBoard: r.autoDetectBoard === undefined ? true : Boolean(r.autoDetectBoard),
+    autoSync: r.autoSync === undefined ? true : Boolean(r.autoSync),
+    showNotification: r.showNotification === undefined ? true : Boolean(r.showNotification),
+    overlay: {
+      enabled: ov.enabled === undefined ? true : Boolean(ov.enabled),
+      opacity: clamp(ov.opacity, 0.2, 1.0, DEFAULT_BRAWL_SETTINGS.overlay.opacity),
+      brightness: clamp(ov.brightness, 0.6, 1.6, DEFAULT_BRAWL_SETTINGS.overlay.brightness),
+      purpleIntensity: clamp(ov.purpleIntensity, 0.3, 1.5, DEFAULT_BRAWL_SETTINGS.overlay.purpleIntensity),
+      animationSpeed: clamp(ov.animationSpeed, 0.5, 2.0, DEFAULT_BRAWL_SETTINGS.overlay.animationSpeed),
+      showArrow: ov.showArrow === undefined ? true : Boolean(ov.showArrow),
+    },
+    permissions,
+  };
+}
+
+export function getBrawlSettings(): BrawlSettings {
+  if (cachedSettings) return cachedSettings;
+  if (typeof window === 'undefined') {
+    cachedSettings = sanitizeBrawlSettings(DEFAULT_BRAWL_SETTINGS);
+    return cachedSettings;
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    cachedSettings = raw ? sanitizeBrawlSettings(JSON.parse(raw)) : sanitizeBrawlSettings(DEFAULT_BRAWL_SETTINGS);
+  } catch {
+    cachedSettings = sanitizeBrawlSettings(DEFAULT_BRAWL_SETTINGS);
+  }
+  return cachedSettings;
+}
+
+export type BrawlSettingsPatch = Partial<Omit<BrawlSettings, 'overlay' | 'permissions'>> & {
+  overlay?: Partial<BrawlSettings['overlay']>;
+  permissions?: Partial<BrawlSettings['permissions']>;
+};
+
+export function updateBrawlSettings(
+  updater: BrawlSettingsPatch | ((prev: BrawlSettings) => BrawlSettings)
+): BrawlSettings {
+  const prev = getBrawlSettings();
+  const merged =
+    typeof updater === 'function'
+      ? updater(prev)
+      : {
+          ...prev,
+          ...updater,
+          overlay: {
+            ...prev.overlay,
+            ...(updater.overlay || {}),
+          },
+          permissions: {
+            ...prev.permissions,
+            ...(updater.permissions || {}),
+          },
+        };
+
+  if (merged.active === false) {
+    merged.panelOpen = false;
+  }
+
+  const next = sanitizeBrawlSettings(merged);
+  cachedSettings = next;
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+    syncChannel?.postMessage({ type: 'settings', payload: next });
+  }
+  listeners.forEach((fn) => fn(next));
+  return next;
+}
+
+export function toggleBrawlActive(explicit?: boolean): BrawlSettings {
+  const cur = getBrawlSettings();
+  const nextActive = explicit !== undefined ? explicit : !cur.active;
+  return updateBrawlSettings({
+    active: nextActive,
+    panelOpen: nextActive && !cur.permissions.screenReadingGranted ? true : nextActive ? cur.panelOpen : false,
+  });
+}
+
+export function clampFloatingCoord(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  margin = 12
+): { x: number; y: number } {
+  if (typeof window === 'undefined') return { x, y };
+  const maxX = Math.max(margin, window.innerWidth - width - margin);
+  const maxY = Math.max(margin, window.innerHeight - height - margin);
+  return {
+    x: Math.round(Math.max(margin, Math.min(maxX, x))),
+    y: Math.round(Math.max(margin, Math.min(maxY, y))),
+  };
+}
+
+export function useBrawlSettings(): BrawlSettings {
+  const [settings, setSettings] = useState<BrawlSettings>(() => getBrawlSettings());
+
+  useEffect(() => {
+    setSettings(getBrawlSettings());
+    const handler = (next: BrawlSettings) => setSettings(next);
+    listeners.add(handler);
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key === STORAGE_KEY && evt.newValue) {
+        try {
+          const parsed = sanitizeBrawlSettings(JSON.parse(evt.newValue));
+          cachedSettings = parsed;
+          setSettings(parsed);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      listeners.delete(handler);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  return settings;
+}

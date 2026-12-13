@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NEXUS Chess Intelligence</title>
+  <style>
+    body {
+      margin: 0;
+      width: 300px;
+      padding: 14px;
+      background: #070910;
+      color: #f8fafc;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    }
+    .card {
+      border: 1px solid rgba(168, 85, 247, 0.35);
+      background: #101320;
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .title { font-size: 13px; font-weight: 700; }
+    .sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+    button, select, input { font-family: inherit; }
+    .toggle-btn {
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 9px;
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .toggle-active { background: #7c3aed; border-color: #a855f7; color: #fff; }
+    .toggle-inactive { background: #1e293b; color: #cbd5e1; }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: #cbd5e1;
+      margin-bottom: 4px;
+      margin-top: 8px;
+    }
+    select, input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.15);
+      background: #070910;
+      color: #f8fafc;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+    .range { width: 100%; accent-color: #8b5cf6; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="title">NEXUS Chess Intelligence</div>
+        <div class="sub">Universal Real-Board Assistant</div>
+      </div>
+      <button id="toggleActive" class="toggle-btn toggle-inactive" type="button">INACTIVE</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="personalitySelect">Analysis Personality</label>
+    <select id="personalitySelect">
+      <option value="balanced">Balanced</option>
+      <option value="aggressive">Aggressive</option>
+      <option value="defensive">Defensive</option>
+      <option value="positional">Positional</option>
+      <option value="tactical">Tactical</option>
+      <option value="endgame_specialist">Endgame Specialist</option>
+    </select>
+
+    <label for="budgetSelect">Response Time Target</label>
+    <select id="budgetSelect">
+      <option value="250">250 ms (Fastest Target)</option>
+      <option value="500">500 ms</option>
+      <option value="750">750 ms</option>
+      <option value="1000">1 second</option>
+      <option value="2000">2 seconds</option>
+    </select>
+
+    <label for="overlayOpacity">Purple Highlight Opacity: <span id="opacityVal">90%</span></label>
+    <input id="overlayOpacity" class="range" type="range" min="0.2" max="1" step="0.05" value="0.9" />
+
+    <label for="serverOrigin">NEXUS Engine Server URL</label>
+    <input id="serverOrigin" type="text" value="http://localhost:3000" />
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

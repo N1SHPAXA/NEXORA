@@ -20,6 +20,7 @@ import {
 } from '../../../shared/chessRules';
 import { arcadeAudio } from '../../engine/arcadeAudio';
 import { saveChessPreferences, useChessPreferences } from '../../services/chessPreferences';
+import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
 import {
   DEFAULT_CHESS_CUSTOMIZATION,
   type BoardOrientationPref,
@@ -42,6 +43,7 @@ const TACTICAL_DEMO_FEN = 'r2q1rk1/ppp2ppp/2n1bn2/3pp3/2B1P3/2NP1N2/PPP2PPP/R1BQ
 export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
   const { pushToast } = useToast();
   const savedConfig = useChessPreferences();
+  const brawlSettings = useBrawlSettings();
   const [draft, setDraft] = useState<ChessCustomizationConfig>(savedConfig);
   const [saving, setSaving] = useState(false);
 
@@ -238,6 +240,8 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
             captureFlashSquare={captureFlash}
             onSquareClick={handlePreviewSquareClick}
             maxWidthClass="max-w-[490px]"
+            boardContext="practice"
+            boardLabel="Studio Preview"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#070910] px-3.5 py-2.5 text-xs">
@@ -593,6 +597,42 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
                   <span className="h-3 w-3 rounded-full bg-white" />
                 </span>
               </button>
+            </div>
+          </section>
+
+          {/* BRAWL Global Floating Assistant */}
+          <section className="rounded-2xl border border-violet-400/35 bg-[#101320] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-white">
+                  BRAWL · Universal Screen Chess Intelligence
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Enable the permission-first floating assistant with real-board purple square highlights, compact controls, and 5-second long-press dismissal.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => toggleBrawlActive()}
+                  className={`rounded-xl border px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-colors ${
+                    brawlSettings.active
+                      ? 'border-violet-400 bg-violet-600 text-white shadow-[0_0_20px_-4px_rgba(139,92,246,0.75)]'
+                      : 'border-white/15 bg-[#070910] text-slate-300 hover:border-violet-400/50'
+                  }`}
+                >
+                  BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}
+                </button>
+                {brawlSettings.active && (
+                  <button
+                    type="button"
+                    onClick={() => updateBrawlSettings({ panelOpen: true })}
+                    className="rounded-xl border border-violet-400/40 bg-violet-500/20 hover:bg-violet-500/30 px-3.5 py-2 text-xs font-bold text-violet-100 whitespace-nowrap"
+                  >
+                    Open Controls
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         </div>

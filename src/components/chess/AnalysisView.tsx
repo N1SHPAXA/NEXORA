@@ -644,6 +644,8 @@ export function AnalysisView({
               legalTargets={selectedTargets}
               lastMove={lastMove}
               pendingPromo={pendingPromo}
+              boardContext="analysis"
+              boardLabel="Analysis Lab"
               onSelectPromo={(m) => exploreMove(m)}
               onCancelPromo={() => setPendingPromo(null)}
               onSquareClick={handleSquareClick}

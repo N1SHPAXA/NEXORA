@@ -54,6 +54,9 @@ import { WalletView } from './components/WalletView';
 import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
+import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
+import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
+import { toggleBrawlActive, useBrawlSettings } from './services/brawlPreferences';
 import type { AppView, GameRecord, UserProfile } from './types';
 
 const PATH_TO_VIEW: Record<string, AppView> = {
@@ -198,6 +201,7 @@ function NexusChessVoidApp() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const brawlSettings = useBrawlSettings();
 
   const inChessWorld = CHESS_WORLD_VIEWS.has(view);
 
@@ -725,8 +729,31 @@ function NexusChessVoidApp() {
             })}
           </nav>
 
-          {/* Right: Sound + AI Modal (in Chess World) + Wallet + Account */}
+          {/* Right: BRAWL Toggle + Sound + AI Modal (in Chess World) + Wallet + Account */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                arcadeAudio.playClick();
+                const next = toggleBrawlActive();
+                pushToast(
+                  next.active
+                    ? 'BRAWL is now ACTIVE. Click the floating NEXUS button anytime.'
+                    : 'BRAWL is now INACTIVE.',
+                  'info'
+                );
+              }}
+              onMouseEnter={() => arcadeAudio.playHover()}
+              title="Toggle global BRAWL floating chess assistant"
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                brawlSettings.active
+                  ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
+                  : 'border-white/15 bg-[#101320] text-slate-300 hover:border-violet-400/45 hover:text-white'
+              }`}
+            >
+              <Swords className="h-3.5 w-3.5 text-violet-300" />
+              <span>BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}</span>
+            </button>
             {inChessWorld && (
               <button
                 type="button"
@@ -825,6 +852,21 @@ function NexusChessVoidApp() {
             >
               <Users className="h-4 w-4" />
               <span>Friends{incomingFriendCount > 0 ? ` (${incomingFriendCount})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                arcadeAudio.playClick();
+                toggleBrawlActive();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
+                brawlSettings.active
+                  ? 'bg-violet-600 text-white'
+                  : 'bg-[#101320] text-slate-200 border border-white/10'
+              }`}
+            >
+              <Swords className="h-4 w-4" />
+              <span>BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}</span>
             </button>
             <button
               type="button"
@@ -1250,6 +1292,9 @@ function NexusChessVoidApp() {
           onSuccess={handleAuthSuccess}
         />
       )}
+
+      <BrawlAssistantHost />
+      <AutonomousPermissionModal />
     </div>
   );
 }

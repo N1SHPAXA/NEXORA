@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   isInCheck,
+  stateToFen,
   type ChessState,
   type Color,
   type Move,
   type Piece,
   type PromoType,
 } from '../../../shared/chessRules';
+import type { BrawlBoardContext } from '../../types/brawl';
 import type { ChessCustomizationConfig } from '../../types/chess';
 import { resolveBoardFrameStyle, resolveBoardTheme } from './BoardThemes';
 import { ChessPieceSvg } from './ChessPieceSvg';
@@ -39,6 +41,10 @@ interface Props {
   interactive?: boolean;
   captureFlashSquare?: [number, number] | null;
   maxWidthClass?: string;
+  boardContext?: BrawlBoardContext;
+  boardLabel?: string;
+  brawlInternal?: boolean;
+  purpleSuggestionOverlay?: ReactNode;
 }
 
 const FILES = 'abcdefgh';
@@ -63,7 +69,13 @@ export function ChessBoardView({
   interactive = true,
   captureFlashSquare = null,
   maxWidthClass = 'max-w-[560px]',
+  boardContext = 'practice',
+  boardLabel = 'NEXUS Board',
+  brawlInternal = false,
+  purpleSuggestionOverlay = null,
 }: Props) {
+  const boardDomId = useId();
+  const currentFen = useMemo(() => stateToFen(gameState), [gameState]);
   const [capturePulseKey, setCapturePulseKey] = useState(0);
   const [dragState, setDragState] = useState<{
     fr: number;
@@ -247,6 +259,13 @@ export function ChessBoardView({
 
       <div
         ref={boardGridRef}
+        data-nexus-board="true"
+        data-board-id={boardDomId}
+        data-fen={currentFen}
+        data-orientation={effectiveOrientation}
+        data-board-context={boardContext}
+        data-board-label={boardLabel}
+        data-brawl-internal={brawlInternal ? 'true' : undefined}
         className={`relative w-full aspect-square rounded-xl overflow-hidden border border-white/15 bg-black/30 ${
           interactive ? 'touch-none' : ''
         }`}
@@ -457,6 +476,9 @@ export function ChessBoardView({
             })}
           </svg>
         )}
+
+        {/* BRAWL Purple Trajectory Overlay */}
+        {!pausedOverlay && purpleSuggestionOverlay}
 
         {/* Pawn Promotion Picker */}
         {pendingPromo && pendingPromo.length > 0 && onSelectPromo && (

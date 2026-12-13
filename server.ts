@@ -16,6 +16,15 @@ import {
   infinitEngine,
   stopBrawlInfinitEngines,
 } from './server/infinitEngine.ts';
+import {
+  PIECE_VALUES,
+  applyMove,
+  coordToSquare,
+  fenToState,
+  generateLegalMoves,
+  isInCheck,
+  toAlgebraic,
+} from './shared/chessRules.ts';
 
 let sharedGeminiTextClient: GoogleGenAI | null = null;
 let sharedGeminiTtsClient: GoogleGenAI | null = null;
@@ -2589,6 +2598,230 @@ app.get('/api/chess/openings/stats', (req, res) => {
     blackWins,
     continuations,
   });
+});
+
+// ---------------- NEXUS BRAWL ASSISTANT & EXTENSION BUNDLE ----------------
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Buf(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const crc = crc32Buf(entry.data);
+    const size = entry.data.length;
+
+    const localHdr = Buffer.alloc(30 + nameBuf.length);
+    localHdr.writeUInt32LE(0x04034b50, 0);
+    localHdr.writeUInt16LE(20, 4);
+    localHdr.writeUInt16LE(0, 6);
+    localHdr.writeUInt16LE(0, 8);
+    localHdr.writeUInt16LE(0, 10);
+    localHdr.writeUInt16LE(0x5421, 12);
+    localHdr.writeUInt32LE(crc, 14);
+    localHdr.writeUInt32LE(size, 18);
+    localHdr.writeUInt32LE(size, 22);
+    localHdr.writeUInt16LE(nameBuf.length, 26);
+    localHdr.writeUInt16LE(0, 28);
+    nameBuf.copy(localHdr, 30);
+
+    localParts.push(localHdr, entry.data);
+
+    const centralHdr = Buffer.alloc(46 + nameBuf.length);
+    centralHdr.writeUInt32LE(0x02014b50, 0);
+    centralHdr.writeUInt16LE(20, 4);
+    centralHdr.writeUInt16LE(20, 6);
+    centralHdr.writeUInt16LE(0, 8);
+    centralHdr.writeUInt16LE(0, 10);
+    centralHdr.writeUInt16LE(0, 12);
+    centralHdr.writeUInt16LE(0x5421, 14);
+    centralHdr.writeUInt32LE(crc, 16);
+    centralHdr.writeUInt32LE(size, 20);
+    centralHdr.writeUInt32LE(size, 24);
+    centralHdr.writeUInt16LE(nameBuf.length, 28);
+    centralHdr.writeUInt16LE(0, 30);
+    centralHdr.writeUInt16LE(0, 32);
+    centralHdr.writeUInt16LE(0, 34);
+    centralHdr.writeUInt16LE(0, 36);
+    centralHdr.writeUInt32LE(0, 38);
+    centralHdr.writeUInt32LE(offset, 42);
+    nameBuf.copy(centralHdr, 46);
+
+    centralParts.push(centralHdr);
+    offset += localHdr.length + size;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), async (req, res) => {
+  const body = isPlainObject(req.body) ? req.body : {};
+  const fen = sanitizeString(body.fen, 140);
+  const parsed = fen ? fenToState(fen) : null;
+  if (!parsed) {
+    res.status(400).json({ error: 'Valid FEN position is required.' });
+    return;
+  }
+  const legal = generateLegalMoves(parsed);
+  if (legal.length === 0) {
+    res.json({
+      bestMoveUci: null,
+      bestMoveSan: null,
+      scoreCp: 0,
+      mateIn: null,
+      depth: 0,
+      pvSan: [],
+      computeMs: 0,
+      explanation: 'No legal moves remain in this position.',
+    });
+    return;
+  }
+
+  const speed = body.speed === 'deep' ? 'deep' : 'fast';
+  const requestedMs =
+    typeof body.movetimeMs === 'number' && Number.isFinite(body.movetimeMs)
+      ? Math.max(200, Math.min(2500, Math.round(body.movetimeMs)))
+      : speed === 'deep'
+        ? 900
+        : 450;
+  const personality = typeof body.personality === 'string' ? body.personality : 'balanced';
+  const engine = getInfinitEngineForSlot('brawl_assist');
+  const startedAt = Date.now();
+
+  const pickFastHeuristic = () => {
+    let best = legal[0];
+    let bestW = -9999;
+    for (const m of legal) {
+      let w = 0;
+      const cap = parsed.board[m.tr][m.tc];
+      if (cap) w += PIECE_VALUES[cap.type];
+      if (m.promo) w += PIECE_VALUES[m.promo];
+      const next = applyMove(parsed, m);
+      if (isInCheck(next.board, next.turn)) w += 120;
+      if (m.tr >= 2 && m.tr <= 5 && m.tc >= 2 && m.tc <= 5) w += 30;
+      if (w > bestW) {
+        bestW = w;
+        best = m;
+      }
+    }
+    const next = applyMove(parsed, best);
+    const san = toAlgebraic(parsed, best, next);
+    const uci = `${coordToSquare(best.fr, best.fc)}${coordToSquare(best.tr, best.tc)}${best.promo || ''}`;
+    return {
+      bestMoveUci: uci,
+      bestMoveSan: san,
+      scoreCp: 0,
+      mateIn: null,
+      depth: 1,
+      pvSan: [san],
+      computeMs: Math.max(1, Date.now() - startedAt),
+      personality,
+      isProvisional: true,
+      explanation: `${san} (provisional deadline move).`,
+    };
+  };
+
+  try {
+    const searchId = `brw_${crypto.randomUUID().slice(0, 10)}`;
+    const { promise } = engine.startSearch({
+      searchId,
+      fen,
+      movetimeMs: Math.max(250, requestedMs - 40),
+      maxDepth: requestedMs <= 350 ? 7 : speed === 'deep' ? 16 : 12,
+      multiPv: 1,
+      threads: 1,
+      hashMb: 32,
+    });
+
+    const deadlinePromise = new Promise<null>((resolve) =>
+      setTimeout(() => {
+        engine.stopSearch(searchId);
+        resolve(null);
+      }, requestedMs + 350)
+    );
+
+    const snap = await Promise.race([promise, deadlinePromise]);
+    if (!snap || !snap.bestMoveUci) {
+      res.json(pickFastHeuristic());
+      return;
+    }
+
+    const evalText =
+      snap.mateIn !== null && snap.mateIn !== 0
+        ? `Mate in ${Math.abs(snap.mateIn)}`
+        : snap.scoreCp !== null
+          ? `Eval ${(snap.scoreCp / 100) >= 0 ? '+' : ''}${(snap.scoreCp / 100).toFixed(2)}`
+          : 'Balanced';
+    res.json({
+      bestMoveUci: snap.bestMoveUci,
+      bestMoveSan: snap.bestMoveSan,
+      scoreCp: snap.scoreCp,
+      mateIn: snap.mateIn,
+      depth: snap.depth,
+      pvSan: snap.lines[0]?.pvSan || (snap.bestMoveSan ? [snap.bestMoveSan] : []),
+      computeMs: Math.max(1, Date.now() - startedAt),
+      personality,
+      isProvisional: Date.now() - startedAt >= requestedMs,
+      explanation: snap.bestMoveSan
+        ? `${snap.bestMoveSan} (${evalText}, depth ${snap.depth}).`
+        : 'Engine suggestion ready.',
+    });
+  } catch {
+    res.json(pickFastHeuristic());
+  }
+});
+
+app.get('/api/brawl/extension-bundle.zip', (_req, res) => {
+  const extDir = path.resolve(ROOT_DIR, 'extension/nexus-brawl');
+  if (!fs.existsSync(extDir)) {
+    res.status(404).json({ error: 'BRAWL extension source folder not found.' });
+    return;
+  }
+  const files = fs
+    .readdirSync(extDir)
+    .filter((f) => fs.statSync(path.join(extDir, f)).isFile())
+    .sort()
+    .map((f) => ({
+      name: `nexus-brawl/${f}`,
+      data: fs.readFileSync(path.join(extDir, f)),
+    }));
+  const zipBuf = buildZipBuffer(files);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-extension.zip"');
+  res.setHeader('Content-Length', String(zipBuf.length));
+  res.send(zipBuf);
 });
 
 app.all('/api/creator/*', (_req, res) => {

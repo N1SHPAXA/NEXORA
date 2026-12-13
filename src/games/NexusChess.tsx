@@ -65,6 +65,32 @@ import { BotAvatarSvg } from '../components/chess/BotAvatarSvg';
 import { ChessBoardView } from '../components/chess/ChessBoardView';
 import { ChessPieceSvg } from '../components/chess/ChessPieceSvg';
 import { InMatchBotSwitcherModal } from '../components/chess/InMatchBotSwitcherModal';
+import {
+  ChessAiControlPanel,
+  type ActiveAiSearchInfo,
+  type AiMoveTelemetry,
+} from '../components/chess/ChessAiControlPanel';
+import { pickFallbackAiMove } from '../engine/chessEngine';
+import {
+  doesPlayAsMatchTurn,
+  resolveSnipeeBot,
+  sampleResponseBudget,
+} from '../engine/snipeePhaseEngine';
+import {
+  updateChessAiControlSettings,
+  useChessAiControlSettings,
+  type PlayAsOption,
+} from '../services/chessAiControlSettings';
+import {
+  canBoardExecuteAutonomous,
+  disconnectBoardController,
+  registerBoardCleanup,
+  setAutonomousActivityStatus,
+  setAutonomousSpeedMs,
+  takeBackBoardControl,
+  useAutonomousBoardControl,
+} from '../services/autonomousBoardController';
+import { AutonomousControlBar } from '../components/AutonomousControlBar';
 import { useChessPreferences } from '../services/chessPreferences';
 import {
   NO_TIME_CONTROL,
@@ -141,6 +167,8 @@ export function NexusChess({
 }: ExtendedChessProps) {
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
+  const aiControl = useChessAiControlSettings();
+  const autoCtrl = useAutonomousBoardControl();
   const isOnline = Boolean(multiplayer);
 
   const parsedInitial = useMemo<ChessState>(() => {
@@ -212,6 +240,10 @@ export function NexusChess({
     isOnline || (autoStartBot && (Boolean(selectedBot) || isCustomStart)) || voidFocusMode
   );
   const [aiThinking, setAiThinking] = useState(false);
+  const [activeSearchInfo, setActiveSearchInfo] = useState<ActiveAiSearchInfo | null>(null);
+  const [lastAiMoveTelemetry, setLastAiMoveTelemetry] = useState<AiMoveTelemetry | null>(null);
+  const [manualAiStepNonce, setManualAiStepNonce] = useState(0);
+  const manualAiStepConsumedRef = useRef(0);
   const [infinitTelemetry, setInfinitTelemetry] = useState<{
     depth: number;
     nodes: number;
@@ -294,12 +326,40 @@ export function NexusChess({
   }, [selectedBot]);
 
   useEffect(() => {
+    const unregister = registerBoardCleanup('nexus-chess', () => {
+      aiSearchSeqRef.current += 1;
+      infinitCancelRef.current?.();
+      infinitCancelRef.current = null;
+      stockfishService.stopActiveSearch();
+      setAiThinking(false);
+      setActiveSearchInfo(null);
+      setInfinitTelemetry(null);
+      setSelected(null);
+      setPendingPromo(null);
+    });
     return () => {
+      unregister();
+      disconnectBoardController('nexus-chess', 'Left NEXUS Chess');
       if (switchBannerTimerRef.current) {
         window.clearTimeout(switchBannerTimerRef.current);
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (isOnline) {
+      disconnectBoardController('nexus-chess', 'Online PvP active');
+    } else if (result) {
+      disconnectBoardController('nexus-chess', 'Match completed');
+    } else if (!started) {
+      disconnectBoardController('nexus-chess', 'Returned to setup');
+    }
+  }, [isOnline, result, started]);
+
+  useEffect(() => {
+    const preview = sampleResponseBudget(aiControl.responseTime, () => 0.5);
+    setAutonomousSpeedMs(preview.targetMs);
+  }, [aiControl.responseTime]);
 
   useEffect(() => {
     if (!isOnline && initialFen) {
@@ -607,6 +667,8 @@ export function NexusChess({
     setResultCode('*');
     setIncomingDrawOffer(false);
     setSentDrawOffer(false);
+    setLastAiMoveTelemetry(null);
+    setActiveSearchInfo(null);
     setStarted(true);
     timeoutHandledRef.current = false;
     savedSoloGameRef.current = false;
@@ -678,7 +740,13 @@ export function NexusChess({
     }
   }
 
-  function commitMove(m: Move, st: ChessState, fromRemote = false) {
+  function commitMove(
+    m: Move,
+    st: ChessState,
+    fromRemote = false
+  ): { registered: boolean; san: string; newFen: string; newPly: number } {
+    const prevFen = stateToFen(st);
+    const prevPly = timelineRef.current.length;
     const next = effectiveExperimental ? applyExperimentalMove(st, m) : applyMove(st, m);
     const notation = effectiveExperimental
       ? toExperimentalAlgebraic(st, m)
@@ -697,12 +765,13 @@ export function NexusChess({
       [posKey]: (posCountsRef.current[posKey] || 0) + 1,
     };
 
+    const newFen = stateToFen(next);
     const nextEntry: PlayedMoveSnapshot = {
       san: notation,
       uci: moveToUci(m),
       move: m,
       stateAfter: next,
-      fenAfter: stateToFen(next),
+      fenAfter: newFen,
     };
     const nextTimeline = [...timelineRef.current, nextEntry];
 
@@ -782,7 +851,12 @@ export function NexusChess({
         onScoreSubmit?.(250, Date.now() - startTimeRef.current);
         if (isOnline && !fromRemote) multiplayer?.reportMatchResult('draw');
       }
-      return;
+      return {
+        registered: newFen !== prevFen && nextTimeline.length === prevPly + 1,
+        san: notation,
+        newFen,
+        newPly: nextTimeline.length,
+      };
     }
 
     const oppCounts = countPieces(next.board);
@@ -790,6 +864,13 @@ export function NexusChess({
     if (nextTurnKings === 1 && isInCheck(next.board, next.turn) && prefsRef.current.soundEffects) {
       arcadeAudio.playChessCheck();
     }
+
+    return {
+      registered: newFen !== prevFen && nextTimeline.length === prevPly + 1,
+      san: notation,
+      newFen,
+      newPly: nextTimeline.length,
+    };
   }
 
   const commitMoveRef = useRef(commitMove);
@@ -832,8 +913,24 @@ export function NexusChess({
     if (prefs.soundEffects) arcadeAudio.playClick();
   }
 
+  function takeManualControl() {
+    if (isOnline) return;
+    aiSearchSeqRef.current += 1;
+    infinitCancelRef.current?.();
+    infinitCancelRef.current = null;
+    stockfishService.stopActiveSearch();
+    setAiThinking(false);
+    setActiveSearchInfo(null);
+    setInfinitTelemetry(null);
+    setSelected(null);
+    takeBackBoardControl('nexus-chess');
+  }
+
   function handleTakeback() {
     if (!takebacksAllowed || timeline.length === 0) return;
+    if (autoCtrl.activeBoardId === 'nexus-chess' && autoCtrl.controlState === 'SYSTEM_CONTROL') {
+      takeManualControl();
+    }
     // In bot mode, step back to the player's previous turn when possible (2 plies if bot replied, 1 ply if currently bot's turn or initial)
     let steps = 1;
     if (playMode === 'ai') {
@@ -922,135 +1019,396 @@ export function NexusChess({
     return () => clearInterval(id);
   }, [started, result, paused, isOnline, isUntimed]);
 
-  // AI Turn (Stockfish WASM / INFINIT Multithreaded Server Engine / Experimental Alpha-Beta)
+  const isAutonomousPermitted = !isOnline && autoCtrl.permission === 'granted';
+  const isAutonomousForThisBoard =
+    !isOnline && autoCtrl.activeBoardId === 'nexus-chess';
+  const isAutonomousActive =
+    isAutonomousPermitted &&
+    isAutonomousForThisBoard &&
+    autoCtrl.controlState === 'SYSTEM_CONTROL';
+  const isAutonomousPaused =
+    isAutonomousForThisBoard && autoCtrl.controlState === 'PAUSED';
+  const isTurnAiSelected = !isOnline && doesPlayAsMatchTurn(aiControl.playAs, gameState.turn);
+  const manualStepPending = manualAiStepNonce > manualAiStepConsumedRef.current;
+
+  const wasAutonomousActiveRef = useRef(false);
+  const preAutonomousPlayAsRef = useRef<PlayAsOption | null>(null);
+
   useEffect(() => {
-    if (isOnline || playMode === 'local' || !started || result || paused) {
+    const prevActive = wasAutonomousActiveRef.current;
+    wasAutonomousActiveRef.current = isAutonomousActive;
+
+    if (!prevActive && isAutonomousActive) {
+      if (aiControl.playAs !== 'both') {
+        preAutonomousPlayAsRef.current = aiControl.playAs;
+        updateChessAiControlSettings((prev) => ({
+          ...prev,
+          playAs: 'both',
+        }));
+      }
+      if (viewPly !== null) {
+        setViewPly(null);
+      }
+      if (!started && !isOnline && !result) {
+        const finalColor: Color =
+          playMode === 'local'
+            ? 'w'
+            : colorPreference === 'random'
+              ? Math.random() < 0.5
+                ? 'w'
+                : 'b'
+              : colorPreference;
+        startNewGame(finalColor, chosenBot, playMode, timePreset);
+      }
+    } else if (prevActive && !isAutonomousActive) {
+      if (preAutonomousPlayAsRef.current !== null && autoCtrl.controlState !== 'PAUSED') {
+        const restore = preAutonomousPlayAsRef.current;
+        preAutonomousPlayAsRef.current = null;
+        if (aiControl.playAs === 'both') {
+          updateChessAiControlSettings((prev) => ({
+            ...prev,
+            playAs: restore,
+          }));
+        }
+      }
+    }
+  }, [
+    isAutonomousActive,
+    autoCtrl.controlState,
+    aiControl.playAs,
+    viewPly,
+    started,
+    isOnline,
+    result,
+    playMode,
+    colorPreference,
+    chosenBot,
+    timePreset,
+  ]);
+
+  const shouldAiMoveThisTurn =
+    !isOnline &&
+    started &&
+    !result &&
+    !paused &&
+    isTurnAiSelected &&
+    (manualStepPending ||
+      (isAutonomousForThisBoard
+        ? isAutonomousActive
+        : playMode === 'ai' && aiControl.playAs !== 'both'));
+
+  // Native Autonomous Chess Board Control & AI Turn Loop
+  useEffect(() => {
+    if (!shouldAiMoveThisTurn) {
       setAiThinking(false);
+      setActiveSearchInfo(null);
       setInfinitTelemetry(null);
       return;
     }
-    if (gameState.turn === playerColor) {
-      setAiThinking(false);
-      setInfinitTelemetry(null);
-      return;
+
+    if (manualStepPending) {
+      manualAiStepConsumedRef.current = manualAiStepNonce;
     }
 
     let cancelled = false;
     const mySeq = ++aiSearchSeqRef.current;
+    const ctrlGenAtStart = isAutonomousActive ? autoCtrl.generation : null;
+    const stillAllowed = () =>
+      !cancelled &&
+      mySeq === aiSearchSeqRef.current &&
+      (ctrlGenAtStart === null || canBoardExecuteAutonomous('nexus-chess', ctrlGenAtStart));
+
     let elapsedTimer: number | null = null;
-    setAiThinking(true);
+    let preDelayTimer: number | null = null;
+    let selectionBeatTimer: number | null = null;
+
+    // Step 1: Identify current board state & start configured response delay
     const currentSnapshot = stateRef.current;
+    const plyCount = timelineRef.current.length;
+    const snipeeRes = resolveSnipeeBot(
+      currentSnapshot,
+      plyCount,
+      aiControl.snipee,
+      activeBotProfile
+    );
+    const effectiveBot = snipeeRes.effectiveBot;
+    const activePhase = snipeeRes.metrics.phase;
+    const budget = sampleResponseBudget(aiControl.responseTime);
+    const configuredDelayMs = Math.max(250, budget.targetMs);
+    const selectionBeatMs = isAutonomousActive ? Math.min(135, Math.floor(configuredDelayMs * 0.35)) : 0;
+    const preSelectionDelayMs = Math.max(0, configuredDelayMs - selectionBeatMs);
+
+    setAiThinking(true);
+    setActiveSearchInfo({
+      targetMs: configuredDelayMs,
+      maxMs: budget.maxMs,
+      isRange: budget.isRange,
+      phase: activePhase,
+      botName: effectiveBot.name,
+      stageLabel: isAutonomousActive
+        ? `Analyzing board (${effectiveBot.name})...`
+        : `${effectiveBot.name} (${activePhase})`,
+    });
+    if (isAutonomousActive) {
+      setAutonomousActivityStatus('nexus-chess', `Observing & calculating (${effectiveBot.name})...`);
+    }
+
     const fen = stateToFen(currentSnapshot);
     const playedUci = isCustomStart ? [] : timelineRef.current.map((t) => t.uci).filter(Boolean);
-    const usingInfinit = !effectiveExperimental && isInfinitBot(activeBotProfile);
+    const usingInfinit = !effectiveExperimental && isInfinitBot(effectiveBot);
+    const turnStartPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    const thinkDelay = window.setTimeout(async () => {
+    const formatSquare = (r: number, c: number) => `${'abcdefgh'[c]}${8 - r}`;
+
+    const executeAndVerifyMove = async (mv: Move, timedOut = false) => {
+      if (!stillAllowed()) return;
+      const preExecState = stateRef.current;
+      if (!doesPlayAsMatchTurn(aiControl.playAs, preExecState.turn)) return;
+
+      // Ensure move is legal on current board state
+      const legalPool = effectiveExperimental
+        ? generateExperimentalMoves(preExecState)
+        : generateLegalMoves(preExecState);
+      const exactLegal =
+        legalPool.find(
+          (cand) =>
+            cand.fr === mv.fr &&
+            cand.fc === mv.fc &&
+            cand.tr === mv.tr &&
+            cand.tc === mv.tc &&
+            cand.promo === mv.promo
+        ) || legalPool[0];
+      if (!exactLegal) return;
+
+      // Step 3: Select the appropriate piece internally on the live NEXUS chessboard
+      if (selectionBeatMs > 0) {
+        const fromSq = formatSquare(exactLegal.fr, exactLegal.fc);
+        const toSq = formatSquare(exactLegal.tr, exactLegal.tc);
+        setSelected([exactLegal.fr, exactLegal.fc]);
+        setActiveSearchInfo({
+          targetMs: configuredDelayMs,
+          maxMs: budget.maxMs,
+          isRange: budget.isRange,
+          phase: activePhase,
+          botName: effectiveBot.name,
+          stageLabel: `Selected ${fromSq} → moving to ${toSq}`,
+        });
+        if (isAutonomousActive) {
+          setAutonomousActivityStatus('nexus-chess', `Moving ${fromSq} → ${toSq}`);
+        }
+        await new Promise<void>((resolve) => {
+          selectionBeatTimer = window.setTimeout(resolve, selectionBeatMs);
+        });
+        if (!stillAllowed()) return;
+      }
+
+      // Step 4: Execute move through the actual NEXUS chessboard interface
+      const latestBeforeCommit = stateRef.current;
+      if (!doesPlayAsMatchTurn(aiControl.playAs, latestBeforeCommit.turn)) return;
+      if (!stillAllowed()) return;
+      const verification = commitMoveRef.current(exactLegal, latestBeforeCommit);
+
+      // Step 5: Verify move was successfully registered; recover if needed
+      let finalVerification = verification;
+      if (!finalVerification.registered && stillAllowed()) {
+        const retryState = stateRef.current;
+        const retryMoves = effectiveExperimental
+          ? generateExperimentalMoves(retryState)
+          : generateLegalMoves(retryState);
+        if (retryMoves[0]) {
+          finalVerification = commitMoveRef.current(retryMoves[0], retryState);
+        }
+      }
+
+      if (isAutonomousActive && finalVerification.registered) {
+        setAutonomousActivityStatus('nexus-chess', `Played ${finalVerification.san}`);
+      }
+
+      const elapsedMs = Math.max(
+        1,
+        Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnStartPerf)
+      );
+
+      setLastAiMoveTelemetry({
+        san: finalVerification.san,
+        uci: moveToUci(exactLegal),
+        elapsedMs,
+        targetMs: configuredDelayMs,
+        maxMs: budget.maxMs,
+        isRange: budget.isRange,
+        phase: activePhase,
+        botName: effectiveBot.name,
+        botRating: effectiveBot.rating,
+        isInfinit: isInfinitBot(effectiveBot),
+        snipeeOverride: snipeeRes.snipeeOverrideActive,
+        timedOut,
+        verified: finalVerification.registered,
+      });
+    };
+
+    const runTurn = async () => {
       try {
-        if (cancelled || mySeq !== aiSearchSeqRef.current) return;
-        if (effectiveExperimental) {
-          const pickedExp = pickExperimentalAiMove(
-            currentSnapshot,
-            activeBotProfile.rating || 3500,
-            initialHadKings
-          );
-          if (cancelled || mySeq !== aiSearchSeqRef.current) return;
-          const latest = stateRef.current;
-          if (latest.turn === playerColor) return;
-          if (pickedExp.move) {
-            commitMoveRef.current(pickedExp.move, latest);
-            return;
-          }
-        } else if (usingInfinit) {
-          const searchStart = Date.now();
-          setInfinitTelemetry({ depth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
-          elapsedTimer = window.setInterval(() => {
-            if (!cancelled && mySeq === aiSearchSeqRef.current) {
-              setInfinitTelemetry((prev) =>
-                prev ? { ...prev, elapsedMs: Date.now() - searchStart } : { depth: 0, nodes: 0, nps: 0, elapsedMs: Date.now() - searchStart }
-              );
-            }
-          }, 100);
+        if (!stillAllowed()) return;
 
-          const stream = stockfishService.streamInfinitSearch({
-            fen,
-            movetimeMs: infinitConfig?.thinkTimeMs ?? activeBotProfile.moveTimeMs ?? 3000,
-            maxDepth: infinitConfig?.maxDepth ?? activeBotProfile.maxDepth ?? 0,
-            multiPv: 1,
-            threads: infinitConfig?.threads,
-            hashMb: infinitConfig?.hashMb,
-            onProgress: (snap) => {
-              if (cancelled || mySeq !== aiSearchSeqRef.current) return;
-              setInfinitTelemetry({
-                depth: snap.depth,
-                nodes: snap.nodes,
-                nps: snap.nps,
-                elapsedMs: Date.now() - searchStart,
-              });
-            },
-          });
-          infinitCancelRef.current = stream.cancel;
-          const picked = await stream.promise;
-          if (elapsedTimer !== null) {
-            window.clearInterval(elapsedTimer);
-            elapsedTimer = null;
-          }
-          infinitCancelRef.current = null;
-          if (cancelled || mySeq !== aiSearchSeqRef.current || picked.cancelled) return;
+        // Start configured turn delay concurrently with move calculation
+        const delayPromise = new Promise<void>((resolve) => {
+          preDelayTimer = window.setTimeout(resolve, preSelectionDelayMs);
+        });
 
-          const latest = stateRef.current;
-          if (latest.turn === playerColor) return;
-          if (picked.bestMoveUci) {
-            const mv = parseUciMove(latest, picked.bestMoveUci);
-            if (mv) {
-              commitMoveRef.current(mv, latest);
-              return;
-            }
+        const calcBudgetMs = Math.max(110, Math.min(budget.maxMs, configuredDelayMs - selectionBeatMs));
+
+        // Step 2: Calculate legal move
+        const calcPromise = (async (): Promise<{ move: Move | null; timedOut: boolean }> => {
+          if (effectiveExperimental) {
+            const pickedExp = pickExperimentalAiMove(
+              currentSnapshot,
+              effectiveBot.rating || 3500,
+              initialHadKings
+            );
+            return { move: pickedExp.move || null, timedOut: false };
           }
-          const legal = generateLegalMoves(latest);
-          if (legal[0]) commitMoveRef.current(legal[0], latest);
-        } else {
-          const picked = await stockfishService.getBotMove(fen, activeBotProfile, playedUci, {
+
+          if (usingInfinit) {
+            const searchStart = Date.now();
+            let latestProvisionalUci: string | null = null;
+            setInfinitTelemetry({ depth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
+            elapsedTimer = window.setInterval(() => {
+              if (!cancelled && mySeq === aiSearchSeqRef.current) {
+                setInfinitTelemetry((prev) =>
+                  prev
+                    ? { ...prev, elapsedMs: Date.now() - searchStart }
+                    : { depth: 0, nodes: 0, nps: 0, elapsedMs: Date.now() - searchStart }
+                );
+              }
+            }, 100);
+
+            const infinitMovetimeMs = Math.max(
+              60,
+              Math.min(calcBudgetMs - 20, Math.floor(calcBudgetMs * 0.85))
+            );
+
+            const stream = stockfishService.streamInfinitSearch({
+              fen,
+              movetimeMs: infinitMovetimeMs,
+              maxDepth: infinitConfig?.maxDepth ?? effectiveBot.maxDepth ?? 0,
+              multiPv: 1,
+              threads: infinitConfig?.threads,
+              hashMb: infinitConfig?.hashMb,
+              onProgress: (snap) => {
+                if (snap.bestMoveUci) latestProvisionalUci = snap.bestMoveUci;
+                if (cancelled || mySeq !== aiSearchSeqRef.current) return;
+                setInfinitTelemetry({
+                  depth: snap.depth,
+                  nodes: snap.nodes,
+                  nps: snap.nps,
+                  elapsedMs: Date.now() - searchStart,
+                });
+              },
+            });
+            infinitCancelRef.current = stream.cancel;
+
+            let deadlineTimer: number | null = null;
+            let hitDeadline = false;
+            const picked = await Promise.race([
+              stream.promise,
+              new Promise<{ bestMoveUci: string | null; cancelled: boolean }>((resolve) => {
+                deadlineTimer = window.setTimeout(() => {
+                  hitDeadline = true;
+                  stream.cancel();
+                  resolve({ bestMoveUci: latestProvisionalUci, cancelled: false });
+                }, Math.max(40, calcBudgetMs - 15));
+              }),
+            ]);
+            if (deadlineTimer !== null) window.clearTimeout(deadlineTimer);
+            if (elapsedTimer !== null) {
+              window.clearInterval(elapsedTimer);
+              elapsedTimer = null;
+            }
+            infinitCancelRef.current = null;
+            if (cancelled || mySeq !== aiSearchSeqRef.current || (picked.cancelled && !hitDeadline)) {
+              return { move: null, timedOut: hitDeadline };
+            }
+
+            if (picked.bestMoveUci) {
+              const mv = parseUciMove(currentSnapshot, picked.bestMoveUci);
+              if (mv) return { move: mv, timedOut: hitDeadline };
+            }
+            const fb = pickFallbackAiMove(currentSnapshot, effectiveBot.rating || 3500);
+            if (fb.move) return { move: fb.move, timedOut: hitDeadline };
+            const legal = generateLegalMoves(currentSnapshot);
+            return { move: legal[0] || null, timedOut: hitDeadline };
+          }
+
+          const picked = await stockfishService.getBotMove(fen, effectiveBot, playedUci, {
             isCustomStart,
+            targetResponseMs: calcBudgetMs,
+            maxResponseMs: budget.maxMs,
           });
-          if (cancelled || mySeq !== aiSearchSeqRef.current || picked.aborted) return;
-          const latest = stateRef.current;
-          if (latest.turn === playerColor) return;
-          if (picked.uci) {
-            const mv = parseUciMove(latest, picked.uci);
-            if (mv) {
-              commitMoveRef.current(mv, latest);
-              return;
-            }
+          if (cancelled || mySeq !== aiSearchSeqRef.current || picked.aborted) {
+            return { move: null, timedOut: Boolean(picked.timedOut) };
           }
-          const legal = generateLegalMoves(latest);
-          if (legal[0]) commitMoveRef.current(legal[0], latest);
+          if (picked.uci) {
+            const mv = parseUciMove(currentSnapshot, picked.uci);
+            if (mv) return { move: mv, timedOut: Boolean(picked.timedOut) };
+          }
+          const legal = generateLegalMoves(currentSnapshot);
+          return { move: legal[0] || null, timedOut: Boolean(picked.timedOut) };
+        })();
+
+        // Execute once BOTH the configured delay and move calculation are complete
+        const [calcResult] = await Promise.all([calcPromise, delayPromise]);
+        if (!stillAllowed()) return;
+
+        if (calcResult.move) {
+          await executeAndVerifyMove(calcResult.move, calcResult.timedOut);
+        } else {
+          const fallbackLegal = effectiveExperimental
+            ? generateExperimentalMoves(stateRef.current)
+            : generateLegalMoves(stateRef.current);
+          if (fallbackLegal[0]) {
+            await executeAndVerifyMove(fallbackLegal[0], calcResult.timedOut);
+          }
         }
       } finally {
         if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
         if (!cancelled && mySeq === aiSearchSeqRef.current) {
           setAiThinking(false);
+          setActiveSearchInfo(null);
           setInfinitTelemetry(null);
         }
       }
-    }, usingInfinit ? 80 : 220);
+    };
+
+    const kickOffTimer = window.setTimeout(() => {
+      void runTurn();
+    }, 0);
 
     return () => {
       cancelled = true;
       aiSearchSeqRef.current += 1;
+      window.clearTimeout(kickOffTimer);
+      if (preDelayTimer !== null) window.clearTimeout(preDelayTimer);
+      if (selectionBeatTimer !== null) window.clearTimeout(selectionBeatTimer);
       if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
-      window.clearTimeout(thinkDelay);
       infinitCancelRef.current?.();
       infinitCancelRef.current = null;
       stockfishService.stopActiveSearch();
     };
   }, [
+    shouldAiMoveThisTurn,
+    isAutonomousActive,
+    autoCtrl.generation,
+    manualStepPending,
+    manualAiStepNonce,
     isOnline,
     playMode,
     started,
     result,
     paused,
     gameState,
-    playerColor,
+    aiControl.playAs,
+    aiControl.responseTime,
+    aiControl.snipee,
     activeBotProfile,
     effectiveExperimental,
     isCustomStart,
@@ -1060,12 +1418,23 @@ export function NexusChess({
 
   const activeTurnColor = isOnline
     ? myOnlineColor
-    : playMode === 'local'
-      ? gameState.turn
-      : playerColor;
+    : gameState.turn;
+
+  // During autonomous AI turns, board accepts zero manual interference; user uses Take Back Control / Pause
+  const humanCanMoveNow = isOnline
+    ? gameState.turn === myOnlineColor
+    : isAutonomousActive && isTurnAiSelected
+      ? false
+      : playMode === 'local' ||
+        aiControl.playAs === 'both' ||
+        isAutonomousPaused ||
+        !isTurnAiSelected;
 
   function executeMoveChoice(matchingMoves: Move[]) {
     if (matchingMoves.length === 0) return;
+    if (!isOnline && isAutonomousActive) {
+      takeManualControl();
+    }
     if (matchingMoves.length > 1 && matchingMoves[0].promo) {
       setPendingPromo(matchingMoves);
     } else if (isOnline && multiplayer) {
@@ -1088,7 +1457,7 @@ export function NexusChess({
       setViewPly(null);
       return;
     }
-    if (gameState.turn !== activeTurnColor) return;
+    if (!humanCanMoveNow || gameState.turn !== activeTurnColor) return;
 
     const matchingMoves = selectedTargets.filter((m) => m.tr === r && m.tc === c);
     if (matchingMoves.length > 0) {
@@ -1099,6 +1468,9 @@ export function NexusChess({
     const piece = gameState.board[r][c];
     if (piece && piece.color === activeTurnColor) {
       if (prefs.soundEffects) arcadeAudio.playClick();
+      if (!isOnline && isAutonomousActive) {
+        takeManualControl();
+      }
       setSelected([r, c]);
     } else {
       setSelected(null);
@@ -1107,19 +1479,22 @@ export function NexusChess({
 
   function canDragPiece(r: number, c: number): boolean {
     if (!started || result || pendingPromo || isInspectingHistory || (paused && !isOnline)) return false;
-    if (gameState.turn !== activeTurnColor) return false;
+    if (!humanCanMoveNow || gameState.turn !== activeTurnColor) return false;
     const piece = gameState.board[r][c];
     return Boolean(piece && piece.color === activeTurnColor);
   }
 
   function handleDragStartSquare(r: number, c: number) {
     if (!canDragPiece(r, c)) return;
+    if (!isOnline && isAutonomousActive) {
+      takeManualControl();
+    }
     setSelected([r, c]);
   }
 
   function handleMoveDrop(fr: number, fc: number, tr: number, tc: number) {
     if (!started || result || pendingPromo || isInspectingHistory || (paused && !isOnline)) return;
-    if (gameState.turn !== activeTurnColor) return;
+    if (!humanCanMoveNow || gameState.turn !== activeTurnColor) return;
     if (fr === tr && fc === tc) return;
     const matchingMoves = legalMoves.filter(
       (m) => m.fr === fr && m.fc === fc && m.tr === tr && m.tc === tc
@@ -1147,25 +1522,34 @@ export function NexusChess({
     ? `${activeBotProfile.name} (UNRATED)`
     : `${activeBotProfile.name} (${activeBotProfile.rating})`;
 
+  const whiteIsAi =
+    !isOnline &&
+    (aiControl.playAs === 'white' || aiControl.playAs === 'both') &&
+    (playMode === 'ai' || isAutonomousForThisBoard);
+  const blackIsAi =
+    !isOnline &&
+    (aiControl.playAs === 'black' || aiControl.playAs === 'both') &&
+    (playMode === 'ai' || isAutonomousForThisBoard);
+
   const whiteName = isOnline
     ? myOnlineColor === 'w'
       ? 'You'
       : multiplayer?.opponent?.username || 'Opponent'
-    : playMode === 'local'
-      ? 'White'
-      : playerColor === 'w'
-        ? 'You'
-        : botDisplayBadge;
+    : whiteIsAi
+      ? botDisplayBadge
+      : playMode === 'local' && !isAutonomousForThisBoard
+        ? 'White'
+        : 'You';
 
   const blackName = isOnline
     ? myOnlineColor === 'b'
       ? 'You'
       : multiplayer?.opponent?.username || 'Opponent'
-    : playMode === 'local'
-      ? 'Black'
-      : playerColor === 'b'
-        ? 'You'
-        : botDisplayBadge;
+    : blackIsAi
+      ? botDisplayBadge
+      : playMode === 'local' && !isAutonomousForThisBoard
+        ? 'Black'
+        : 'You';
 
   const currentPgn = useMemo(
     () =>
@@ -1335,6 +1719,8 @@ export function NexusChess({
             interactive={false}
             experimentalMode={effectiveExperimental}
             maxWidthClass="max-w-[400px]"
+            boardContext="practice"
+            boardLabel="Match Setup Preview"
           />
           <div className="flex items-center justify-between text-xs px-1">
             <span className="text-slate-400">
@@ -1609,6 +1995,21 @@ export function NexusChess({
             </button>
           </div>
 
+          {/* Compact AI Control & SNIPEE Settings (Setup) */}
+          <ChessAiControlPanel
+            gameState={gameState}
+            plyCount={timeline.length}
+            fallbackBot={activeBotProfile}
+            aiThinking={false}
+            activeSearchInfo={null}
+            lastAiMove={null}
+            started={false}
+            gameOver={false}
+            isTurnAiSelected={isTurnAiSelected}
+            onRequestManualAiStep={() => setManualAiStepNonce((n) => n + 1)}
+            onTakeManualControl={takeManualControl}
+          />
+
           {/* 4. Start Game CTA */}
           <button
             type="button"
@@ -1621,6 +2022,12 @@ export function NexusChess({
                       ? 'w'
                       : 'b'
                     : colorPreference;
+              if (playMode === 'ai' && aiControl.playAs !== 'both' && !isAutonomousActive) {
+                updateChessAiControlSettings((prev) => ({
+                  ...prev,
+                  playAs: finalColor === 'w' ? 'black' : 'white',
+                }));
+              }
               startNewGame(finalColor, chosenBot, playMode, timePreset);
             }}
             className="nexus-cta-primary w-full rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 py-3 px-5 text-sm font-bold text-white shadow-[0_12px_28px_-8px_rgba(124,58,237,0.75)] inline-flex items-center justify-center gap-2"
@@ -1641,7 +2048,7 @@ export function NexusChess({
 
   return (
     <>
-    <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start">
+    <div className="w-full max-w-[1060px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start">
       {/* Board Column */}
       <div className="w-full max-w-[580px] mx-auto space-y-2.5">
         {isCustomStart && (
@@ -1663,6 +2070,38 @@ export function NexusChess({
               </button>
             )}
           </div>
+        )}
+
+        {!isOnline && (
+          <AutonomousControlBar
+            boardId="nexus-chess"
+            boardLabel={playMode === 'local' ? 'Pass & Play Board' : `VS ${activeBotProfile.name}`}
+            speedLabel={
+              aiControl.responseTime.mode === 'custom_range'
+                ? `${aiControl.responseTime.rangeMinSec}–${aiControl.responseTime.rangeMaxSec}s`
+                : `${aiControl.responseTime.presetSec}s`
+            }
+            speedOptions={([0.25, 0.5, 1, 2, 5] as const).map((sec) => ({
+              label: `${sec}s`,
+              ms: Math.round(sec * 1000),
+              active:
+                aiControl.responseTime.mode === 'preset' &&
+                aiControl.responseTime.presetSec === sec,
+              onSelect: () => {
+                updateChessAiControlSettings((prev) => ({
+                  ...prev,
+                  responseTime: {
+                    ...prev.responseTime,
+                    mode: 'preset',
+                    presetSec: sec,
+                  },
+                }));
+                setAutonomousSpeedMs(Math.round(sec * 1000));
+              },
+            }))}
+            disabledReason={result ? 'Match finished' : null}
+            compact
+          />
         )}
 
         {/* Top Player Strip & Captured Material */}
@@ -1748,6 +2187,8 @@ export function NexusChess({
             pausedOverlay={paused && !isOnline}
             captureFlashSquare={captureFlashSquare}
             maxWidthClass="max-w-[580px]"
+            boardContext={isOnline ? 'pvp_live' : 'bot_game'}
+            boardLabel={isOnline ? 'Online PvP Match' : `VS ${activeBotProfile.name}`}
           />
 
           {/* Rewind from history preview bar */}
@@ -2010,13 +2451,30 @@ export function NexusChess({
           <span className="text-slate-400">Turn</span>
           <span className="font-semibold text-white">
             {aiThinking
-              ? `${activeBotProfile.name} computing...`
+              ? `${activeSearchInfo?.botName || activeBotProfile.name} computing...`
               : `${gameState.turn === 'w' ? 'White' : 'Black'}${isOnline && gameState.turn === myOnlineColor ? ' (Your Move)' : ''}${inCheck ? ' · CHECK' : ''}`}
           </span>
         </div>
 
+        {!isOnline && (
+          <ChessAiControlPanel
+            gameState={gameState}
+            plyCount={timeline.length}
+            fallbackBot={activeBotProfile}
+            aiThinking={aiThinking}
+            activeSearchInfo={activeSearchInfo}
+            lastAiMove={lastAiMoveTelemetry}
+            started={started}
+            gameOver={Boolean(result)}
+            isTurnAiSelected={isTurnAiSelected}
+            onRequestManualAiStep={() => setManualAiStepNonce((n) => n + 1)}
+            onTakeManualControl={takeManualControl}
+            defaultExpanded
+          />
+        )}
+
         {/* Live INFINIT Thinking Telemetry Strip */}
-        {isFacingInfinit && aiThinking && (
+        {(isFacingInfinit || Boolean(infinitTelemetry)) && aiThinking && (
           <div className="rounded-xl border border-violet-500/45 bg-[#05050A] p-3 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-violet-300">

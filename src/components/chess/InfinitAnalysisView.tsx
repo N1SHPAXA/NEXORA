@@ -771,6 +771,8 @@ export function InfinitAnalysisView({
                 legalTargets={selectedTargets}
                 lastMove={lastMove}
                 pendingPromo={pendingPromo}
+                boardContext="analysis"
+                boardLabel="INFINIT Analysis"
                 onSelectPromo={(m) => exploreMove(m)}
                 onCancelPromo={() => setPendingPromo(null)}
                 onSquareClick={handleSquareClick}

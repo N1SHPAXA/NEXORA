@@ -22,6 +22,7 @@ import { createInitialChessState } from '../../engine/chessEngine';
 import { arcadeAudio } from '../../engine/arcadeAudio';
 import { INFINIT_ENTITY, getFinalBossBot } from '../../data/chessBots';
 import { useChessPreferences } from '../../services/chessPreferences';
+import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
 import { TIME_CONTROLS, type ChessBotProfile } from '../../types/chess';
 import { CHESS_VOID_HERO_IMAGE } from '../GameThumbnail';
 import { BotAvatarSvg } from './BotAvatarSvg';
@@ -42,6 +43,7 @@ interface Props {
 
 export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Props) {
   const chessPrefs = useChessPreferences();
+  const brawlSettings = useBrawlSettings();
   const previewBoardState = useMemo(() => createInitialChessState(), []);
   const finalBoss = useMemo(() => getFinalBossBot(), []);
   const heroRef = useRef<HTMLElement | null>(null);
@@ -162,6 +164,24 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
               >
                 <Globe className="h-4 w-4" />
                 <span>Online Match</span>
+              </button>
+              <button
+                type="button"
+                onMouseEnter={() => arcadeAudio.playHover()}
+                onClick={() => {
+                  const next = toggleBrawlActive();
+                  if (next.active) {
+                    updateBrawlSettings({ panelOpen: true });
+                  }
+                }}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold whitespace-nowrap ${
+                  brawlSettings.active
+                    ? 'border-violet-400 bg-violet-600/30 text-white shadow-[0_0_20px_-4px_rgba(139,92,246,0.75)]'
+                    : 'border-violet-400/35 bg-violet-500/12 text-violet-200 hover:bg-violet-500/25'
+                }`}
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}</span>
               </button>
             </div>
           </div>

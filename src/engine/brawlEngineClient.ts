@@ -50,9 +50,10 @@ class IndependentStockfishWorkerSlot {
         const failTimer = window.setTimeout(() => {
           if (!uciOk) {
             this.resetWorker();
+            this.broken = true;
             reject(new Error('Stockfish worker boot timed out'));
           }
-        }, 12_000);
+        }, 3500);
 
         w.onmessage = (ev: MessageEvent<string>) => {
           const raw = typeof ev.data === 'string' ? ev.data : String(ev.data || '');
@@ -521,7 +522,7 @@ class BrawlEngineOrchestrator {
         const parsedBook = parseUciMove(state, picked);
         if (parsedBook) {
           // Small realistic delay
-          await new Promise((r) => setTimeout(r, Math.min(350, Math.max(120, params.sideConfig.thinkTimeMs * 0.45))));
+          await new Promise((r) => setTimeout(r, Math.min(320, Math.max(40, Math.round(params.sideConfig.thinkTimeMs * 0.4)))));
           ensureNotCancelled();
           return {
             move: parsedBook,

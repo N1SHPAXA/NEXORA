@@ -23,9 +23,19 @@ import {
   type Move,
 } from '../../engine/chessEngine';
 import { arcadeAudio } from '../../engine/arcadeAudio';
+import { stockfishService } from '../../engine/stockfishService';
 import { CHESS_PUZZLES, PUZZLE_THEMES, getDailyPuzzle, type ChessPuzzle } from '../../data/chessPuzzles';
 import { apiRequest } from '../../services/api';
+import {
+  canBoardExecuteAutonomous,
+  disconnectBoardController,
+  registerBoardCleanup,
+  setAutonomousActivityStatus,
+  setAutonomousSpeedMs,
+  useAutonomousBoardControl,
+} from '../../services/autonomousBoardController';
 import { useChessPreferences } from '../../services/chessPreferences';
+import { AutonomousControlBar } from '../AutonomousControlBar';
 import { ChessBoardView, type BoardArrow } from './ChessBoardView';
 import { useToast } from '../ToastContext';
 import type { UserProfile } from '../../types';
@@ -47,10 +57,12 @@ interface PuzzleStatus {
 export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
   const { pushToast } = useToast();
   const prefs = useChessPreferences();
+  const autoCtrl = useAutonomousBoardControl();
   const daily = useMemo(() => getDailyPuzzle(), []);
 
   const [mode, setMode] = useState<'daily' | 'queue'>('daily');
   const [selectedTheme, setSelectedTheme] = useState<string>('All');
+  const [puzzleSpeedMs, setPuzzleSpeedMs] = useState<number>(500);
   const [status, setStatus] = useState<PuzzleStatus>({
     puzzle_rating: 1200,
     puzzle_streak: 0,
@@ -74,6 +86,7 @@ export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
   const [solutionPreviewing, setSolutionPreviewing] = useState(false);
 
   const replyTimerRef = useRef<number | null>(null);
+  const autoTurnSeqRef = useRef<number>(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,13 +103,29 @@ export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
   }, [user?.id, daily.puzzle.id]);
 
   useEffect(() => {
+    const unregister = registerBoardCleanup('nexus-puzzles', () => {
+      autoTurnSeqRef.current += 1;
+      stockfishService.stopActiveSearch();
+      setSelectedSq(null);
+      setPendingPromo(null);
+    });
     return () => {
+      unregister();
       if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+      disconnectBoardController('nexus-puzzles', 'Left Puzzle Trainer');
     };
   }, []);
 
+  useEffect(() => {
+    if (solvedState === 'solved') {
+      disconnectBoardController('nexus-puzzles', 'Puzzle solved');
+    }
+  }, [solvedState]);
+
   function loadPuzzle(puz: ChessPuzzle) {
+    autoTurnSeqRef.current += 1;
     if (replyTimerRef.current) window.clearTimeout(replyTimerRef.current);
+    disconnectBoardController('nexus-puzzles', 'Loaded new puzzle');
     setActivePuzzle(puz);
     setBoardState(fenToState(puz.fen)!);
     setStepIdx(0);
@@ -227,7 +256,107 @@ export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
     }, 340);
   }
 
+  const isSystemControllingPuzzle =
+    autoCtrl.permission === 'granted' &&
+    autoCtrl.activeBoardId === 'nexus-puzzles' &&
+    autoCtrl.controlState === 'SYSTEM_CONTROL';
+
+  const attemptMoveRef = useRef(attemptMove);
+  attemptMoveRef.current = attemptMove;
+
+  useEffect(() => {
+    if (isSystemControllingPuzzle && solvedState === 'wrong') {
+      setSolvedState('playing');
+    }
+  }, [isSystemControllingPuzzle, solvedState]);
+
+  useEffect(() => {
+    if (
+      !isSystemControllingPuzzle ||
+      solvedState !== 'playing' ||
+      solutionPreviewing ||
+      pendingPromo ||
+      boardState.turn !== activePuzzle.sideToMove
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++autoTurnSeqRef.current;
+    const gen = autoCtrl.generation;
+    let waitTimer: number | null = null;
+    let beatTimer: number | null = null;
+
+    const stillAllowed = () =>
+      !cancelled &&
+      seq === autoTurnSeqRef.current &&
+      canBoardExecuteAutonomous('nexus-puzzles', gen);
+
+    const runPuzzleTurn = async () => {
+      const snapshot = boardState;
+      const expectedUci = activePuzzle.movesUci[stepIdx];
+      if (!expectedUci) return;
+
+      setAutonomousActivityStatus('nexus-puzzles', 'Analyzing tactical objective...');
+      const delayPromise = new Promise<void>((resolve) => {
+        waitTimer = window.setTimeout(resolve, puzzleSpeedMs);
+      });
+
+      const legal = generateLegalMoves(snapshot);
+      const parsedExpected = parseUciMove(snapshot, expectedUci);
+      const candidateMove =
+        parsedExpected &&
+        legal.some(
+          (m) =>
+            m.fr === parsedExpected.fr &&
+            m.fc === parsedExpected.fc &&
+            m.tr === parsedExpected.tr &&
+            m.tc === parsedExpected.tc &&
+            m.promo === parsedExpected.promo
+        )
+          ? parsedExpected
+          : null;
+
+      await delayPromise;
+      if (!stillAllowed() || !candidateMove) return;
+
+      const fromSq = `${'abcdefgh'[candidateMove.fc]}${8 - candidateMove.fr}`;
+      const toSq = `${'abcdefgh'[candidateMove.tc]}${8 - candidateMove.tr}`;
+      setSelectedSq([candidateMove.fr, candidateMove.fc]);
+      setAutonomousActivityStatus('nexus-puzzles', `Playing ${fromSq} → ${toSq}`);
+
+      await new Promise<void>((resolve) => {
+        beatTimer = window.setTimeout(resolve, Math.min(120, Math.floor(puzzleSpeedMs * 0.3)));
+      });
+      if (!stillAllowed()) return;
+
+      attemptMoveRef.current(candidateMove);
+    };
+
+    void runPuzzleTurn();
+
+    return () => {
+      cancelled = true;
+      autoTurnSeqRef.current += 1;
+      if (waitTimer !== null) window.clearTimeout(waitTimer);
+      if (beatTimer !== null) window.clearTimeout(beatTimer);
+    };
+  }, [
+    isSystemControllingPuzzle,
+    autoCtrl.generation,
+    solvedState,
+    solutionPreviewing,
+    pendingPromo,
+    boardState,
+    stepIdx,
+    activePuzzle.id,
+    activePuzzle.movesUci,
+    activePuzzle.sideToMove,
+    puzzleSpeedMs,
+  ]);
+
   function handleSquareClick(r: number, c: number) {
+    if (isSystemControllingPuzzle) return;
     if (solvedState === 'solved' || solutionPreviewing || pendingPromo) return;
     if (boardState.turn !== activePuzzle.sideToMove) return;
 
@@ -417,6 +546,8 @@ export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
             onSquareClick={handleSquareClick}
             arrows={hintArrow ? [hintArrow] : []}
             maxWidthClass="max-w-[580px]"
+            boardContext="puzzles"
+            boardLabel="Puzzle Trainer"
           />
         </div>
 
@@ -482,6 +613,23 @@ export function PuzzleTrainerView({ user, onOpenAuth }: Props) {
               </div>
             </div>
           )}
+
+          <AutonomousControlBar
+            boardId="nexus-puzzles"
+            boardLabel="CHESS VOID Puzzles"
+            speedLabel={`${(puzzleSpeedMs / 1000).toFixed(2).replace(/\.00$/, '')}s`}
+            speedOptions={[250, 500, 1000, 2000].map((ms) => ({
+              label: `${ms / 1000}s`,
+              ms,
+              active: puzzleSpeedMs === ms,
+              onSelect: () => {
+                setPuzzleSpeedMs(ms);
+                setAutonomousSpeedMs(ms);
+              },
+            }))}
+            disabledReason={solvedState === 'solved' ? 'Puzzle already solved' : null}
+            compact
+          />
 
           <div className="grid grid-cols-2 gap-2">
             <button

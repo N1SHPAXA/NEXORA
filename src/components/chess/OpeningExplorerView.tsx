@@ -267,6 +267,8 @@ export function OpeningExplorerView({ onAnalyzePgn, onPlayChess }: Props) {
             onCancelPromo={() => setPendingPromo(null)}
             onSquareClick={handleSquareClick}
             maxWidthClass="max-w-[520px]"
+            boardContext="openings"
+            boardLabel="Opening Explorer"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#101320] p-3 text-xs">
