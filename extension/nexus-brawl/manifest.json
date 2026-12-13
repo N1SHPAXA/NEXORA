@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "NEXUS BRAWL — Floating Chess Assistant",
-  "version": "1.0.0",
-  "description": "Global floating NEXUS chess sandbox, post-game analysis overlay, and fair-play-compliant board assistant.",
+  "name": "NEXUS BRAWL — Global Floating Chess Assistant",
+  "version": "1.1.0",
+  "description": "Global floating NEXUS Brawl button, side selection, and fair-play-compliant board assistant across all websites and browser tabs.",
   "permissions": [
     "storage",
     "activeTab"
   ],
   "host_permissions": [
-    "http://localhost:3000/*",
+    "http://*/*",
     "https://*/*"
   ],
   "background": {
@@ -24,6 +24,7 @@
         "http://*/*",
         "https://*/*"
       ],
+      "all_frames": false,
       "js": [
         "fairPlayGuard.js",
         "content.js"

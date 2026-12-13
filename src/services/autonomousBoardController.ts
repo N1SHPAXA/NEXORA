@@ -113,7 +113,7 @@ function createInitialSnapshot(): AutonomousBoardSnapshot {
     pendingPromptBoardLabel: null,
     pendingPromptRequestedSide: null,
     activityStatus: 'User in manual control',
-    speedMs: typeof stored?.speedMs === 'number' ? Math.max(40, stored.speedMs) : 350,
+    speedMs: typeof stored?.speedMs === 'number' ? Math.max(0, stored.speedMs) : 350,
     generation: 1,
   };
 }
@@ -162,7 +162,7 @@ export function getAutonomousSpeedMs(): number {
 }
 
 export function setAutonomousSpeedMs(speedMs: number): void {
-  const clamped = Math.max(40, Math.min(60000, Math.round(speedMs)));
+  const clamped = Math.max(0, Math.min(60000, Math.round(speedMs)));
   if (clamped === state.speedMs) return;
   persistPermissionPreference(state.permission, state.sessionPreference, clamped);
   setState({ speedMs: clamped });
@@ -221,6 +221,37 @@ export function requestBoardControl(
     pendingPromptRequestedSide: requestedSide ?? null,
   });
   return 'prompted';
+}
+
+/**
+ * Directly authorizes Autonomous System Control when the user explicitly picks
+ * White, Black, or Both inside the Brawl side-selection control.
+ */
+export function activateBrawlAutonomousControl(
+  boardId: string,
+  boardLabel: string,
+  systemSide: ControlledSide
+): boolean {
+  if (systemSide !== 'white' && systemSide !== 'black' && systemSide !== 'both') {
+    return false;
+  }
+  invokeCleanupForOtherBoards(boardId);
+  persistPermissionPreference('granted', state.sessionPreference, state.speedMs);
+  setState({
+    permission: 'granted',
+    controlledSide: systemSide,
+    controlState: 'SYSTEM_CONTROL',
+    activeBoardId: boardId,
+    activeBoardLabel: boardLabel,
+    pendingPromptBoardId: null,
+    pendingPromptBoardLabel: null,
+    pendingPromptRequestedSide: null,
+    activityStatus: `Brawl active — System plays ${
+      systemSide === 'both' ? 'Both sides' : systemSide === 'white' ? 'White' : 'Black'
+    }`,
+    generation: state.generation + 1,
+  });
+  return true;
 }
 
 /**

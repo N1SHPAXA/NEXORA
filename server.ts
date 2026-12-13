@@ -2074,7 +2074,7 @@ app.post('/api/chess/brawl/dialogue', rateLimit('brawl_dialogue', 90, 60_000), a
     .join('\n');
 
   const prompt = [
-    `You are roleplaying a distinct chess persona inside NEXUS Engine Brawl (an AI-vs-AI spectator chess arena).`,
+    `You are roleplaying a distinct chess persona inside NEXUS Engine DEATHBATTEL (an AI-vs-AI spectator chess arena).`,
     `Generate ONE completely fresh, unscripted in-character spoken remark right now.`,
     ``,
     `YOUR CHARACTER:`,
@@ -2210,7 +2210,7 @@ app.post('/api/chess/brawl/commentary', rateLimit('brawl_commentary', 60, 60_000
   }
 
   const prompt = [
-    `You are the live tournament chess commentator for NEXUS ENGINE BRAWL.`,
+    `You are the live tournament chess commentator for NEXUS ENGINE DEATHBATTEL.`,
     `Explain why this move matters based STRICTLY on verified Stockfish data.`,
     ``,
     `Match: ${whiteName} (White) vs ${blackName} (Black)`,

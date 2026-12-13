@@ -1,8 +1,8 @@
 #nexus-brawl-ext-root {
   all: initial;
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 2147483645;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  position: fixed !important;
+  inset: 0 !important;
+  pointer-events: none !important;
+  z-index: 2147483647 !important;
+  font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }

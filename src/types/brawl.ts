@@ -65,6 +65,10 @@ export interface BrawlPermissionState {
   grantedAt: number | null;
 }
 
+export type BrawlSideSelection = 'white' | 'black' | 'both';
+
+export type BrawlAutoPlayStatus = 'idle' | 'running' | 'paused' | 'stopped';
+
 export interface BrawlSettings {
   active: boolean;
   panelOpen: boolean;
@@ -77,6 +81,8 @@ export interface BrawlSettings {
   responseBudgetMs: number;
   customBudgetMs: number;
   highlightMode: BrawlHighlightMode;
+  sideSelection: BrawlSideSelection | null;
+  autoPlayStatus: BrawlAutoPlayStatus;
   autoDetectBoard: boolean;
   autoSync: boolean;
   showNotification: boolean;
@@ -96,6 +102,8 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   responseBudgetMs: 500,
   customBudgetMs: 1200,
   highlightMode: 'none',
+  sideSelection: null,
+  autoPlayStatus: 'idle',
   autoDetectBoard: true,
   autoSync: true,
   showNotification: true,

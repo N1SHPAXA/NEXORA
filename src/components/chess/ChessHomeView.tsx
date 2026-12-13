@@ -154,7 +154,7 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
                 className="inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-4 py-3 text-sm font-bold text-amber-200 whitespace-nowrap"
               >
                 <Swords className="h-4 w-4" />
-                <span>Engine Brawl</span>
+                <span>Engine DEATHBATTEL</span>
               </button>
               <button
                 type="button"
@@ -169,6 +169,7 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
                 type="button"
                 onMouseEnter={() => arcadeAudio.playHover()}
                 onClick={() => {
+                  arcadeAudio.playClick();
                   const next = toggleBrawlActive();
                   if (next.active) {
                     updateBrawlSettings({ panelOpen: true });
@@ -181,7 +182,7 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
                 }`}
               >
                 <Sparkles className="h-4 w-4" />
-                <span>BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}</span>
+                <span>Brawl</span>
               </button>
             </div>
           </div>
@@ -369,10 +370,10 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
             action: () => onNavigate('chess-void'),
           },
           {
-            title: 'ENGINE BRAWL (AI vs AI)',
+            title: 'ENGINE DEATHBATTEL (AI vs AI)',
             desc: 'Pit any two engines or ∞ INFINIT against each other with dynamic AI banter, tiered character voices, live commentary, and brackets.',
             icon: Swords,
-            cta: 'Enter Engine Brawl',
+            cta: 'Enter Engine DEATHBATTEL',
             action: () => onNavigate('engine-brawl'),
           },
           {

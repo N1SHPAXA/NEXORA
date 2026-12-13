@@ -1,31 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CHESS_BOTS, INFINIT_ENTITY } from '../../data/chessBots';
 import { brawlAnalysisEngine } from '../../engine/brawlAnalysisEngine';
 import { detectBoardFromCanvasFrame } from '../../engine/universalBoardVision';
+import { getLiveNexusBoard } from '../../services/brawlBoardAutomation';
 import { observeDomBoards, scanDomBoards } from '../../services/brawlBoardDetector';
+import { initBrawlExtensionBridge } from '../../services/brawlExtensionBridge';
 import { updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
 import { revokeAllScreenPermissions } from '../../services/permissionManager';
 import { screenCaptureModule } from '../../services/screenCaptureModule';
 import type {
   BrawlHighlightMode,
-  BrawlPersonality,
   BrawlScanPhase,
+  BrawlSideSelection,
   BrawlSuggestion,
   DetectedBoardInfo,
 } from '../../types/brawl';
+import type { ChessBotProfile } from '../../types/chess';
 import { BrawlCompactPanel } from './BrawlCompactPanel';
 import { BrawlFloatingButton } from './BrawlFloatingButton';
 import { FloatingDetectedBoardOverlay } from './PurpleMoveOverlay';
 
-const PERSONALITY_CYCLE: BrawlPersonality[] = [
-  'balanced',
-  'aggressive',
-  'tactical',
-  'positional',
-  'defensive',
-  'endgame_specialist',
-];
+const BOT_CYCLE: ChessBotProfile[] = [...CHESS_BOTS, INFINIT_ENTITY];
 
-export function BrawlAssistantHost() {
+interface BrawlAssistantHostProps {
+  onChallengeBot?: (bot: ChessBotProfile, color: 'w' | 'b') => void;
+  onLaunchSideMatch?: (side: BrawlSideSelection, bot: ChessBotProfile) => void;
+}
+
+export function BrawlAssistantHost({
+  onChallengeBot,
+  onLaunchSideMatch,
+}: BrawlAssistantHostProps = {}) {
   const settings = useBrawlSettings();
   const [phase, setPhase] = useState<BrawlScanPhase>('idle');
   const [detectedBoard, setDetectedBoard] = useState<DetectedBoardInfo | null>(null);
@@ -42,6 +47,8 @@ export function BrawlAssistantHost() {
   const debounceRef = useRef<number | null>(null);
   const scanTimerRef = useRef<number | null>(null);
 
+  useEffect(() => initBrawlExtensionBridge(), []);
+
   const teardownAllResources = useCallback(() => {
     if (debounceRef.current !== null) {
       window.clearTimeout(debounceRef.current);
@@ -53,6 +60,7 @@ export function BrawlAssistantHost() {
     }
     screenCaptureModule.stopScreenCapture();
     brawlAnalysisEngine.terminate();
+    getLiveNexusBoard()?.stopAutoPlay();
     setDetectedBoard(null);
     setConfirmedBoardId(null);
     setDismissedBoardId(null);
@@ -63,6 +71,8 @@ export function BrawlAssistantHost() {
     setPhase('idle');
     setStatusMessage(null);
   }, []);
+
+  useEffect(() => () => teardownAllResources(), [teardownAllResources]);
 
   const refreshBoards = useCallback(() => {
     if (!settings.active) return;
@@ -356,14 +366,13 @@ export function BrawlAssistantHost() {
   }, [teardownAllResources]);
 
   const handleSwitchBotQuick = useCallback(() => {
-    const idx = PERSONALITY_CYCLE.indexOf(settings.personality);
-    const nextPersonality = PERSONALITY_CYCLE[(idx + 1) % PERSONALITY_CYCLE.length];
-    updateBrawlSettings({ personality: nextPersonality });
-    // Switches personality immediately on the already-scanned position without unsolicited calculation
+    const idx = BOT_CYCLE.findIndex((b) => b.id === settings.selectedBotId);
+    const nextBot = BOT_CYCLE[(idx + 1) % BOT_CYCLE.length] || BOT_CYCLE[0];
+    updateBrawlSettings({ selectedBotId: nextBot.id });
     if (explicitAnalysisRequested) {
       setAnalysisNonce((n) => n + 1);
     }
-  }, [settings.personality, explicitAnalysisRequested]);
+  }, [settings.selectedBotId, explicitAnalysisRequested]);
 
   const handleSelectFeature = useCallback(
     (mode: BrawlHighlightMode) => {
@@ -471,6 +480,8 @@ export function BrawlAssistantHost() {
           onTogglePickMode={() => setPickMode((p) => !p)}
           onSelectFeature={handleSelectFeature}
           onSwitchBotQuick={handleSwitchBotQuick}
+          onChallengeBot={onChallengeBot}
+          onLaunchSideMatch={onLaunchSideMatch}
           onRevokeAll={handleRevokeAll}
         />
       )}

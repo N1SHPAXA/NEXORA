@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { CHESS_BOTS, INFINIT_ENTITY } from '../data/chessBots';
 import {
   DEFAULT_BRAWL_SETTINGS,
+  type BrawlAutoPlayStatus,
   type BrawlHighlightMode,
   type BrawlPermissionState,
   type BrawlPersonality,
   type BrawlSettings,
+  type BrawlSideSelection,
   type BrawlTimeControlClass,
 } from '../types/brawl';
 
@@ -38,8 +40,16 @@ const VALID_HIGHLIGHTS = new Set<BrawlHighlightMode>([
   'analysis',
 ]);
 
+const VALID_SIDE_SELECTIONS = new Set<BrawlSideSelection>(['white', 'black', 'both']);
+const VALID_AUTO_PLAY_STATUSES = new Set<BrawlAutoPlayStatus>([
+  'idle',
+  'running',
+  'paused',
+  'stopped',
+]);
+
 let cachedSettings: BrawlSettings | null = null;
-const listeners = new Set<(next: BrawlSettings) => void>();
+const listeners = new Set<(next: BrawlSettings, meta?: { fromExtension?: boolean }) => void>();
 
 let syncChannel: BroadcastChannel | null = null;
 if (typeof BroadcastChannel !== 'undefined') {
@@ -92,6 +102,17 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     ? (r.highlightMode as BrawlHighlightMode)
     : 'none';
 
+  const active = Boolean(r.active);
+  const rawSide = VALID_SIDE_SELECTIONS.has(r.sideSelection as BrawlSideSelection)
+    ? (r.sideSelection as BrawlSideSelection)
+    : null;
+  const sideSelection = active ? rawSide : null;
+  const rawAutoStatus = VALID_AUTO_PLAY_STATUSES.has(r.autoPlayStatus as BrawlAutoPlayStatus)
+    ? (r.autoPlayStatus as BrawlAutoPlayStatus)
+    : 'idle';
+  const autoPlayStatus: BrawlAutoPlayStatus =
+    active && sideSelection ? rawAutoStatus : active ? 'idle' : 'idle';
+
   const buttonPosRaw = r.buttonPos as { x?: unknown; y?: unknown } | null;
   const buttonPos =
     buttonPosRaw && typeof buttonPosRaw.x === 'number' && typeof buttonPosRaw.y === 'number'
@@ -112,8 +133,8 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
   };
 
   return {
-    active: Boolean(r.active),
-    panelOpen: Boolean(r.active && r.panelOpen),
+    active,
+    panelOpen: Boolean(active && r.panelOpen),
     buttonPos,
     panelPos,
     selectedBotId,
@@ -126,6 +147,8 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     responseBudgetMs: Math.round(clamp(r.responseBudgetMs, 150, 10000, DEFAULT_BRAWL_SETTINGS.responseBudgetMs)),
     customBudgetMs: Math.round(clamp(r.customBudgetMs, 150, 10000, DEFAULT_BRAWL_SETTINGS.customBudgetMs)),
     highlightMode,
+    sideSelection,
+    autoPlayStatus,
     autoDetectBoard: r.autoDetectBoard === undefined ? true : Boolean(r.autoDetectBoard),
     autoSync: r.autoSync === undefined ? true : Boolean(r.autoSync),
     showNotification: r.showNotification === undefined ? true : Boolean(r.showNotification),
@@ -162,7 +185,8 @@ export type BrawlSettingsPatch = Partial<Omit<BrawlSettings, 'overlay' | 'permis
 };
 
 export function updateBrawlSettings(
-  updater: BrawlSettingsPatch | ((prev: BrawlSettings) => BrawlSettings)
+  updater: BrawlSettingsPatch | ((prev: BrawlSettings) => BrawlSettings),
+  meta?: { fromExtension?: boolean }
 ): BrawlSettings {
   const prev = getBrawlSettings();
   const merged =
@@ -183,6 +207,8 @@ export function updateBrawlSettings(
 
   if (merged.active === false) {
     merged.panelOpen = false;
+    merged.sideSelection = null;
+    merged.autoPlayStatus = 'idle';
   }
 
   const next = sanitizeBrawlSettings(merged);
@@ -195,8 +221,17 @@ export function updateBrawlSettings(
     }
     syncChannel?.postMessage({ type: 'settings', payload: next });
   }
-  listeners.forEach((fn) => fn(next));
+  listeners.forEach((fn) => fn(next, meta));
   return next;
+}
+
+export function subscribeBrawlSettings(
+  listener: (next: BrawlSettings, meta?: { fromExtension?: boolean }) => void
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function toggleBrawlActive(explicit?: boolean): BrawlSettings {
@@ -204,7 +239,8 @@ export function toggleBrawlActive(explicit?: boolean): BrawlSettings {
   const nextActive = explicit !== undefined ? explicit : !cur.active;
   return updateBrawlSettings({
     active: nextActive,
-    panelOpen: nextActive && !cur.permissions.screenReadingGranted ? true : nextActive ? cur.panelOpen : false,
+    panelOpen: nextActive ? true : false,
+    ...(nextActive ? {} : { sideSelection: null, autoPlayStatus: 'idle' }),
   });
 }
 

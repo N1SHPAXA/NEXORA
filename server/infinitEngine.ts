@@ -154,6 +154,7 @@ class InfinitEngineManager {
   private configuredThreads = -1;
   private configuredHashMb = -1;
   private configuredMultiPv = -1;
+  private configuredBaseOptions = false;
   private nnueBannerFiles: string[] = [];
 
   private getBinaryPath(): { path: string; isFull: boolean } {
@@ -184,6 +185,7 @@ class InfinitEngineManager {
         this.configuredThreads = -1;
         this.configuredHashMb = -1;
         this.configuredMultiPv = -1;
+        this.configuredBaseOptions = false;
         this.nnueBannerFiles = isFull
           ? ['nn-1c0000000000.nnue (133MiB)', 'nn-37f18f62d772.nnue (6MiB)']
           : ['nn-37f18f62d772.nnue'];
@@ -308,6 +310,7 @@ class InfinitEngineManager {
     this.proc = null;
     this.initPromise = null;
     this.stdoutBuf = '';
+    this.configuredBaseOptions = false;
   }
 
   private waitReady(): Promise<void> {
@@ -541,7 +544,7 @@ class InfinitEngineManager {
       const threads = Math.max(1, Math.min(caps.safeMaxThreads, Math.round(params.threads ?? caps.recommendedThreads)));
       const hashMb = Math.max(16, Math.min(caps.safeMaxHashMb, Math.round(params.hashMb ?? caps.recommendedHashMb)));
       const multiPv = Math.max(1, Math.min(5, Math.round(params.multiPv ?? 1)));
-      const movetimeMs = Math.max(250, Math.min(30_000, Math.round(params.movetimeMs ?? 3000)));
+      const movetimeMs = Math.max(20, Math.min(30_000, Math.round(params.movetimeMs ?? 3000)));
       const maxDepth = params.maxDepth && params.maxDepth > 0 ? Math.max(1, Math.min(36, Math.round(params.maxDepth))) : 0;
 
       if (legalMoves.length === 0 || cancelledBeforeStart) {
@@ -606,22 +609,29 @@ class InfinitEngineManager {
         this.stopSearch();
       }
 
+      let optionsChanged = false;
       if (caps.supportsMultithreading && threads !== this.configuredThreads) {
         this.sendRaw(`setoption name Threads value ${threads}`);
         this.configuredThreads = threads;
+        optionsChanged = true;
       }
       if (hashMb !== this.configuredHashMb) {
         this.sendRaw(`setoption name Hash value ${hashMb}`);
         this.configuredHashMb = hashMb;
+        optionsChanged = true;
       }
       if (multiPv !== this.configuredMultiPv) {
         this.sendRaw(`setoption name MultiPV value ${multiPv}`);
         this.configuredMultiPv = multiPv;
+        optionsChanged = true;
       }
-      // Enforce maximum unrestricted engine strength always
-      this.sendRaw('setoption name Skill Level value 20');
-      this.sendRaw('setoption name UCI_LimitStrength value false');
-      this.sendRaw('setoption name UCI_ShowWDL value true');
+      if (optionsChanged || !this.configuredBaseOptions) {
+        // Enforce maximum unrestricted engine strength
+        this.sendRaw('setoption name Skill Level value 20');
+        this.sendRaw('setoption name UCI_LimitStrength value false');
+        this.sendRaw('setoption name UCI_ShowWDL value true');
+        this.configuredBaseOptions = true;
+      }
 
       await this.waitReady();
 

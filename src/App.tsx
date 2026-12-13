@@ -56,7 +56,7 @@ import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
 import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
-import { toggleBrawlActive, useBrawlSettings } from './services/brawlPreferences';
+import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from './services/brawlPreferences';
 import type { AppView, GameRecord, UserProfile } from './types';
 
 const PATH_TO_VIEW: Record<string, AppView> = {
@@ -645,7 +645,7 @@ function NexusChessVoidApp() {
     { id: 'bots', label: 'Play Bots', icon: Bot },
     { id: 'custom-board', label: 'Custom Board', icon: FlaskConical },
     { id: 'chess-void', label: 'Chess Void', icon: Crown },
-    { id: 'engine-brawl', label: 'Engine Brawl', icon: Swords },
+    { id: 'engine-brawl', label: 'Engine DEATHBATTEL', icon: Swords },
     { id: 'infinit-analysis', label: '∞ Analysis', icon: InfinityIcon },
     { id: 'analysis', label: 'Analysis Lab', icon: Microscope },
     { id: 'history', label: 'Game History', icon: History },
@@ -732,22 +732,25 @@ function NexusChessVoidApp() {
             })}
           </nav>
 
-          {/* Right: BRAWL Toggle + Sound + AI Modal (in Chess World) + Wallet + Account */}
+          {/* Right: Brawl + Sound + AI Modal (in Chess World) + Wallet + Account */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
                 const next = toggleBrawlActive();
+                if (next.active) {
+                  updateBrawlSettings({ panelOpen: true });
+                }
                 pushToast(
                   next.active
-                    ? 'BRAWL is now ACTIVE. Click the floating NEXUS button anytime.'
-                    : 'BRAWL is now INACTIVE.',
+                    ? 'Brawl is now ACTIVE. Click the floating NEXUS button anytime.'
+                    : 'Brawl is now INACTIVE.',
                   'info'
                 );
               }}
               onMouseEnter={() => arcadeAudio.playHover()}
-              title="Toggle global BRAWL floating chess assistant"
+              title="Toggle Brawl floating chess assistant"
               className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
                 brawlSettings.active
                   ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
@@ -755,7 +758,7 @@ function NexusChessVoidApp() {
               }`}
             >
               <Swords className="h-3.5 w-3.5 text-violet-300" />
-              <span>BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}</span>
+              <span>Brawl</span>
             </button>
             {inChessWorld && (
               <button
@@ -860,7 +863,10 @@ function NexusChessVoidApp() {
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
-                toggleBrawlActive();
+                const next = toggleBrawlActive();
+                if (next.active) {
+                  updateBrawlSettings({ panelOpen: true });
+                }
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
                 brawlSettings.active
@@ -869,7 +875,7 @@ function NexusChessVoidApp() {
               }`}
             >
               <Swords className="h-4 w-4" />
-              <span>BRAWL: {brawlSettings.active ? 'ACTIVE' : 'INACTIVE'}</span>
+              <span>Brawl</span>
             </button>
             <button
               type="button"
@@ -1301,7 +1307,44 @@ function NexusChessVoidApp() {
         />
       )}
 
-      <BrawlAssistantHost />
+      <BrawlAssistantHost
+        onChallengeBot={(bot, color) => {
+          setSelectedBot(bot);
+          setSelectedBotColor(color);
+          setSelectedTimeControlId('10+0');
+          setInfinitConfig(null);
+          setCustomMatchConfig(null);
+          launchChessVoid({
+            mode: 'solo',
+            bot,
+            playerColor: color,
+            timeControlId: '10+0',
+            autoStart: true,
+            customFen: null,
+          });
+        }}
+        onLaunchSideMatch={(side, bot) => {
+          const playerCol: 'w' | 'b' = side === 'black' ? 'b' : 'w';
+          setSelectedBot(bot);
+          setSelectedBotColor(playerCol);
+          setSelectedTimeControlId('10+0');
+          setInfinitConfig(null);
+          setCustomMatchConfig(null);
+          updateBrawlSettings({
+            sideSelection: side,
+            autoPlayStatus: 'running',
+            panelOpen: false,
+          });
+          launchChessVoid({
+            mode: 'solo',
+            bot,
+            playerColor: playerCol,
+            timeControlId: '10+0',
+            autoStart: true,
+            customFen: null,
+          });
+        }}
+      />
       <AutonomousPermissionModal />
     </div>
   );

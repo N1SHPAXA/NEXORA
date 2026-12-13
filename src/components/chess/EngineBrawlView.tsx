@@ -53,6 +53,7 @@ import {
 import { formatBotRating, getBotById, INFINIT_ENTITY, isInfinitBot } from '../../data/chessBots';
 import { brawlAudio } from '../../engine/brawlAudio';
 import { brawlEngine } from '../../engine/brawlEngineClient';
+import { pickFallbackAiMove } from '../../engine/chessEngine';
 import { stockfishService } from '../../engine/stockfishService';
 import {
   generateBrawlLiveCommentary,
@@ -78,6 +79,7 @@ import {
   useAutonomousBoardControl,
   type ControlledSide,
 } from '../../services/autonomousBoardController';
+import { updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
 import { useChessPreferences } from '../../services/chessPreferences';
 import {
   NO_TIME_CONTROL,
@@ -91,6 +93,7 @@ import {
   type ChessBotProfile,
   type InfinitCapabilities,
 } from '../../types/chess';
+import { NexusMark } from '../NexusLogo';
 import { useToast } from '../ToastContext';
 import { BotAvatarSvg } from './BotAvatarSvg';
 import { BrawlAudioMixer } from './BrawlAudioMixer';
@@ -246,9 +249,9 @@ const REACTION_SPEED_OPTIONS: ReadonlyArray<{
   sub: string;
 }> = [
   { id: 'instant', label: 'Instant', sub: '0ms · Ready' },
-  { id: 'fast', label: 'Fast', sub: '100ms' },
-  { id: 'normal', label: 'Normal', sub: '350ms' },
-  { id: 'slow', label: 'Slow', sub: '950ms' },
+  { id: 'fast', label: 'Fast', sub: '80ms' },
+  { id: 'normal', label: 'Normal', sub: '300ms' },
+  { id: 'slow', label: 'Slow', sub: '900ms' },
 ];
 
 const SIDE_SELECTION_OPTIONS: ReadonlyArray<{
@@ -266,11 +269,11 @@ function speedToDelayMs(spd: ReactionSpeed): number {
     case 'instant':
       return 0;
     case 'fast':
-      return 100;
+      return 80;
     case 'normal':
-      return 350;
+      return 300;
     case 'slow':
-      return 950;
+      return 900;
   }
 }
 
@@ -281,27 +284,27 @@ function speedToEngineTuning(
   switch (spd) {
     case 'instant':
       return {
-        thinkTimeMs: 40,
+        thinkTimeMs: 25,
         maxDepthCap: 2,
         bookDelayMs: 0,
       };
     case 'fast':
       return {
-        thinkTimeMs: Math.max(60, Math.min(180, Math.round(baseThinkMs * 0.25))),
+        thinkTimeMs: Math.max(45, Math.min(140, Math.round(baseThinkMs * 0.2))),
         maxDepthCap: 4,
-        bookDelayMs: 30,
+        bookDelayMs: 0,
       };
     case 'normal':
       return {
-        thinkTimeMs: Math.max(120, Math.min(450, Math.round(baseThinkMs * 0.7))),
+        thinkTimeMs: Math.max(120, Math.min(450, Math.round(baseThinkMs * 0.65))),
         maxDepthCap: 0,
-        bookDelayMs: 80,
+        bookDelayMs: 60,
       };
     case 'slow':
       return {
-        thinkTimeMs: Math.max(300, Math.min(6000, Math.round(baseThinkMs * 1.35))),
+        thinkTimeMs: Math.max(350, Math.min(4500, Math.round(baseThinkMs * 1.35))),
         maxDepthCap: 0,
-        bookDelayMs: 160,
+        bookDelayMs: 140,
       };
   }
 }
@@ -317,6 +320,7 @@ export function EngineBrawlView({
   const { pushToast } = useToast();
   const chessPrefs = useChessPreferences();
   const autoCtrl = useAutonomousBoardControl();
+  const brawlSettings = useBrawlSettings();
 
   const [activeTab, setActiveTab] = useState<BrawlViewTab>('arena');
   const [rightTab, setRightTab] = useState<RightFeedTab>('chat');
@@ -385,6 +389,8 @@ export function EngineBrawlView({
     label: string;
     winnerColor: Color | null;
   } | null>(null);
+  const resultBannerRef = useRef(resultBanner);
+  resultBannerRef.current = resultBanner;
   const [lastEventBanner, setLastEventBanner] = useState<string | null>(null);
 
   // Multi-game series tracking
@@ -472,6 +478,7 @@ export function EngineBrawlView({
     forceFresh?: boolean;
   } | null>(null);
   const resumeExistingOnGrantRef = useRef<boolean>(false);
+  const lastHandledAutoGenRef = useRef<number>(autoCtrl.generation);
   const ctrlGenRef = useRef<number>(autoCtrl.generation);
   ctrlGenRef.current =
     autoCtrl.activeBoardId === 'nexus-brawl' && autoCtrl.controlState === 'SYSTEM_CONTROL'
@@ -1040,7 +1047,7 @@ export function EngineBrawlView({
         whiteName: `${curWhite.name} (${formatBotRating(curWhite)})`,
         blackName: `${curBlack.name} (${formatBotRating(curBlack)})`,
         result: params.result as '1-0' | '0-1' | '1/2-1/2',
-        event: 'NEXUS CHESS — ENGINE BRAWL',
+        event: 'NEXUS CHESS — ENGINE DEATHBATTEL',
         timeControl: selectedTimeControlRef.current.label,
         initialFen: stateToFen(initialStateSnapshot) === STANDARD_FEN ? undefined : stateToFen(initialStateSnapshot),
       });
@@ -1154,6 +1161,16 @@ export function EngineBrawlView({
         }
 
         const startFenSnapshot = stateToFen(st);
+        const legalNow = generateLegalMoves(st);
+        if (legalNow.length === 0) {
+          finalizeCurrentGame({
+            result: '1/2-1/2',
+            termination: 'stalemate',
+            winnerColor: null,
+            label: 'Draw — No legal moves',
+          });
+          return;
+        }
         const activeBot = turnColor === 'w' ? whiteBotRef.current : blackBotRef.current;
         const oppBot = turnColor === 'w' ? blackBotRef.current : whiteBotRef.current;
         const rawThinkMs = turnColor === 'w' ? whiteThinkMsRef.current : blackThinkMsRef.current;
@@ -1176,7 +1193,7 @@ export function EngineBrawlView({
         activelyComputingMoveRef.current = turnColor;
 
         const moveStartedAt = performance.now();
-        let outcome;
+        let outcome: Awaited<ReturnType<typeof brawlEngine.computeMoveForSide>> | null = null;
         try {
           outcome = await brawlEngine.computeMoveForSide({
             side: turnColor,
@@ -1188,6 +1205,8 @@ export function EngineBrawlView({
             },
             opponentIsInfinit: isInfinitBot(oppBot),
             fen: startFenSnapshot,
+            state: st,
+            legalMoves: legalNow,
             moveHistoryUci: movesRef.current.map((m) => m.uci),
             capabilities,
             onProgress:
@@ -1207,8 +1226,32 @@ export function EngineBrawlView({
           if (activelyComputingMoveRef.current === turnColor) {
             activelyComputingMoveRef.current = null;
           }
-          if (epoch !== battleEpochRef.current) return;
-          return;
+          const stillAuthorized =
+            scheduleToken === turnScheduleTokenRef.current &&
+            epoch === battleEpochRef.current &&
+            battleStatusRef.current === 'RUNNING' &&
+            canSideExecuteAutonomous('nexus-brawl', turnColor, expectedCtrlGen) &&
+            liveStateRef.current.turn === turnColor &&
+            stateToFen(liveStateRef.current) === startFenSnapshot;
+
+          if (!stillAuthorized) {
+            setThinkingColor(null);
+            return;
+          }
+          // Recover smoothly with local heuristic fallback if worker/SSE threw unexpectedly
+          const fb = pickFallbackAiMove(st, activeBot.rating || 1200);
+          const fbMove = fb.move || legalNow[0];
+          outcome = {
+            move: fbMove,
+            uci: moveToUci(fbMove),
+            scoreCp: fb.evalCp,
+            mateIn: null,
+            depth: 1,
+            nodes: 0,
+            nps: 0,
+            bestLineSan: [],
+            source: 'fallback',
+          };
         }
         if (activelyComputingMoveRef.current === turnColor) {
           activelyComputingMoveRef.current = null;
@@ -1226,8 +1269,7 @@ export function EngineBrawlView({
           return;
         }
 
-        const legalNow = generateLegalMoves(st);
-        const verifiedMove = legalNow.find(
+        const matchedMove = legalNow.find(
           (cand) =>
             cand.fr === outcome.move.fr &&
             cand.fc === outcome.move.fc &&
@@ -1235,10 +1277,8 @@ export function EngineBrawlView({
             cand.tc === outcome.move.tc &&
             cand.promo === outcome.move.promo
         );
-        if (!verifiedMove) {
-          setThinkingColor(null);
-          return;
-        }
+        const verifiedMove = matchedMove || pickFallbackAiMove(st, activeBot.rating || 1200).move || legalNow[0];
+        const verifiedUci = moveToUci(verifiedMove);
 
         const elapsedMs = Math.max(15, Math.round(performance.now() - moveStartedAt));
         const tc = selectedTimeControlRef.current;
@@ -1274,11 +1314,11 @@ export function EngineBrawlView({
         liveStateRef.current = nextState;
 
         const record: ChessMoveRecord = {
-          uci: outcome.uci,
+          uci: verifiedUci,
           san,
           fen: nextFen,
-          from: outcome.uci.slice(0, 2),
-          to: outcome.uci.slice(2, 4),
+          from: verifiedUci.slice(0, 2),
+          to: verifiedUci.slice(2, 4),
           color: turnColor,
           captured: capturedPiece?.type || (mv.enPassant ? 'p' : null),
           castle: mv.castle || null,
@@ -1409,7 +1449,7 @@ export function EngineBrawlView({
           setLastEventBanner(null);
         }
 
-        // Decide whether AI Character Dialogue triggers organically on this ply
+        // Decide whether AI Character Dialogue triggers organically on this ply (throttle during Instant speed)
         const isMajorEvent =
           postTerm.over ||
           eventTags.includes('blunder') ||
@@ -1417,13 +1457,15 @@ export function EngineBrawlView({
           eventTags.includes('decisive_advantage') ||
           eventTags.includes('heavy_capture');
         const pliesSinceDialogue = plyNumber - lastDialoguePlyRef.current;
+        const allowDialogueAtCurrentSpeed =
+          reactionSpeedRef.current !== 'instant' || postTerm.over || plyNumber === 1;
 
         if (
-          (isMajorEvent && pliesSinceDialogue >= 1) ||
-          (plyNumber === 1) ||
-          (plyNumber === 2) ||
-          (pliesSinceDialogue >= (reactionSpeedRef.current === 'instant' ? 6 : 3) &&
-            Math.random() < activeIdentity.talkativeness * 0.72)
+          allowDialogueAtCurrentSpeed &&
+          ((isMajorEvent && pliesSinceDialogue >= 1) ||
+            plyNumber === 1 ||
+            plyNumber === 2 ||
+            (pliesSinceDialogue >= 3 && Math.random() < activeIdentity.talkativeness * 0.72))
         ) {
           // Alternate organically between mover & defender reaction
           const responderSpeak =
@@ -1451,14 +1493,17 @@ export function EngineBrawlView({
           });
         }
 
-        // Broadcast commentary on major shifts or periodic checkpoints
+        // Broadcast commentary on major shifts or periodic checkpoints (only terminal/key moments in Instant)
+        const allowCommentaryAtCurrentSpeed =
+          reactionSpeedRef.current !== 'instant' || postTerm.over;
         if (
-          postTerm.over ||
-          eventTags.includes('blunder') ||
-          eventTags.includes('comeback') ||
-          eventTags.includes('decisive_advantage') ||
-          plyNumber === 4 ||
-          plyNumber % 6 === 0
+          allowCommentaryAtCurrentSpeed &&
+          (postTerm.over ||
+            eventTags.includes('blunder') ||
+            eventTags.includes('comeback') ||
+            eventTags.includes('decisive_advantage') ||
+            plyNumber === 4 ||
+            plyNumber % 6 === 0)
         ) {
           void triggerLiveCommentary({
             runId,
@@ -1497,16 +1542,14 @@ export function EngineBrawlView({
         }
       };
 
-      if (delayMs <= 0) {
-        queueMicrotask(() => {
-          void executeTurnStep();
-        });
-      } else {
-        turnTimerRef.current = window.setTimeout(() => {
+      // Use cancellable 0ms macrotask for Instant so React commits every visible board update without blocking
+      turnTimerRef.current = window.setTimeout(
+        () => {
           turnTimerRef.current = null;
           void executeTurnStep();
-        }, delayMs);
-      }
+        },
+        Math.max(0, delayMs)
+      );
     },
     [capabilities, finalizeCurrentGame, triggerDynamicDialogueAndVoice, triggerLiveCommentary]
   );
@@ -1566,6 +1609,8 @@ export function EngineBrawlView({
       const shouldContinueLivePosition =
         !opts?.forceFresh &&
         !opts?.customStartFen &&
+        !resultBannerRef.current &&
+        battleStatusRef.current !== 'FINISHED' &&
         movesRef.current.length > 0 &&
         !evaluateTerminalState(liveStateRef.current, posCountsRef.current).over;
 
@@ -1595,11 +1640,7 @@ export function EngineBrawlView({
       setBattleStatus('RUNNING');
       battleStatusRef.current = 'RUNNING';
       if (canSideExecuteAutonomous('nexus-brawl', boardSnapshot.turn, snap.generation)) {
-        scheduleNextEngineTurn(
-          battleEpochRef.current,
-          speedToDelayMs(reactionSpeedRef.current) === 0 ? 0 : Math.min(80, speedToDelayMs(reactionSpeedRef.current)),
-          snap.generation
-        );
+        scheduleNextEngineTurn(battleEpochRef.current, 0, snap.generation);
       } else {
         setAutonomousActivityStatus(
           'nexus-brawl',
@@ -1635,11 +1676,7 @@ export function EngineBrawlView({
     battleStatusRef.current = 'RUNNING';
     const turnNow = liveStateRef.current.turn;
     if (canSideExecuteAutonomous('nexus-brawl', turnNow, snap.generation)) {
-      scheduleNextEngineTurn(
-        battleEpochRef.current,
-        speedToDelayMs(reactionSpeedRef.current) === 0 ? 0 : Math.min(80, speedToDelayMs(reactionSpeedRef.current)),
-        snap.generation
-      );
+      scheduleNextEngineTurn(battleEpochRef.current, 0, snap.generation);
     } else {
       setAutonomousActivityStatus(
         'nexus-brawl',
@@ -1667,17 +1704,23 @@ export function EngineBrawlView({
 
   // Synchronize Arena Battle lifecycle with central AutonomousBoardController state
   useEffect(() => {
+    const genChanged = lastHandledAutoGenRef.current !== autoCtrl.generation;
+    lastHandledAutoGenRef.current = autoCtrl.generation;
+
     const isThisBoard = autoCtrl.activeBoardId === 'nexus-brawl';
     if (isThisBoard && autoCtrl.controlState === 'SYSTEM_CONTROL') {
       if (autoCtrl.controlledSide) {
         setPendingSideChoice(autoCtrl.controlledSide);
       }
-      if (battleStatusRef.current === 'IDLE' || battleStatusRef.current === 'FINISHED') {
+      if (
+        battleStatusRef.current === 'IDLE' ||
+        (battleStatusRef.current === 'FINISHED' && genChanged)
+      ) {
         const shouldContinueExisting =
           resumeExistingOnGrantRef.current &&
           battleStatusRef.current === 'IDLE' &&
           movesRef.current.length > 0 &&
-          !resultBanner;
+          !resultBannerRef.current;
         resumeExistingOnGrantRef.current = false;
         if (shouldContinueExisting) {
           resumeBattleInternal();
@@ -1708,7 +1751,7 @@ export function EngineBrawlView({
       if (
         autoCtrl.pendingPromptBoardId === 'nexus-brawl' &&
         movesRef.current.length > 0 &&
-        !resultBanner
+        !resultBannerRef.current
       ) {
         resumeExistingOnGrantRef.current = true;
       }
@@ -1720,7 +1763,6 @@ export function EngineBrawlView({
     autoCtrl.controlledSide,
     autoCtrl.generation,
     autoCtrl.pendingPromptBoardId,
-    resultBanner,
     pauseBattleInternal,
     resumeBattleInternal,
     startArenaBattleInternal,
@@ -1737,7 +1779,7 @@ export function EngineBrawlView({
     brawlAudio.unlockFromGesture();
     resumeExistingOnGrantRef.current = false;
     pendingStartOptsRef.current = opts || {};
-    const outcome = requestBoardControl('nexus-brawl', 'Engine Brawl Arena', pendingSideChoice);
+    const outcome = requestBoardControl('nexus-brawl', 'Engine DEATHBATTEL Arena', pendingSideChoice);
     if (outcome === 'activated') {
       const pending = pendingStartOptsRef.current || undefined;
       pendingStartOptsRef.current = null;
@@ -1750,7 +1792,7 @@ export function EngineBrawlView({
     brawlAudio.unlockFromGesture();
     resumeExistingOnGrantRef.current = false;
     pendingStartOptsRef.current = null;
-    const outcome = requestBoardControl('nexus-brawl', 'Engine Brawl Arena', pendingSideChoice);
+    const outcome = requestBoardControl('nexus-brawl', 'Engine DEATHBATTEL Arena', pendingSideChoice);
     if (outcome === 'activated') {
       startArenaBattleInternal();
     }
@@ -1763,7 +1805,7 @@ export function EngineBrawlView({
       snap.activeBoardId === 'nexus-brawl' &&
       (snap.controlState === 'SYSTEM_CONTROL' || snap.controlState === 'PAUSED');
     if (isActiveOrPaused && snap.controlledSide !== side) {
-      requestSideChange('nexus-brawl', 'Engine Brawl Arena', side);
+      requestSideChange('nexus-brawl', 'Engine DEATHBATTEL Arena', side);
     }
   }
 
@@ -1773,7 +1815,7 @@ export function EngineBrawlView({
       pauseAutonomousControl('nexus-brawl');
       pauseBattleInternal();
     } else if (battleStatus === 'PAUSED') {
-      resumeAutonomousControl('nexus-brawl', 'Engine Brawl Arena');
+      resumeAutonomousControl('nexus-brawl', 'Engine DEATHBATTEL Arena');
     }
   }
 
@@ -1788,24 +1830,58 @@ export function EngineBrawlView({
     revokeAutonomousControlPermission();
   }
 
+  function handleRestartBoard() {
+    brawlAudio.unlockFromGesture();
+    const snap = getAutonomousBoardSnapshot();
+    if (
+      snap.activeBoardId === 'nexus-brawl' &&
+      snap.permission === 'granted' &&
+      snap.controlState === 'SYSTEM_CONTROL'
+    ) {
+      startArenaBattleInternal({ skipSeriesReset: true, forceFresh: true });
+      return;
+    }
+    stopBattleInternal();
+    if (snap.activeBoardId === 'nexus-brawl' && snap.controlState === 'PAUSED') {
+      takeBackBoardControl('nexus-brawl');
+    }
+    prepareFreshBoardState();
+  }
+
   function handleSelectReactionSpeed(spd: ReactionSpeed) {
+    const prevSpeed = reactionSpeedRef.current;
     setReactionSpeed(spd);
     reactionSpeedRef.current = spd;
     const nextDelay = speedToDelayMs(spd);
     setAutonomousSpeedMs(nextDelay);
     const snap = getAutonomousBoardSnapshot();
     if (
-      battleStatusRef.current === 'RUNNING' &&
-      activelyComputingMoveRef.current === null &&
-      turnTimerRef.current !== null &&
-      snap.activeBoardId === 'nexus-brawl' &&
-      snap.controlState === 'SYSTEM_CONTROL'
+      battleStatusRef.current !== 'RUNNING' ||
+      snap.activeBoardId !== 'nexus-brawl' ||
+      snap.controlState !== 'SYSTEM_CONTROL'
     ) {
+      return;
+    }
+
+    // Apply immediately if waiting between moves
+    if (activelyComputingMoveRef.current === null && turnTimerRef.current !== null) {
       const elapsed = Math.max(0, Date.now() - turnWaitStartedAtRef.current);
-      const remaining = Math.max(0, nextDelay - elapsed);
+      const remaining = spd === 'instant' ? 0 : Math.max(0, nextDelay - elapsed);
       window.clearTimeout(turnTimerRef.current);
       turnTimerRef.current = null;
       scheduleNextEngineTurn(battleEpochRef.current, remaining, snap.generation);
+      return;
+    }
+
+    // Apply immediately mid-think when accelerating to Instant or Fast
+    const computingSide = activelyComputingMoveRef.current;
+    if (computingSide && nextDelay < speedToDelayMs(prevSpeed) && (spd === 'instant' || spd === 'fast')) {
+      battleEpochRef.current += 1;
+      turnScheduleTokenRef.current += 1;
+      activelyComputingMoveRef.current = null;
+      brawlEngine.stopSide(computingSide);
+      setThinkingColor(null);
+      scheduleNextEngineTurn(battleEpochRef.current, 0, snap.generation);
     }
   }
 
@@ -2154,7 +2230,7 @@ export function EngineBrawlView({
         whiteName: `${whiteBot.name} (${formatBotRating(whiteBot)})`,
         blackName: `${blackBot.name} (${formatBotRating(blackBot)})`,
         result: (resultBanner?.result as '1-0' | '0-1' | '1/2-1/2') || '*',
-        event: 'NEXUS CHESS — ENGINE BRAWL',
+        event: 'NEXUS CHESS — ENGINE DEATHBATTEL',
         timeControl: selectedTimeControl.label,
         initialFen:
           stateToFen(initialStateSnapshot) === STANDARD_FEN
@@ -2336,7 +2412,7 @@ export function EngineBrawlView({
             <span className="text-violet-300 font-bold">LET THE MACHINES FIGHT.</span>
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            ENGINE BRAWL · AI vs AI Arena
+            ENGINE DEATHBATTEL · AI vs AI Arena
           </h1>
           <p className="text-xs text-slate-400 max-w-2xl">
             Watch independent Stockfish &amp; ∞ INFINIT engines battle live with unscripted AI banter, hierarchical character voices, live commentary, and full brackets.
@@ -2381,6 +2457,28 @@ export function EngineBrawlView({
           >
             <Volume2 className="h-3.5 w-3.5 text-cyan-300" />
             <span>Audio &amp; Voices</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!brawlSettings.active || !brawlSettings.panelOpen) {
+                updateBrawlSettings({ active: true, panelOpen: true });
+              } else {
+                updateBrawlSettings({ panelOpen: false });
+              }
+            }}
+            title="NEXUS Chess Intelligence · Assistant & Bots"
+            aria-label="Open Brawl"
+            aria-pressed={brawlSettings.active && brawlSettings.panelOpen}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors ${
+              brawlSettings.active
+                ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
+                : 'border-white/10 bg-[#070910] text-slate-200 hover:border-violet-400/45 hover:text-white'
+            }`}
+          >
+            <NexusMark size="sm" animated={brawlSettings.active} />
+            <span>Brawl</span>
           </button>
 
           {onBackToChessHome && (
@@ -2812,6 +2910,16 @@ export function EngineBrawlView({
                       );
                     })}
                   </div>
+                  <div className="text-[10px] text-slate-400 font-mono">
+                    {(() => {
+                      const shownSide =
+                        isThisBrawlActive || isThisBrawlPaused
+                          ? autoCtrl.controlledSide
+                          : pendingSideChoice;
+                      const match = SIDE_SELECTION_OPTIONS.find((o) => o.id === shownSide);
+                      return match ? `${match.label} — ${match.description}` : 'Explicit selection required before granting control.';
+                    })()}
+                  </div>
                 </div>
 
                 {/* Primary Permission & Lifecycle Buttons */}
@@ -2845,7 +2953,7 @@ export function EngineBrawlView({
                     <button
                       type="button"
                       disabled={!isThisBrawlPaused}
-                      onClick={() => resumeAutonomousControl('nexus-brawl', 'Engine Brawl Arena')}
+                      onClick={() => resumeAutonomousControl('nexus-brawl', 'Engine DEATHBATTEL Arena')}
                       className="inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-35 disabled:cursor-not-allowed px-2.5 py-1.5 text-[11px] font-bold text-emerald-100"
                     >
                       <Play className="h-3 w-3 fill-current" />
@@ -3051,7 +3159,7 @@ export function EngineBrawlView({
                     captureFlashSquare={isScrubbingHistory ? null : captureFlashSquare}
                     maxWidthClass="max-w-[600px]"
                     boardContext="bot_game"
-                    boardLabel="Engine Brawl Arena"
+                    boardLabel="Engine DEATHBATTEL Arena"
                   />
                 </div>
               </div>
@@ -3123,7 +3231,7 @@ export function EngineBrawlView({
 
                   <button
                     type="button"
-                    onClick={() => startArenaBattle({ skipSeriesReset: true, forceFresh: true })}
+                    onClick={handleRestartBoard}
                     title="Restart current game"
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#070910] hover:border-white/30 px-3 py-2 text-xs font-semibold text-slate-200 whitespace-nowrap"
                   >
@@ -3478,7 +3586,7 @@ export function EngineBrawlView({
 
           {completedGames.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">
-              Complete an Engine Brawl match or tournament fixture to save PGN archives here.
+              Complete an Engine DEATHBATTEL match or tournament fixture to save PGN archives here.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

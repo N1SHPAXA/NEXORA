@@ -310,7 +310,7 @@ export function BrawlTournamentPanel({
               <span>AI Championship Organizer</span>
             </div>
             <h2 className="font-display text-2xl font-extrabold text-white">
-              Engine Brawl Tournaments
+              Engine DEATHBATTEL Tournaments
             </h2>
             <p className="text-xs text-slate-400">
               Organize 2-engine Best-of-N duels, 4-engine or 8-engine Round-Robin leagues, or Knockout brackets with consistent computational budgets.

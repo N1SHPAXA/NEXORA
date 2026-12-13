@@ -2,11 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>NEXUS Chess Intelligence</title>
+  <title>NEXUS Brawl — Global Overlay</title>
   <style>
     body {
       margin: 0;
-      width: 300px;
+      width: 312px;
       padding: 14px;
       background: #070910;
       color: #f8fafc;
@@ -38,6 +38,38 @@
     }
     .toggle-active { background: #7c3aed; border-color: #a855f7; color: #fff; }
     .toggle-inactive { background: #1e293b; color: #cbd5e1; }
+    .side-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .side-btn {
+      border: 1px solid rgba(255,255,255,0.14);
+      background: #070910;
+      color: #cbd5e1;
+      border-radius: 9px;
+      padding: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .side-btn.active {
+      border-color: #a855f7;
+      background: rgba(124, 58, 237, 0.3);
+      color: #fff;
+    }
+    .notice {
+      border: 1px solid rgba(251, 191, 36, 0.4);
+      background: rgba(245, 158, 11, 0.12);
+      color: #fde68a;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 11px;
+      line-height: 1.4;
+      margin-bottom: 10px;
+      display: none;
+    }
     label {
       display: block;
       font-size: 11px;
@@ -60,13 +92,31 @@
   </style>
 </head>
 <body>
+  <div id="restrictedNotice" class="notice"></div>
+
   <div class="card">
     <div class="row">
       <div>
-        <div class="title">NEXUS Chess Intelligence</div>
-        <div class="sub">Universal Real-Board Assistant</div>
+        <div class="title">NEXUS Brawl</div>
+        <div class="sub">Global Floating Overlay (All Tabs)</div>
       </div>
       <button id="toggleActive" class="toggle-btn toggle-inactive" type="button">INACTIVE</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="title" style="font-size:12px;">Choose Your Side</div>
+      <span id="sideSummary" class="sub" style="margin-top:0;color:#a5f3fc;">No side selected</span>
+    </div>
+    <div class="side-grid">
+      <button class="side-btn" data-side="white" type="button">White</button>
+      <button class="side-btn" data-side="black" type="button">Black</button>
+      <button class="side-btn" data-side="both" type="button">Both</button>
+    </div>
+    <div id="autoPlayRow" class="row" style="margin-top:8px;display:none;">
+      <button id="pauseResumeBtn" class="side-btn" style="flex:1;" type="button">Pause</button>
+      <button id="stopAutoBtn" class="side-btn" style="flex:1;color:#fecdd3;border-color:rgba(251,113,133,0.4);" type="button">Stop</button>
     </div>
   </div>
 
@@ -93,7 +143,7 @@
     <label for="overlayOpacity">Purple Highlight Opacity: <span id="opacityVal">90%</span></label>
     <input id="overlayOpacity" class="range" type="range" min="0.2" max="1" step="0.05" value="0.9" />
 
-    <label for="serverOrigin">NEXUS Engine Server URL</label>
+    <label for="serverOrigin">NEXUS Server URL</label>
     <input id="serverOrigin" type="text" value="http://localhost:3000" />
   </div>
 

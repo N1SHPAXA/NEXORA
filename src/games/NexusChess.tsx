@@ -72,7 +72,6 @@ import {
 } from '../components/chess/ChessAiControlPanel';
 import { pickFallbackAiMove } from '../engine/chessEngine';
 import {
-  doesPlayAsMatchTurn,
   resolveSnipeeBot,
   sampleResponseBudget,
 } from '../engine/snipeePhaseEngine';
@@ -82,17 +81,26 @@ import {
   type PlayAsOption,
 } from '../services/chessAiControlSettings';
 import {
+  activateBrawlAutonomousControl,
   canBoardExecuteAutonomous,
   canSideExecuteAutonomous,
   disconnectBoardController,
   doesControlledSideMatchTurn,
   formatControlledSideLabel,
+  pauseAutonomousControl,
   registerBoardCleanup,
+  resumeAutonomousControl,
   setAutonomousActivityStatus,
   setAutonomousSpeedMs,
   takeBackBoardControl,
   useAutonomousBoardControl,
 } from '../services/autonomousBoardController';
+import {
+  mapBrawlSideToSystemSide,
+  registerLiveNexusBoard,
+  updateLiveNexusBoard,
+} from '../services/brawlBoardAutomation';
+import { getBrawlSettings, updateBrawlSettings } from '../services/brawlPreferences';
 import { AutonomousControlBar } from '../components/AutonomousControlBar';
 import { useChessPreferences } from '../services/chessPreferences';
 import {
@@ -127,12 +135,32 @@ function formatClock(sec: number, untimed = false): string {
   return `${mins}:${String(rem).padStart(2, '0')}`;
 }
 
-const QUICK_BOT_IDS = [
-  'bot_rookie_400',
-  'bot_tactician_1150',
-  'bot_strategist_1800',
-  'bot_void_king_3500',
+const SETUP_TIER_TABS: Array<'All' | 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Master+'> = [
+  'All',
+  'Beginner',
+  'Intermediate',
+  'Advanced',
+  'Expert',
+  'Master+',
 ];
+
+function matchesSetupTierTab(
+  bot: ChessBotProfile,
+  tab: 'All' | 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Master+'
+): boolean {
+  if (tab === 'All') return true;
+  if (tab === 'Beginner') return bot.tier === 'Beginner' || bot.tier === 'Casual';
+  if (tab === 'Master+') {
+    return (
+      bot.tier === 'Master' ||
+      bot.tier === 'Grandmaster' ||
+      bot.tier === 'Elite' ||
+      bot.tier === 'FINAL BOSS' ||
+      bot.tier === 'ULTIMATE'
+    );
+  }
+  return bot.tier === tab;
+}
 
 function rebuildPositionCounts(
   baseState: ChessState,
@@ -272,6 +300,9 @@ export function NexusChess({
     resolve: () => void;
   } | null>(null);
   const prevStartedForDisconnectRef = useRef(started);
+  const [setupTierFilter, setSetupTierFilter] = useState<
+    'All' | 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Master+'
+  >('All');
   const [botSwitcherOpen, setBotSwitcherOpen] = useState(false);
   const [switchTransitionBanner, setSwitchTransitionBanner] = useState<{
     botName: string;
@@ -351,7 +382,6 @@ export function NexusChess({
       started &&
       playMode === 'ai' &&
       selectedBot &&
-      aiControlRef.current.playAs !== 'both' &&
       !(autoCtrl.activeBoardId === boardId && autoCtrl.controlState === 'SYSTEM_CONTROL')
     ) {
       const targetPlayAs: PlayAsOption = defaultPlayerColor === 'w' ? 'black' : 'white';
@@ -399,10 +429,90 @@ export function NexusChess({
       disconnectBoardController(boardId, 'Online PvP active');
     } else if (result) {
       disconnectBoardController(boardId, 'Match completed');
+      const curBrawl = getBrawlSettings();
+      if (curBrawl.autoPlayStatus === 'running' || curBrawl.autoPlayStatus === 'paused') {
+        updateBrawlSettings({ autoPlayStatus: 'idle' });
+      }
     } else if (wasStarted && !started) {
       disconnectBoardController(boardId, 'Returned to setup');
     }
   }, [isOnline, result, started, boardId]);
+
+  const pauseAutoPlaySearchRef = useRef<() => void>(() => {});
+  pauseAutoPlaySearchRef.current = pauseAutoPlaySearch;
+
+  useEffect(() => {
+    if (isOnline) return;
+    const buildPayload = () => ({
+      boardId,
+      boardLabel: defaultBoardLabel,
+      turn: gameState.turn,
+      fen: stateToFen(gameState),
+      started,
+      isOnline: false,
+      result,
+      resultCode,
+      legalMovesCount: (effectiveExperimental
+        ? generateExperimentalMoves(gameState)
+        : generateLegalMoves(gameState)
+      ).length,
+      applySideSelection: (side: 'white' | 'black' | 'both' | null) => {
+        const sysSide = mapBrawlSideToSystemSide(side);
+        if (!sysSide) {
+          pauseAutoPlaySearchRef.current();
+          takeBackBoardControl(boardId);
+          return;
+        }
+        pauseAutoPlaySearchRef.current();
+        if (side === 'white') {
+          setPlayerColor('w');
+          setColorPreference('w');
+        } else if (side === 'black') {
+          setPlayerColor('b');
+          setColorPreference('b');
+        }
+        activateBrawlAutonomousControl(boardId, defaultBoardLabel, sysSide);
+      },
+      pauseAutoPlay: () => {
+        pauseAutoPlaySearchRef.current();
+        pauseAutonomousControl(boardId);
+      },
+      resumeAutoPlay: () => {
+        resumeAutonomousControl(boardId, defaultBoardLabel);
+      },
+      stopAutoPlay: () => {
+        pauseAutoPlaySearchRef.current();
+        takeBackBoardControl(boardId);
+      },
+    });
+
+    const unregister = registerLiveNexusBoard(buildPayload());
+
+    // If user explicitly chose a side and started Brawl before entering this board, honor it immediately
+    const curBrawl = getBrawlSettings();
+    if (
+      curBrawl.active &&
+      curBrawl.autoPlayStatus === 'running' &&
+      curBrawl.sideSelection &&
+      !result
+    ) {
+      const sysSide = mapBrawlSideToSystemSide(curBrawl.sideSelection);
+      if (sysSide) {
+        if (curBrawl.sideSelection === 'white') {
+          setPlayerColor('w');
+          setColorPreference('w');
+        } else if (curBrawl.sideSelection === 'black') {
+          setPlayerColor('b');
+          setColorPreference('b');
+        }
+        activateBrawlAutonomousControl(boardId, defaultBoardLabel, sysSide);
+      }
+    }
+
+    return unregister;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, boardId, defaultBoardLabel]);
+
 
   useEffect(() => {
     const preview = sampleResponseBudget(aiControl.responseTime, () => 0.5);
@@ -681,6 +791,49 @@ export function NexusChess({
     return effectiveExperimental ? generateExperimentalMoves(gameState) : generateLegalMoves(gameState);
   }, [gameState, isInspectingHistory, effectiveExperimental]);
 
+  useEffect(() => {
+    if (isOnline) return;
+    updateLiveNexusBoard({
+      boardId,
+      boardLabel: defaultBoardLabel,
+      turn: gameState.turn,
+      fen: stateToFen(gameState),
+      started,
+      isOnline: false,
+      result,
+      resultCode,
+      legalMovesCount: legalMoves.length,
+      applySideSelection: (side) => {
+        const sysSide = mapBrawlSideToSystemSide(side);
+        if (!sysSide) {
+          pauseAutoPlaySearchRef.current();
+          takeBackBoardControl(boardId);
+          return;
+        }
+        pauseAutoPlaySearchRef.current();
+        if (side === 'white') {
+          setPlayerColor('w');
+          setColorPreference('w');
+        } else if (side === 'black') {
+          setPlayerColor('b');
+          setColorPreference('b');
+        }
+        activateBrawlAutonomousControl(boardId, defaultBoardLabel, sysSide);
+      },
+      pauseAutoPlay: () => {
+        pauseAutoPlaySearchRef.current();
+        pauseAutonomousControl(boardId);
+      },
+      resumeAutoPlay: () => {
+        resumeAutonomousControl(boardId, defaultBoardLabel);
+      },
+      stopAutoPlay: () => {
+        pauseAutoPlaySearchRef.current();
+        takeBackBoardControl(boardId);
+      },
+    });
+  }, [isOnline, boardId, defaultBoardLabel, gameState, started, result, resultCode, legalMoves.length]);
+
   const inCheck = useMemo(() => {
     const counts = countPieces(displayedState.board);
     const turnKings = displayedState.turn === 'w' ? counts.whiteKings : counts.blackKings;
@@ -720,6 +873,12 @@ export function NexusChess({
     setPlayMode(mode);
     setPlayerColor(color);
     if (botToUse !== undefined) setChosenBot(botToUse);
+    if (mode === 'ai' && !isAutonomousActive) {
+      const targetPlayAs: PlayAsOption = color === 'w' ? 'black' : 'white';
+      updateChessAiControlSettings((prev) =>
+        prev.playAs === targetPlayAs ? prev : { ...prev, playAs: targetPlayAs }
+      );
+    }
     setTimePreset(preset);
     setFlippedOverride(false);
     setGameState(init);
@@ -1009,6 +1168,10 @@ export function NexusChess({
     if (isOnline) return;
     pauseAutoPlaySearch();
     takeBackBoardControl(boardId);
+    const curBrawl = getBrawlSettings();
+    if (curBrawl.sideSelection !== null || curBrawl.autoPlayStatus === 'running' || curBrawl.autoPlayStatus === 'paused') {
+      updateBrawlSettings({ sideSelection: null, autoPlayStatus: 'stopped' });
+    }
   }
 
   function handleTakeback() {
@@ -1117,7 +1280,9 @@ export function NexusChess({
     !isOnline &&
     (isAutonomousForThisBoard
       ? doesControlledSideMatchTurn(autoCtrl.controlledSide, gameState.turn)
-      : doesPlayAsMatchTurn(aiControl.playAs, gameState.turn));
+      : playMode === 'ai'
+        ? gameState.turn !== playerColor
+        : false);
   const manualStepPending = manualAiStepNonce > manualAiStepConsumedRef.current;
 
   const wasAutonomousActiveRef = useRef(false);
@@ -1132,13 +1297,17 @@ export function NexusChess({
       }
       if (!started && !isOnline && !result) {
         const finalColor: Color =
-          playMode === 'local'
-            ? 'w'
-            : colorPreference === 'random'
-              ? Math.random() < 0.5
+          autoCtrl.controlledSide === 'white'
+            ? 'b'
+            : autoCtrl.controlledSide === 'black'
+              ? 'w'
+              : playMode === 'local'
                 ? 'w'
-                : 'b'
-              : colorPreference;
+                : colorPreference === 'random'
+                  ? Math.random() < 0.5
+                    ? 'w'
+                    : 'b'
+                  : colorPreference;
         startNewGame(finalColor, chosenBot, playMode, timePreset);
       }
     }
@@ -1183,11 +1352,12 @@ export function NexusChess({
     started &&
     !result &&
     !paused &&
-    isTurnAiSelected &&
     (manualStepPending ||
       (isAutonomousForThisBoard
-        ? isAutonomousActive && canSideExecuteAutonomous(boardId, gameState.turn, autoCtrl.generation)
-        : playMode === 'ai' && aiControl.playAs !== 'both'));
+        ? isTurnAiSelected &&
+          isAutonomousActive &&
+          canSideExecuteAutonomous(boardId, gameState.turn, autoCtrl.generation)
+        : playMode === 'ai' && gameState.turn !== playerColor));
 
   // Native Autonomous Chess Board Control & AI Turn Loop
   useEffect(() => {
@@ -1258,9 +1428,12 @@ export function NexusChess({
       if (!stillAllowed()) return;
       const preExecState = stateRef.current;
       const preExecAuthorized =
-        ctrlGenAtStart !== null
+        preExecState.turn === turnAtStart &&
+        (ctrlGenAtStart !== null
           ? canSideExecuteAutonomous(boardId, preExecState.turn, ctrlGenAtStart)
-          : doesPlayAsMatchTurn(aiControlRef.current.playAs, preExecState.turn);
+          : playMode === 'ai'
+            ? preExecState.turn !== playerColorRef.current
+            : true);
       if (!preExecAuthorized) return;
 
       // Ensure move is legal on current board state
@@ -1306,9 +1479,12 @@ export function NexusChess({
       // Step 4: Execute move through the actual NEXUS chessboard interface
       const latestBeforeCommit = stateRef.current;
       const commitAuthorized =
-        ctrlGenAtStart !== null
+        latestBeforeCommit.turn === turnAtStart &&
+        (ctrlGenAtStart !== null
           ? canSideExecuteAutonomous(boardId, latestBeforeCommit.turn, ctrlGenAtStart)
-          : doesPlayAsMatchTurn(aiControlRef.current.playAs, latestBeforeCommit.turn);
+          : playMode === 'ai'
+            ? latestBeforeCommit.turn !== playerColorRef.current
+            : true);
       if (!commitAuthorized) return;
       if (!stillAllowed()) return;
       const verification = commitMoveRef.current(exactLegal, latestBeforeCommit);
@@ -1546,19 +1722,21 @@ export function NexusChess({
     ? myOnlineColor
     : gameState.turn;
 
-  // During autonomous AI turns, board accepts zero manual interference on authorized turns;
-  // on the opponent's turn (when Play White or Play Black is selected), user can play normally.
+  // During bot calculation or autonomous AI turns, board locks player input so no illegal/double moves occur;
+  // on the human's turn, player moves normally.
   const humanCanMoveNow = isOnline
     ? gameState.turn === myOnlineColor
-    : isAutonomousActive && isTurnAiSelected
+    : aiThinking
       ? false
-      : playMode === 'local' ||
-        aiControl.playAs === 'both' ||
-        isAutonomousPaused ||
-        !isTurnAiSelected;
+      : isAutonomousActive && isTurnAiSelected
+        ? false
+        : playMode === 'local' ||
+          isAutonomousPaused ||
+          !isTurnAiSelected;
 
   function executeMoveChoice(matchingMoves: Move[]) {
     if (matchingMoves.length === 0) return;
+    if (!isOnline && aiThinking) return;
     if (!isOnline && isAutonomousActive && isTurnAiSelected) {
       takeManualControl();
     }
@@ -1580,6 +1758,7 @@ export function NexusChess({
 
   function handleSquareClick(r: number, c: number) {
     if (!started || result || pendingPromo || (paused && !isOnline)) return;
+    if (!isOnline && aiThinking) return;
     if (isInspectingHistory) {
       setViewPly(null);
       return;
@@ -1606,6 +1785,7 @@ export function NexusChess({
 
   function canDragPiece(r: number, c: number): boolean {
     if (!started || result || pendingPromo || isInspectingHistory || (paused && !isOnline)) return false;
+    if (!isOnline && aiThinking) return false;
     if (!humanCanMoveNow || gameState.turn !== activeTurnColor) return false;
     const piece = gameState.board[r][c];
     return Boolean(piece && piece.color === activeTurnColor);
@@ -1621,6 +1801,7 @@ export function NexusChess({
 
   function handleMoveDrop(fr: number, fc: number, tr: number, tc: number) {
     if (!started || result || pendingPromo || isInspectingHistory || (paused && !isOnline)) return;
+    if (!isOnline && aiThinking) return;
     if (!humanCanMoveNow || gameState.turn !== activeTurnColor) return;
     if (fr === tr && fc === tc) return;
     const matchingMoves = legalMoves.filter(
@@ -1814,9 +1995,12 @@ export function NexusChess({
   }
 
   const effectiveViewPly = viewPly ?? timeline.length;
-  const quickBots = useMemo(
-    () => CHESS_BOTS.filter((b) => QUICK_BOT_IDS.includes(b.id)),
-    []
+  const setupBots = useMemo(
+    () =>
+      [...CHESS_BOTS, INFINIT_ENTITY].filter((b) =>
+        matchesSetupTierTab(b, setupTierFilter)
+      ),
+    [setupTierFilter]
   );
 
   const botSwitcherModal = !isOnline ? (
@@ -1963,10 +2147,10 @@ export function NexusChess({
           {/* 2. Bot Opponent + Color */}
           {playMode === 'ai' && (
             <div className="space-y-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Bot Opponent
+                    Stockfish AI Opponents
                   </span>
                   <button
                     type="button"
@@ -1981,11 +2165,50 @@ export function NexusChess({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {(chosenBot && !isInfinitBot(chosenBot) && !QUICK_BOT_IDS.slice(0, 3).includes(chosenBot.id)
-                    ? [INFINIT_ENTITY, chosenBot, ...quickBots.slice(0, 2)]
-                    : [INFINIT_ENTITY, ...quickBots.slice(0, 3)]
-                  ).map((bot) => {
+                {/* Tier Filter Tabs */}
+                <div className="flex flex-wrap gap-1.5">
+                  {SETUP_TIER_TABS.map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setSetupTierFilter(tab)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        setupTierFilter === tab
+                          ? 'border-violet-400 bg-violet-500/25 text-white'
+                          : 'border-white/10 bg-[#070910] text-slate-400 hover:border-white/25 hover:text-slate-200'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Active Bot Summary Banner */}
+                <div className="rounded-xl border border-violet-400/35 bg-[#070910] p-3 flex items-start gap-3">
+                  <BotAvatarSvg bot={activeBotProfile} className="w-11 h-11 shrink-0" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-display text-sm font-extrabold text-white truncate">
+                          {activeBotProfile.name}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-violet-300 tabular-nums">
+                          {formatBotRating(activeBotProfile)}
+                        </span>
+                      </div>
+                      <span className="rounded-md border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                        {activeBotProfile.tier} · {activeBotProfile.style}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      {activeBotProfile.difficultySummary || activeBotProfile.personality}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Real Playable Stockfish Opponents Grid */}
+                <div className="max-h-[210px] overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {setupBots.map((bot) => {
                     const isPicked = activeBotProfile.id === bot.id;
                     const isInf = isInfinitBot(bot);
                     return (
@@ -1993,7 +2216,7 @@ export function NexusChess({
                         key={bot.id}
                         type="button"
                         onClick={() => setChosenBot(bot)}
-                        className={`rounded-xl border p-2.5 text-left flex items-center gap-3 transition-all ${
+                        className={`rounded-xl border p-2.5 text-left flex items-center gap-2.5 transition-all ${
                           isInf
                             ? isPicked
                               ? 'border-violet-400 bg-[#05050A] text-white shadow-[0_0_24px_-8px_rgba(168,85,247,0.85)]'
@@ -2003,18 +2226,21 @@ export function NexusChess({
                               : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
                         }`}
                       >
-                        <BotAvatarSvg bot={bot} className="w-10 h-10 shrink-0" />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                        <BotAvatarSvg bot={bot} className="w-9 h-9 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span className="font-display text-xs font-bold text-white truncate">
                               {bot.name}
                             </span>
-                            <span className="font-mono text-[11px] font-bold text-violet-300 tabular-nums">
+                            <span className="font-mono text-[11px] font-bold text-violet-300 tabular-nums shrink-0">
                               {isInf ? '∞' : bot.rating}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate">
+                          <div className="text-[10px] text-cyan-300/90 truncate">
                             {isInf ? 'UNRATED · MAX ENGINE' : `${bot.tier} · ${bot.style}`}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {bot.difficultySummary || bot.personality}
                           </div>
                         </div>
                       </button>
@@ -2025,7 +2251,7 @@ export function NexusChess({
 
               <div className="space-y-2">
                 <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Play As
+                  Play Side (White vs Bot / Black vs Bot)
                 </span>
                 <div className="grid grid-cols-3 gap-2">
                   <button
@@ -2038,7 +2264,7 @@ export function NexusChess({
                     }`}
                   >
                     <span className="h-3 w-3 rounded-full bg-slate-100 ring-1 ring-white/40" />
-                    <span>White</span>
+                    <span>White vs Bot</span>
                   </button>
                   <button
                     type="button"
@@ -2062,7 +2288,7 @@ export function NexusChess({
                     }`}
                   >
                     <span className="h-3 w-3 rounded-full bg-slate-800 ring-1 ring-white/40" />
-                    <span>Black</span>
+                    <span>Black vs Bot</span>
                   </button>
                 </div>
               </div>
@@ -2155,7 +2381,7 @@ export function NexusChess({
                       ? 'w'
                       : 'b'
                     : colorPreference;
-              if (playMode === 'ai' && aiControl.playAs !== 'both' && !isAutonomousActive) {
+              if (playMode === 'ai' && !isAutonomousActive) {
                 updateChessAiControlSettings((prev) => ({
                   ...prev,
                   playAs: finalColor === 'w' ? 'black' : 'white',
@@ -2272,6 +2498,12 @@ export function NexusChess({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {!isOnline && playMode === 'ai' && topColor !== playerColor && aiThinking && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold text-cyan-200 animate-pulse">
+                <Cpu className="h-3 w-3" />
+                <span>Thinking...</span>
+              </span>
+            )}
             {!isOnline && playMode === 'ai' && topColor !== playerColor && (
               <button
                 type="button"
@@ -2475,6 +2707,12 @@ export function NexusChess({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {!isOnline && playMode === 'ai' && bottomColor !== playerColor && aiThinking && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold text-cyan-200 animate-pulse">
+                <Cpu className="h-3 w-3" />
+                <span>Thinking...</span>
+              </span>
+            )}
             {!isOnline && playMode === 'ai' && bottomColor !== playerColor && (
               <button
                 type="button"
@@ -2588,11 +2826,16 @@ export function NexusChess({
 
         <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#070910] px-3 py-2 text-xs">
           <span className="text-slate-400">Turn</span>
-          <span className="font-semibold text-white">
-            {aiThinking
-              ? `${activeSearchInfo?.botName || activeBotProfile.name} computing...`
-              : `${gameState.turn === 'w' ? 'White' : 'Black'}${isOnline && gameState.turn === myOnlineColor ? ' (Your Move)' : ''}${inCheck ? ' · CHECK' : ''}`}
-          </span>
+          {aiThinking ? (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-300 animate-pulse">
+              <Cpu className="h-3.5 w-3.5" />
+              <span>{activeSearchInfo?.botName || activeBotProfile.name} calculating...</span>
+            </span>
+          ) : (
+            <span className="font-semibold text-white">
+              {`${gameState.turn === 'w' ? 'White' : 'Black'}${isOnline && gameState.turn === myOnlineColor ? ' (Your Move)' : ''}${inCheck ? ' · CHECK' : ''}`}
+            </span>
+          )}
         </div>
 
         {!isOnline && (

@@ -5,18 +5,28 @@ import {
   Bot,
   Clock,
   Crosshair,
+  Download,
   Eye,
+  Globe,
   Lightbulb,
   Monitor,
+  Pause,
+  Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sliders,
   Sparkles,
+  Square,
   Target,
   X,
 } from 'lucide-react';
 import { CHESS_BOTS, INFINIT_ENTITY, formatBotRating, getBotById } from '../../data/chessBots';
+import {
+  formatBrawlSideSummary,
+  useLiveNexusBoard,
+} from '../../services/brawlBoardAutomation';
+import { useExtensionBridgeStatus } from '../../services/brawlExtensionBridge';
 import { clampFloatingCoord, updateBrawlSettings } from '../../services/brawlPreferences';
 import {
   SCREEN_PERMISSION_DISCLOSURE,
@@ -29,13 +39,17 @@ import type {
   BrawlPersonality,
   BrawlScanPhase,
   BrawlSettings,
+  BrawlSideSelection,
   BrawlSuggestion,
   BrawlTimeControlClass,
   DetectedBoardInfo,
 } from '../../types/brawl';
+import type { ChessBotProfile } from '../../types/chess';
+import { BotAvatarSvg } from '../chess/BotAvatarSvg';
 import { NexusMark } from '../NexusLogo';
 
 type SubDrawer = 'none' | 'bot' | 'time' | 'settings';
+type BotTierBucket = 'All' | 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert' | 'Master+';
 
 interface BrawlCompactPanelProps {
   settings: BrawlSettings;
@@ -51,17 +65,53 @@ interface BrawlCompactPanelProps {
   onTogglePickMode: () => void;
   onSelectFeature: (mode: BrawlHighlightMode) => void;
   onSwitchBotQuick: () => void;
+  onChallengeBot?: (bot: ChessBotProfile, color: 'w' | 'b') => void;
+  onLaunchSideMatch?: (side: BrawlSideSelection, bot: ChessBotProfile) => void;
   onRevokeAll: () => void;
 }
 
-const PERSONALITIES: Array<{ id: BrawlPersonality; label: string }> = [
-  { id: 'balanced', label: 'Balanced' },
-  { id: 'aggressive', label: 'Aggressive' },
-  { id: 'defensive', label: 'Defensive' },
-  { id: 'positional', label: 'Positional' },
-  { id: 'tactical', label: 'Tactical' },
-  { id: 'endgame_specialist', label: 'Endgame Specialist' },
+const BOT_TIER_BUCKETS: BotTierBucket[] = [
+  'All',
+  'Beginner',
+  'Intermediate',
+  'Advanced',
+  'Expert',
+  'Master+',
 ];
+
+function matchesTierBucket(bot: ChessBotProfile, bucket: BotTierBucket): boolean {
+  if (bucket === 'All') return true;
+  if (bucket === 'Beginner') return bot.tier === 'Beginner' || bot.tier === 'Casual';
+  if (bucket === 'Master+') {
+    return (
+      bot.tier === 'Master' ||
+      bot.tier === 'Grandmaster' ||
+      bot.tier === 'Elite' ||
+      bot.tier === 'FINAL BOSS' ||
+      bot.tier === 'ULTIMATE'
+    );
+  }
+  return bot.tier === bucket;
+}
+
+function mapBotStyleToEngineMode(style: ChessBotProfile['style']): BrawlPersonality {
+  switch (style) {
+    case 'Aggressive':
+    case 'Gambiteer':
+      return 'aggressive';
+    case 'Tactical':
+      return 'tactical';
+    case 'Positional':
+    case 'Hypermodern':
+      return 'positional';
+    case 'Solid':
+      return 'defensive';
+    case 'Endgame Mastery':
+      return 'endgame_specialist';
+    default:
+      return 'balanced';
+  }
+}
 
 const TIME_CLASSES: Array<{ id: BrawlTimeControlClass; label: string; desc: string }> = [
   { id: 'ultrabullet', label: '<30s', desc: 'Ultra-Fast' },
@@ -95,9 +145,14 @@ export function BrawlCompactPanel({
   onTogglePickMode,
   onSelectFeature,
   onSwitchBotQuick,
+  onChallengeBot,
+  onLaunchSideMatch,
   onRevokeAll,
 }: BrawlCompactPanelProps) {
+  const liveBoard = useLiveNexusBoard();
+  const extBridge = useExtensionBridgeStatus();
   const [drawer, setDrawer] = useState<SubDrawer>('none');
+  const [botTierFilter, setBotTierFilter] = useState<BotTierBucket>('All');
   const [consentRead, setConsentRead] = useState(true);
   const [consentOverlay, setConsentOverlay] = useState(true);
   const [captureError, setCaptureError] = useState<string | null>(null);
@@ -162,12 +217,14 @@ export function BrawlCompactPanel({
     [settings.selectedBotId]
   );
   const allBots = useMemo(() => [...CHESS_BOTS, INFINIT_ENTITY], []);
+  const filteredBots = useMemo(
+    () => allBots.filter((b) => matchesTierBucket(b, botTierFilter)),
+    [allBots, botTierFilter]
+  );
 
   const finalX = dragOverride?.x ?? resolvedPos.x;
   const finalY = dragOverride?.y ?? resolvedPos.y;
   const authorized = settings.permissions.screenReadingGranted;
-  const activePersonalityLabel =
-    PERSONALITIES.find((p) => p.id === settings.personality)?.label || 'Balanced';
 
   const handleGrantAndStart = async (alsoCaptureScreen: boolean) => {
     setCaptureError(null);
@@ -185,6 +242,52 @@ export function BrawlCompactPanel({
       }
     }
   };
+
+  const handleSelectBrawlSide = (side: BrawlSideSelection) => {
+    updateBrawlSettings({
+      sideSelection: side,
+      autoPlayStatus: 'running',
+    });
+    if (liveBoard && !liveBoard.isOnline && !liveBoard.result) {
+      liveBoard.applySideSelection(side);
+    }
+  };
+
+  const handlePauseResumeBrawl = () => {
+    if (!settings.sideSelection) return;
+    if (settings.autoPlayStatus === 'running') {
+      updateBrawlSettings({ autoPlayStatus: 'paused' });
+      liveBoard?.pauseAutoPlay();
+    } else if (settings.autoPlayStatus === 'paused') {
+      updateBrawlSettings({ autoPlayStatus: 'running' });
+      if (liveBoard && !liveBoard.isOnline && !liveBoard.result) {
+        liveBoard.resumeAutoPlay();
+      }
+    } else {
+      updateBrawlSettings({ autoPlayStatus: 'running' });
+      if (liveBoard && !liveBoard.isOnline && !liveBoard.result) {
+        liveBoard.applySideSelection(settings.sideSelection);
+      }
+    }
+  };
+
+  const handleStopBrawlAutoPlay = () => {
+    updateBrawlSettings({
+      sideSelection: null,
+      autoPlayStatus: 'stopped',
+    });
+    liveBoard?.stopAutoPlay();
+  };
+
+  const turnDisplayLabel = liveBoard
+    ? liveBoard.result
+      ? `Game Over · ${liveBoard.result}`
+      : `${liveBoard.turn === 'w' ? 'White' : 'Black'} to move`
+    : detectedBoard
+      ? detectedBoard.legalMovesCount === 0
+        ? 'Game Over · No legal moves'
+        : `${detectedBoard.turn === 'w' ? 'White' : 'Black'} to move`
+      : 'No active board on screen';
 
   return (
     <aside
@@ -214,14 +317,16 @@ export function BrawlCompactPanel({
           <NexusMark size="sm" animated />
           <div className="min-w-0">
             <div className="text-xs font-bold tracking-wide text-white truncate">
-              NEXUS Chess Assistant
+              NEXUS Brawl
             </div>
             <div className="text-[11px] text-slate-400 truncate">
-              {authorized
-                ? detectedBoard
-                  ? `${detectedBoard.label} · ${detectedBoard.confidence}% sync`
-                  : 'Waiting for chessboard'
-                : 'Permission required'}
+              {liveBoard
+                ? `${liveBoard.boardLabel} · ${turnDisplayLabel}`
+                : authorized
+                  ? detectedBoard
+                    ? `${detectedBoard.label} · ${detectedBoard.confidence}% sync`
+                    : 'Waiting for chessboard'
+                  : 'Choose side or grant board access'}
             </div>
           </div>
         </div>
@@ -236,6 +341,114 @@ export function BrawlCompactPanel({
       </header>
 
       <div className="p-3.5 space-y-3 max-h-[75vh] overflow-y-auto">
+        {/* 0. CHOOSE YOUR SIDE & AUTOMATIC SYSTEM PLAY */}
+        <div className="rounded-xl border border-violet-400/30 bg-[#070A12] p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-white">Choose Your Side</span>
+            <span
+              className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                settings.autoPlayStatus === 'running' && settings.sideSelection
+                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                  : settings.autoPlayStatus === 'paused' && settings.sideSelection
+                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                    : 'border-white/15 bg-white/5 text-slate-300'
+              }`}
+            >
+              {settings.autoPlayStatus === 'running' && settings.sideSelection
+                ? 'AUTO-PLAY'
+                : settings.autoPlayStatus === 'paused' && settings.sideSelection
+                  ? 'PAUSED'
+                  : settings.sideSelection
+                    ? 'READY'
+                    : 'MANUAL'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Choose Your Side">
+            {(
+              [
+                { id: 'white', label: 'White', dot: 'bg-slate-100', tip: 'You play White · System plays Black' },
+                { id: 'black', label: 'Black', dot: 'bg-slate-800', tip: 'You play Black · System plays White' },
+                { id: 'both', label: 'Both', dot: 'bg-gradient-to-r from-slate-100 to-slate-800', tip: 'System controls Both Sides' },
+              ] as const
+            ).map((opt) => {
+              const selected = settings.sideSelection === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  title={opt.tip}
+                  data-brawl-panel-side={opt.id}
+                  onClick={() => handleSelectBrawlSide(opt.id)}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-bold whitespace-nowrap transition-colors ${
+                    selected
+                      ? 'border-violet-400 bg-violet-600/30 text-white shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
+                      : 'border-white/10 bg-[#101320] text-slate-300 hover:border-violet-400/45 hover:text-white'
+                  }`}
+                >
+                  <span className={`h-2.5 w-2.5 rounded-full ring-1 ring-white/40 ${opt.dot}`} />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-cyan-200 font-semibold truncate">
+              {formatBrawlSideSummary(settings.sideSelection)}
+            </span>
+            <span className="font-mono text-[10px] text-slate-300 shrink-0">
+              {turnDisplayLabel}
+            </span>
+          </div>
+
+          {settings.sideSelection && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={handlePauseResumeBrawl}
+                className={`flex-1 inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                  settings.autoPlayStatus === 'running'
+                    ? 'border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-100'
+                    : 'border-emerald-400/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100'
+                }`}
+              >
+                {settings.autoPlayStatus === 'running' ? (
+                  <>
+                    <Pause className="h-3 w-3" />
+                    <span>Pause</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3 w-3 fill-current" />
+                    <span>Resume</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleStopBrawlAutoPlay}
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl border border-rose-400/45 bg-rose-500/15 hover:bg-rose-500/25 px-2.5 py-1.5 text-[11px] font-bold text-rose-100 whitespace-nowrap transition-colors"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop</span>
+              </button>
+              {!liveBoard && onLaunchSideMatch && (
+                <button
+                  type="button"
+                  onClick={() => onLaunchSideMatch(settings.sideSelection!, activeBot)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-bold text-white whitespace-nowrap transition-colors"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Play Match in Chess Void</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* 1. PERMISSION-FIRST CONSENT GATE */}
         {!authorized ? (
           <div className="space-y-3">
@@ -443,7 +656,7 @@ export function BrawlCompactPanel({
               <button
                 type="button"
                 onClick={onSwitchBotQuick}
-                title="Switch bot personality immediately without rescanning"
+                title="Cycle playable Stockfish AI opponent"
                 className="flex flex-col items-center justify-center gap-1 rounded-xl border border-white/10 bg-[#070A12] px-2 py-2 text-[11px] font-medium text-slate-300 hover:border-violet-400/45 hover:text-white whitespace-nowrap transition-colors"
               >
                 <ArrowLeftRight className="h-3.5 w-3.5 text-violet-300" />
@@ -482,7 +695,7 @@ export function BrawlCompactPanel({
               <div className="border-t border-white/10 pt-2.5 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                   <span className="truncate">
-                    {activeBot.name} · {activePersonalityLabel}
+                    {activeBot.name} · {activeBot.tier} · {formatBotRating(activeBot)}
                   </span>
                   <span className="font-mono tabular-nums shrink-0">
                     {settings.timeControlClass} · {settings.responseBudgetMs}ms cap
@@ -538,38 +751,107 @@ export function BrawlCompactPanel({
             {/* 5. COMPACT INLINE DRAWERS (BOT / TIME / SETTINGS) */}
             {drawer === 'bot' && (
               <div className="border-t border-white/10 pt-2.5 space-y-2.5">
-                <div className="text-xs font-semibold text-white">Bot Personality</div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {PERSONALITIES.map((p) => (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-white">
+                    Chess AI Opponents (Stockfish)
+                  </div>
+                  <span className="font-mono text-[10px] text-violet-300">
+                    {activeBot.name} · {formatBotRating(activeBot)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1">
+                  {BOT_TIER_BUCKETS.map((bucket) => (
                     <button
-                      key={p.id}
+                      key={bucket}
                       type="button"
-                      onClick={() => updateBrawlSettings({ personality: p.id })}
-                      className={`rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-medium whitespace-nowrap transition-colors ${
-                        settings.personality === p.id
-                          ? 'border-violet-400 bg-violet-600/25 text-white'
+                      onClick={() => setBotTierFilter(bucket)}
+                      className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors ${
+                        botTierFilter === bucket
+                          ? 'border-violet-400 bg-violet-600/30 text-white'
                           : 'border-white/10 bg-[#070A12] text-slate-300 hover:border-white/25'
                       }`}
                     >
-                      {p.label}
+                      {bucket}
                     </button>
                   ))}
                 </div>
-                <div className="space-y-1">
-                  <label className="block text-[11px] text-slate-400">
-                    Active Engine Profile (switches without rescanning)
-                  </label>
-                  <select
-                    value={settings.selectedBotId}
-                    onChange={(e) => updateBrawlSettings({ selectedBotId: e.target.value })}
-                    className="w-full rounded-lg border border-white/15 bg-[#070A12] px-2.5 py-1.5 text-xs text-white"
-                  >
-                    {allBots.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({formatBotRating(b)})
-                      </option>
-                    ))}
-                  </select>
+
+                <div className="max-h-[220px] overflow-y-auto space-y-1.5 pr-0.5">
+                  {filteredBots.map((bot) => {
+                    const selected = settings.selectedBotId === bot.id;
+                    return (
+                      <div
+                        key={bot.id}
+                        className={`rounded-xl border p-2 transition-colors ${
+                          selected
+                            ? 'border-violet-400 bg-violet-600/20'
+                            : 'border-white/10 bg-[#070A12] hover:border-white/25'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateBrawlSettings({
+                              selectedBotId: bot.id,
+                              personality: mapBotStyleToEngineMode(bot.style),
+                            })
+                          }
+                          className="w-full flex items-center gap-2.5 text-left"
+                        >
+                          <BotAvatarSvg bot={bot} className="w-8 h-8 shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs font-bold text-white truncate">
+                                {bot.name}
+                              </span>
+                              <span className="font-mono text-[10px] font-bold text-violet-300 shrink-0">
+                                {formatBotRating(bot)}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-cyan-300 truncate">
+                              {bot.tier} · {bot.style}
+                            </div>
+                            <p className="text-[10px] text-slate-400 line-clamp-1">
+                              {bot.difficultySummary || bot.personality}
+                            </p>
+                          </div>
+                        </button>
+                        {onChallengeBot && (
+                          <div className="mt-1.5 flex items-center gap-1.5 pl-10">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateBrawlSettings({
+                                  selectedBotId: bot.id,
+                                  personality: mapBotStyleToEngineMode(bot.style),
+                                  panelOpen: false,
+                                });
+                                onChallengeBot(bot, 'w');
+                              }}
+                              className="flex-1 rounded-md border border-white/15 bg-white/10 hover:bg-violet-600 hover:border-violet-400 px-2 py-1 text-[10px] font-bold text-white transition-colors"
+                            >
+                              Play White
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateBrawlSettings({
+                                  selectedBotId: bot.id,
+                                  personality: mapBotStyleToEngineMode(bot.style),
+                                  panelOpen: false,
+                                });
+                                onChallengeBot(bot, 'b');
+                              }}
+                              className="flex-1 rounded-md border border-white/15 bg-[#121626] hover:bg-violet-600 hover:border-violet-400 px-2 py-1 text-[10px] font-bold text-slate-200 hover:text-white transition-colors"
+                            >
+                              Play Black
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -744,6 +1026,30 @@ export function BrawlCompactPanel({
             )}
           </>
         )}
+
+        {/* Global Cross-Tab Browser Extension Bar */}
+        <div className="border-t border-white/10 pt-2.5 flex items-center justify-between gap-2 text-[11px]">
+          {extBridge.connected ? (
+            <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Global Overlay Connected (All Tabs)</span>
+            </span>
+          ) : (
+            <>
+              <span className="text-slate-400 truncate" title="Load unpacked in chrome://extensions for Facebook, YouTube, Google & all sites">
+                Global Overlay (All Websites)
+              </span>
+              <a
+                href="/api/brawl/extension-bundle.zip"
+                download="nexus-brawl-extension.zip"
+                className="inline-flex items-center gap-1 rounded-xl border border-violet-400/45 bg-violet-600/20 hover:bg-violet-600/35 px-2.5 py-1 text-[11px] font-bold text-violet-100 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Download className="h-3 w-3" />
+                <span>Install Extension</span>
+              </a>
+            </>
+          )}
+        </div>
       </div>
     </aside>
   );

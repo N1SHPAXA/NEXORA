@@ -1,11 +1,11 @@
-# NEXUS — Universal Screen Chess Intelligence (Manifest V3)
+# NEXUS BRAWL — Global Floating Chess Assistant (Manifest V3)
 
-Permission-first floating chess assistant and real-board transparent purple square highlighter across Chess.com, Lichess, Facebook, and supported web chessboards.
+Global floating NEXUS Brawl button, side-selection assistant, and transparent purple square highlighter across all websites and browser tabs (Facebook, YouTube, Google, Chess.com, Lichess, and NEXUS).
 
 ## Features
 
-- **Zero Duplicate Chessboard**: Renders only compact floating controls and transparent purple square overlays directly over the real chessboard.
-- **Permission-First**: Requests explicit screen-reading and overlay permission before scanning.
-- **Discovery Confirmation**: Prompts *"Is this the board we're going to crush?"* (*"Yes, scan it."* / *"Not now."*) before scanning.
-- **5-Second Continuous Long-Press Dismissal**: Holding the floating NEXUS button for 5 seconds cleanly deactivates the assistant, removes overlays, stops observers, and restores the original page.
-- **Fair-Play Compliance**: Automatically pauses live overlays and hints during live online PvP matches; never modifies host game logic or automates moves.
+- **Global Cross-Tab Floating Button**: Appears across open browser tabs and websites when Brawl is activated in NEXUS or in the extension popup, and disappears everywhere when deactivated.
+- **Draggable & Non-Blocking**: Fixed-position Shadow DOM overlay (`z-index: 2147483647`) that never blocks host webpage interactions, with persisted screen coordinates.
+- **Side Selection & Turn Awareness**: Choose **White** (system plays Black), **Black** (system plays White), or **Both** (system controls both sides), with Pause/Resume/Stop controls synced directly with NEXUS.
+- **Permission-First & Fair-Play Compliant**: Never automates or reveals best moves on live PvP boards; respects explicit permission and browser security boundaries (`chrome://` internal pages).
+- **5-Second Continuous Long-Press Dismissal**: Holding the floating NEXUS button for 5 seconds cleanly deactivates Brawl everywhere.

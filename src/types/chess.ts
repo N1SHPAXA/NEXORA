@@ -102,7 +102,7 @@ export type BotPlayStyle =
   | 'Tactical'
   | 'Positional'
   | 'Gambiteer'
-  | 'Endgame Specialist'
+  | 'Endgame Mastery'
   | 'Solid'
   | 'Hypermodern'
   | 'Omniscient';

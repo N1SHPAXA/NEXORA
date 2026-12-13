@@ -295,7 +295,7 @@ class StockfishService {
   public async getBotMove(
     fen: string,
     bot: ChessBotProfile,
-    playedMovesUci: string[] = [],
+    _playedMovesUci: string[] = [],
     options?: {
       isCustomStart?: boolean;
       targetResponseMs?: number;
@@ -404,39 +404,7 @@ class StockfishService {
       }
     }
 
-    // 1. Opening repertoire probe for early moves from standard starting setup only
-    if (
-      !options?.isCustomStart &&
-      !(bot.isInfinit || bot.id === 'bot_infinit') &&
-      playedMovesUci.length < 10 &&
-      bot.preferredOpenings.length > 0 &&
-      Math.random() < 0.85
-    ) {
-      const candidates: string[] = [];
-      for (const line of bot.preferredOpenings) {
-        const tokens = line.trim().split(/\s+/);
-        if (playedMovesUci.length >= tokens.length) continue;
-        let matches = true;
-        for (let i = 0; i < playedMovesUci.length; i++) {
-          if (tokens[i] !== playedMovesUci[i]) {
-            matches = false;
-            break;
-          }
-        }
-        if (matches) {
-          const nextUci = tokens[playedMovesUci.length];
-          if (parseUciMove(st, nextUci)) {
-            candidates.push(nextUci);
-          }
-        }
-      }
-      if (candidates.length > 0) {
-        const picked = candidates[Math.floor(Math.random() * candidates.length)];
-        return { uci: picked, evalCp: null, source: 'book', elapsedMs: getElapsed() };
-      }
-    }
-
-    // 2. Calibrated Stockfish search with strict response-time deadline
+    // 1. Calibrated Stockfish search with strict response-time deadline
     const searchMovetimeMs =
       budgetMs !== null
         ? Math.max(35, Math.floor(budgetMs * 0.8))

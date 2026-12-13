@@ -18,9 +18,20 @@ import type {
   InfinitSearchSnapshot,
 } from '../types/chess';
 
+interface WorkerSearchResult {
+  bestMove: string | null;
+  scoreCp: number | null;
+  mateIn: number | null;
+  depth: number;
+  nps: number;
+  nodes: number;
+  bestLineSan: string[];
+  aborted?: boolean;
+}
+
 interface WorkerSearchJob {
   lines: Map<number, { multipv: number; depth: number; scoreType: 'cp' | 'mate'; scoreValue: number; pv: string[] }>;
-  resolve: (res: { bestMove: string | null; scoreCp: number | null; mateIn: number | null; depth: number; nps: number; nodes: number; bestLineSan: string[]; aborted?: boolean }) => void;
+  resolve: (res: WorkerSearchResult) => void;
   reject: (err: Error) => void;
   timeoutId: number;
   state: ChessState;
@@ -32,16 +43,26 @@ class IndependentStockfishWorkerSlot {
   private initPromise: Promise<void> | null = null;
   private readyResolvers: Array<() => void> = [];
   private activeJob: WorkerSearchJob | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
   private epoch = 0;
-  private broken = false;
+  private unavailable = false;
   private lastOptionsSignature: string | null = null;
 
   public prewarm(): void {
     void this.ensureWorker().catch(() => {});
   }
 
+  private runSerialized<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(task, task);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
   private ensureWorker(): Promise<void> {
-    if (typeof window === 'undefined' || typeof Worker === 'undefined' || this.broken) {
+    if (typeof window === 'undefined' || typeof Worker === 'undefined' || this.unavailable) {
       return Promise.reject(new Error('Web Worker unavailable'));
     }
     if (this.initPromise) return this.initPromise;
@@ -55,10 +76,9 @@ class IndependentStockfishWorkerSlot {
         const failTimer = window.setTimeout(() => {
           if (!uciOk) {
             this.resetWorker();
-            this.broken = true;
             reject(new Error('Stockfish worker boot timed out'));
           }
-        }, 3500);
+        }, 8000);
 
         w.onmessage = (ev: MessageEvent<string>) => {
           const raw = typeof ev.data === 'string' ? ev.data : String(ev.data || '');
@@ -94,7 +114,7 @@ class IndependentStockfishWorkerSlot {
 
         w.postMessage('uci');
       } catch (err) {
-        this.broken = true;
+        this.unavailable = true;
         this.initPromise = null;
         reject(err instanceof Error ? err : new Error('Worker creation failed'));
       }
@@ -103,15 +123,23 @@ class IndependentStockfishWorkerSlot {
     return this.initPromise;
   }
 
-  private waitReady(): Promise<void> {
-    if (!this.worker) return Promise.reject(new Error('Worker missing'));
-    return new Promise<void>((resolve) => {
-      const guard = window.setTimeout(resolve, 4000);
-      this.readyResolvers.push(() => {
+  private waitReady(timeoutMs = 1500): Promise<boolean> {
+    if (!this.worker) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
         window.clearTimeout(guard);
-        resolve();
-      });
-      this.worker?.postMessage('isready');
+        resolve(ok);
+      };
+      const guard = window.setTimeout(() => finish(false), timeoutMs);
+      this.readyResolvers.push(() => finish(true));
+      try {
+        this.worker?.postMessage('isready');
+      } catch {
+        finish(false);
+      }
     });
   }
 
@@ -184,8 +212,27 @@ class IndependentStockfishWorkerSlot {
 
   public stop() {
     this.epoch += 1;
-    if (this.worker && this.activeJob) {
-      this.worker.postMessage('stop');
+    const job = this.activeJob;
+    if (job) {
+      this.activeJob = null;
+      window.clearTimeout(job.timeoutId);
+      if (this.worker) {
+        try {
+          this.worker.postMessage('stop');
+        } catch {
+          // ignore
+        }
+      }
+      job.resolve({
+        bestMove: null,
+        scoreCp: null,
+        mateIn: null,
+        depth: 0,
+        nps: 0,
+        nodes: 0,
+        bestLineSan: [],
+        aborted: true,
+      });
     }
   }
 
@@ -209,12 +256,23 @@ class IndependentStockfishWorkerSlot {
     this.readyResolvers = [];
     this.lastOptionsSignature = null;
     if (this.activeJob) {
-      window.clearTimeout(this.activeJob.timeoutId);
+      const pending = this.activeJob;
       this.activeJob = null;
+      window.clearTimeout(pending.timeoutId);
+      pending.resolve({
+        bestMove: null,
+        scoreCp: null,
+        mateIn: null,
+        depth: 0,
+        nps: 0,
+        nodes: 0,
+        bestLineSan: [],
+        aborted: true,
+      });
     }
   }
 
-  public async search(params: {
+  public search(params: {
     fen: string;
     skillLevel: number;
     limitStrength: boolean;
@@ -222,68 +280,100 @@ class IndependentStockfishWorkerSlot {
     movetimeMs: number;
     maxDepth?: number;
     multiPv?: number;
-  }): Promise<{
-    bestMove: string | null;
-    scoreCp: number | null;
-    mateIn: number | null;
-    depth: number;
-    nps: number;
-    nodes: number;
-    bestLineSan: string[];
-    aborted?: boolean;
-  }> {
+  }): Promise<WorkerSearchResult> {
     const myEpoch = ++this.epoch;
-    const state = fenToState(params.fen);
-    if (!state) throw new Error('Invalid FEN position.');
-
-    await this.ensureWorker();
-    if (myEpoch !== this.epoch || !this.worker) {
-      return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
-    }
-
-    const w = this.worker;
     if (this.activeJob) {
-      w.postMessage('stop');
-    }
-    const multiPv = Math.max(1, Math.min(4, params.multiPv ?? 1));
-    const skillLevel = Math.max(0, Math.min(20, params.skillLevel));
-    const uciElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
-    const optionsSignature = `${multiPv}|${skillLevel}|${params.limitStrength}|${params.limitStrength ? uciElo : 0}`;
-    if (optionsSignature !== this.lastOptionsSignature) {
-      w.postMessage(`setoption name MultiPV value ${multiPv}`);
-      w.postMessage(`setoption name Skill Level value ${skillLevel}`);
-      w.postMessage(`setoption name UCI_LimitStrength value ${params.limitStrength ? 'true' : 'false'}`);
-      if (params.limitStrength) {
-        w.postMessage(`setoption name UCI_Elo value ${uciElo}`);
+      const staleJob = this.activeJob;
+      this.activeJob = null;
+      window.clearTimeout(staleJob.timeoutId);
+      if (this.worker) {
+        try {
+          this.worker.postMessage('stop');
+        } catch {
+          // ignore
+        }
       }
-      await this.waitReady();
-      this.lastOptionsSignature = optionsSignature;
+      staleJob.resolve({
+        bestMove: null,
+        scoreCp: null,
+        mateIn: null,
+        depth: 0,
+        nps: 0,
+        nodes: 0,
+        bestLineSan: [],
+        aborted: true,
+      });
     }
 
-    if (myEpoch !== this.epoch) {
-      return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
-    }
-
-    return new Promise((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
-        if (this.activeJob) w.postMessage('stop');
-      }, params.movetimeMs + 1800);
-
-      this.activeJob = {
-        lines: new Map(),
-        resolve,
-        reject,
-        timeoutId,
-        state,
-        epoch: myEpoch,
-      };
-
-      w.postMessage(`position fen ${params.fen}`);
-      if (params.maxDepth && params.maxDepth > 0) {
-        w.postMessage(`go depth ${params.maxDepth} movetime ${params.movetimeMs}`);
-      } else {
-        w.postMessage(`go movetime ${params.movetimeMs}`);
+    return this.runSerialized(async (): Promise<WorkerSearchResult> => {
+      if (myEpoch !== this.epoch) {
+        return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
       }
+      const state = fenToState(params.fen);
+      if (!state) throw new Error('Invalid FEN position.');
+
+      await this.ensureWorker();
+      if (myEpoch !== this.epoch || !this.worker) {
+        return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
+      }
+
+      // Ensure any prior 'stop' bestmove has flushed cleanly before starting new position/go
+      const synced = await this.waitReady(900);
+      if (!synced) {
+        this.resetWorker();
+        await this.ensureWorker();
+      }
+      if (myEpoch !== this.epoch || !this.worker) {
+        return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
+      }
+
+      const w = this.worker;
+      const multiPv = Math.max(1, Math.min(4, params.multiPv ?? 1));
+      const skillLevel = Math.max(0, Math.min(20, params.skillLevel));
+      const uciElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
+      const optionsSignature = `${multiPv}|${skillLevel}|${params.limitStrength}|${params.limitStrength ? uciElo : 0}`;
+      if (optionsSignature !== this.lastOptionsSignature) {
+        w.postMessage(`setoption name MultiPV value ${multiPv}`);
+        w.postMessage(`setoption name Skill Level value ${skillLevel}`);
+        w.postMessage(`setoption name UCI_LimitStrength value ${params.limitStrength ? 'true' : 'false'}`);
+        if (params.limitStrength) {
+          w.postMessage(`setoption name UCI_Elo value ${uciElo}`);
+        }
+        await this.waitReady(1200);
+        this.lastOptionsSignature = optionsSignature;
+      }
+
+      if (myEpoch !== this.epoch || !this.worker) {
+        return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
+      }
+
+      return new Promise<WorkerSearchResult>((resolve, reject) => {
+        const timeoutId = window.setTimeout(() => {
+          if (this.activeJob && this.activeJob.epoch === myEpoch) {
+            try {
+              w.postMessage('stop');
+            } catch {
+              // ignore
+            }
+          }
+        }, params.movetimeMs + 1600);
+
+        this.activeJob = {
+          lines: new Map(),
+          resolve,
+          reject,
+          timeoutId,
+          state,
+          epoch: myEpoch,
+        };
+
+        w.postMessage(`position fen ${params.fen}`);
+        if (params.maxDepth && params.maxDepth > 0) {
+          w.postMessage(`go depth ${params.maxDepth} movetime ${params.movetimeMs}`);
+        } else {
+          w.postMessage(`go movetime ${params.movetimeMs}`);
+        }
+      });
     });
   }
 }
@@ -401,13 +491,15 @@ class BrawlEngineOrchestrator {
     sideConfig: BrawlSideConfig;
     opponentIsInfinit: boolean;
     fen: string;
+    state?: ChessState;
+    legalMoves?: Move[];
     moveHistoryUci: string[];
     capabilities: InfinitCapabilities | null;
     onProgress?: (snap: Partial<InfinitSearchSnapshot>) => void;
   }): Promise<BrawlMoveSearchOutcome> {
-    const state = fenToState(params.fen);
+    const state = params.state || fenToState(params.fen);
     if (!state) throw new Error('Invalid game state FEN.');
-    const legal = generateLegalMoves(state);
+    const legal = params.legalMoves || generateLegalMoves(state);
     if (legal.length === 0) throw new Error('No legal moves available.');
 
     const mySideEpoch = this.sideEpochs[params.side];
@@ -419,109 +511,133 @@ class BrawlEngineOrchestrator {
 
     const bot = params.sideConfig.bot;
     const isInf = isInfinitBot(bot);
+    const isInstantBudget = params.sideConfig.thinkTimeMs <= 60;
 
-    // 1. If INFINIT, run independent server-side slot ('brawl_w' or 'brawl_b')
+    // 1. If INFINIT, use independent server-side slot ('brawl_w' or 'brawl_b') except in Instant mode where local unrestricted worker eliminates network roundtrip latency
     if (isInf) {
-      const slot = params.side === 'w' ? 'brawl_w' : 'brawl_b';
-      const maxThreads = params.capabilities?.safeMaxThreads || 2;
-      const equalThreads = params.opponentIsInfinit
-        ? Math.max(1, Math.floor(maxThreads / 2))
-        : params.sideConfig.threads || params.capabilities?.recommendedThreads || 4;
-      const equalHash = params.opponentIsInfinit
-        ? Math.min(params.sideConfig.hashMb || 192, 192)
-        : params.sideConfig.hashMb || params.capabilities?.recommendedHashMb || 256;
+      if (!isInstantBudget) {
+        const slot = params.side === 'w' ? 'brawl_w' : 'brawl_b';
+        const maxThreads = params.capabilities?.safeMaxThreads || 2;
+        const equalThreads = params.opponentIsInfinit
+          ? Math.max(1, Math.floor(maxThreads / 2))
+          : params.sideConfig.threads || params.capabilities?.recommendedThreads || 4;
+        const equalHash = params.opponentIsInfinit
+          ? Math.min(params.sideConfig.hashMb || 192, 192)
+          : params.sideConfig.hashMb || params.capabilities?.recommendedHashMb || 256;
 
-      const searchId = `brawl_${slot}_${Date.now()}`;
-      this.sideSearchIds[params.side] = searchId;
-      const ac = new AbortController();
-      this.sideAbortControllers[params.side] = ac;
+        const searchId = `brawl_${slot}_${Date.now()}`;
+        this.sideSearchIds[params.side] = searchId;
+        const ac = new AbortController();
+        this.sideAbortControllers[params.side] = ac;
 
-      try {
-        const stream = stockfishService.streamInfinitSearch({
-          fen: params.fen,
-          movetimeMs: params.sideConfig.thinkTimeMs,
-          maxDepth: params.sideConfig.maxDepth,
-          multiPv: 1,
-          threads: equalThreads,
-          hashMb: equalHash,
-          slot,
-          signal: ac.signal,
-          onProgress: (s) => {
-            if (mySideEpoch === this.sideEpochs[params.side]) {
-              params.onProgress?.(s);
-            }
-          },
-        });
-        const snap = await stream.promise;
+        try {
+          const stream = stockfishService.streamInfinitSearch({
+            fen: params.fen,
+            movetimeMs: params.sideConfig.thinkTimeMs,
+            maxDepth: params.sideConfig.maxDepth,
+            multiPv: 1,
+            threads: equalThreads,
+            hashMb: equalHash,
+            slot,
+            signal: ac.signal,
+            onProgress: (s) => {
+              if (mySideEpoch === this.sideEpochs[params.side]) {
+                params.onProgress?.(s);
+              }
+            },
+          });
+          const snap = await stream.promise;
 
-        if (this.sideAbortControllers[params.side] === ac) {
-          this.sideAbortControllers[params.side] = null;
-        }
-        if (this.sideSearchIds[params.side] === searchId) {
-          this.sideSearchIds[params.side] = null;
-        }
-        ensureNotCancelled();
-        if (snap.cancelled || ac.signal.aborted) {
-          throw new Error('Battle paused or stopped');
-        }
-
-        if (snap.bestMoveUci) {
-          const parsed = parseUciMove(state, snap.bestMoveUci);
-          if (parsed) {
-            return {
-              move: parsed,
-              uci: moveToUci(parsed),
-              scoreCp: snap.scoreCp,
-              mateIn: snap.mateIn,
-              depth: snap.depth,
-              nodes: snap.nodes,
-              nps: snap.nps,
-              bestLineSan: snap.lines[0]?.pvSan || [],
-              source: snap.source === 'server-infinit' ? 'server-infinit' : 'worker-stockfish',
-            };
+          if (this.sideAbortControllers[params.side] === ac) {
+            this.sideAbortControllers[params.side] = null;
           }
+          if (this.sideSearchIds[params.side] === searchId) {
+            this.sideSearchIds[params.side] = null;
+          }
+          ensureNotCancelled();
+          if (snap.cancelled || ac.signal.aborted) {
+            throw new Error('Battle paused or stopped');
+          }
+
+          if (snap.bestMoveUci) {
+            const parsed = parseUciMove(state, snap.bestMoveUci);
+            if (parsed) {
+              return {
+                move: parsed,
+                uci: moveToUci(parsed),
+                scoreCp: snap.scoreCp,
+                mateIn: snap.mateIn,
+                depth: snap.depth,
+                nodes: snap.nodes,
+                nps: snap.nps,
+                bestLineSan: snap.lines[0]?.pvSan || [],
+                source: snap.source === 'server-infinit' ? 'server-infinit' : 'worker-stockfish',
+              };
+            }
+          }
+        } catch (err) {
+          if (this.sideAbortControllers[params.side] === ac) {
+            this.sideAbortControllers[params.side] = null;
+          }
+          if (this.sideSearchIds[params.side] === searchId) {
+            this.sideSearchIds[params.side] = null;
+          }
+          if (ac.signal.aborted || mySideEpoch !== this.sideEpochs[params.side]) {
+            throw new Error('Battle paused or stopped');
+          }
+          // Fallback smoothly to unrestricted local slot worker if server SSE disconnected
+          void err;
         }
-      } catch (err) {
-        if (this.sideAbortControllers[params.side] === ac) {
-          this.sideAbortControllers[params.side] = null;
-        }
-        if (this.sideSearchIds[params.side] === searchId) {
-          this.sideSearchIds[params.side] = null;
-        }
-        if (ac.signal.aborted || mySideEpoch !== this.sideEpochs[params.side]) {
-          throw new Error('Battle paused or stopped');
-        }
-        // Fallback smoothly to unrestricted local slot worker if server SSE disconnected
-        void err;
       }
 
       ensureNotCancelled();
       const fallbackSlot = params.side === 'w' ? this.whiteSlot : this.blackSlot;
-      const localRes = await fallbackSlot.search({
-        fen: params.fen,
-        skillLevel: 20,
-        limitStrength: false,
-        uciElo: 3500,
-        movetimeMs: params.sideConfig.thinkTimeMs,
-        maxDepth: params.sideConfig.maxDepth || 18,
-      });
-      ensureNotCancelled();
-      if (localRes.aborted) {
-        throw new Error('Battle paused or stopped');
+      try {
+        const localRes = await fallbackSlot.search({
+          fen: params.fen,
+          skillLevel: 20,
+          limitStrength: false,
+          uciElo: 3500,
+          movetimeMs: params.sideConfig.thinkTimeMs,
+          maxDepth: params.sideConfig.maxDepth || 18,
+        });
+        ensureNotCancelled();
+        if (localRes.aborted) {
+          throw new Error('Battle paused or stopped');
+        }
+        const parsed = localRes.bestMove ? parseUciMove(state, localRes.bestMove) : null;
+        if (parsed) {
+          return {
+            move: parsed,
+            uci: moveToUci(parsed),
+            scoreCp: localRes.scoreCp,
+            mateIn: localRes.mateIn,
+            depth: localRes.depth,
+            nodes: localRes.nodes,
+            nps: localRes.nps,
+            bestLineSan: localRes.bestLineSan,
+            source: 'worker-stockfish',
+          };
+        }
+      } catch (err) {
+        if (mySideEpoch !== this.sideEpochs[params.side]) {
+          throw err instanceof Error ? err : new Error('Battle paused or stopped');
+        }
+        fallbackSlot.resetWorker();
       }
-      const parsed = localRes.bestMove ? parseUciMove(state, localRes.bestMove) : null;
-      const fb = parsed ? null : pickFallbackAiMove(state, 3200);
-      const move = parsed || fb?.move || legal[0];
+      ensureNotCancelled();
+      const fb = pickFallbackAiMove(state, 3200);
+      const move = fb.move || legal[0];
       return {
         move,
         uci: moveToUci(move),
-        scoreCp: localRes.scoreCp ?? fb?.evalCp ?? null,
-        mateIn: localRes.mateIn,
-        depth: localRes.depth,
-        nodes: localRes.nodes,
-        nps: localRes.nps,
-        bestLineSan: localRes.bestLineSan,
-        source: 'worker-stockfish',
+        scoreCp: fb.evalCp,
+        mateIn: null,
+        depth: 2,
+        nodes: 0,
+        nps: 0,
+        bestLineSan: [],
+        source: 'fallback',
       };
     }
 

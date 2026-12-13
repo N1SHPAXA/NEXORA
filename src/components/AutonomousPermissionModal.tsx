@@ -94,10 +94,10 @@ export function AutonomousPermissionModal() {
             const active = selectedSide === opt.id;
             const brawlTitle =
               opt.id === 'white'
-                ? 'WHITE — Play White'
+                ? 'WHITE — System plays White only.'
                 : opt.id === 'black'
-                  ? 'BLACK — Play Black'
-                  : 'BOTH — Play Both';
+                  ? 'BLACK — System plays Black only.'
+                  : 'BOTH — System plays both sides.';
             return (
               <button
                 key={opt.id}
@@ -117,7 +117,9 @@ export function AutonomousPermissionModal() {
                   <div className="text-xs font-extrabold text-white">
                     {isBrawlBoard ? brawlTitle : opt.title}
                   </div>
-                  <div className="text-[11px] text-slate-400 leading-snug">{opt.description}</div>
+                  {!isBrawlBoard && (
+                    <div className="text-[11px] text-slate-400 leading-snug">{opt.description}</div>
+                  )}
                 </div>
               </button>
             );
