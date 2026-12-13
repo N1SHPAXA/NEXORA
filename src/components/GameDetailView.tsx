@@ -59,6 +59,8 @@ interface Props {
   initialFen?: string | null;
   isExperimental?: boolean;
   customSetupLabel?: string | null;
+  matchLaunchNonce?: number;
+  onSelectBot?: (bot: ChessBotProfile | null) => void;
 }
 
 export function GameDetailView({
@@ -87,6 +89,8 @@ export function GameDetailView({
   initialFen = null,
   isExperimental = false,
   customSetupLabel = null,
+  matchLaunchNonce = 0,
+  onSelectBot,
 }: Props) {
   const { pushToast } = useToast();
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -795,7 +799,7 @@ export function GameDetailView({
                   key={
                     mpContext
                       ? `${game.id}-${mpContext.roomCode}-${mpContext.matchSeed}`
-                      : `${game.id}-run-${runKey}-${selectedBot?.id || 'default'}-${defaultPlayerColor}-${initialFen || 'std'}-${isExperimental ? 'exp' : 'std'}-${infinitConfig?.thinkTimeMs || 0}-${infinitConfig?.takebacksEnabled ?? true}`
+                      : `${game.id}-run-${runKey}-${matchLaunchNonce}-${defaultPlayerColor}-${initialFen || 'std'}-${isExperimental ? 'exp' : 'std'}`
                   }
                   game={game}
                   multiplayer={mpContext}
@@ -817,6 +821,7 @@ export function GameDetailView({
                   initialFen={initialFen}
                   isExperimental={isExperimental}
                   customSetupLabel={customSetupLabel}
+                  onSelectBot={onSelectBot}
                 />
 
                 {playMode === 'solo' && paused && (

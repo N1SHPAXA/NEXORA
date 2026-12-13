@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bookmark,
   Bot,
   ChevronFirst,
@@ -63,6 +64,7 @@ import { CHESS_BOTS, INFINIT_ENTITY, formatBotRating, isInfinitBot } from '../da
 import { BotAvatarSvg } from '../components/chess/BotAvatarSvg';
 import { ChessBoardView } from '../components/chess/ChessBoardView';
 import { ChessPieceSvg } from '../components/chess/ChessPieceSvg';
+import { InMatchBotSwitcherModal } from '../components/chess/InMatchBotSwitcherModal';
 import { useChessPreferences } from '../services/chessPreferences';
 import {
   NO_TIME_CONTROL,
@@ -127,6 +129,7 @@ export function NexusChess({
   onOpenInfinitAnalysis,
   onSwitchToMultiplayer,
   selectedBot = null,
+  onSelectBot,
   defaultPlayerColor = 'w',
   autoStartBot = false,
   isAuthed = false,
@@ -216,6 +219,14 @@ export function NexusChess({
     elapsedMs: number;
   } | null>(null);
   const infinitCancelRef = useRef<(() => void) | null>(null);
+  const aiSearchSeqRef = useRef(0);
+  const [botSwitcherOpen, setBotSwitcherOpen] = useState(false);
+  const [switchTransitionBanner, setSwitchTransitionBanner] = useState<{
+    botName: string;
+    ratingLabel: string;
+    isInfinit: boolean;
+  } | null>(null);
+  const switchBannerTimerRef = useRef<number | null>(null);
   const [incomingDrawOffer, setIncomingDrawOffer] = useState(false);
   const [sentDrawOffer, setSentDrawOffer] = useState(false);
   const [rematchRequested, setRematchRequested] = useState(false);
@@ -278,8 +289,17 @@ export function NexusChess({
   playerColorRef.current = playerColor;
 
   useEffect(() => {
-    setChosenBot(selectedBot);
+    if (!selectedBot) return;
+    setChosenBot((prev) => (prev?.id === selectedBot.id ? prev : selectedBot));
   }, [selectedBot]);
+
+  useEffect(() => {
+    return () => {
+      if (switchBannerTimerRef.current) {
+        window.clearTimeout(switchBannerTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOnline && initialFen) {
@@ -596,6 +616,48 @@ export function NexusChess({
     if (prefsRef.current.soundEffects) arcadeAudio.playClick();
   }
 
+  function switchOpponentBot(nextBot: ChessBotProfile) {
+    if (isOnline) return;
+    if (nextBot.id === activeBotProfile.id) {
+      setBotSwitcherOpen(false);
+      return;
+    }
+
+    // Cancel any in-flight calculation without disturbing board, moves, score, or clocks
+    aiSearchSeqRef.current += 1;
+    infinitCancelRef.current?.();
+    infinitCancelRef.current = null;
+    stockfishService.stopActiveSearch();
+    setAiThinking(false);
+    setInfinitTelemetry(null);
+
+    setChosenBot(nextBot);
+    onSelectBot?.(nextBot);
+    setBotSwitcherOpen(false);
+
+    setSwitchTransitionBanner({
+      botName: nextBot.name,
+      ratingLabel: formatBotRating(nextBot),
+      isInfinit: isInfinitBot(nextBot),
+    });
+    if (switchBannerTimerRef.current) {
+      window.clearTimeout(switchBannerTimerRef.current);
+    }
+    switchBannerTimerRef.current = window.setTimeout(() => {
+      setSwitchTransitionBanner(null);
+    }, 3200);
+
+    if (prefsRef.current.soundEffects) {
+      arcadeAudio.playClick();
+    }
+    pushToast(
+      started
+        ? `Switched opponent to ${nextBot.name} (${formatBotRating(nextBot)}) · Match progress preserved.`
+        : `Selected opponent: ${nextBot.name} (${formatBotRating(nextBot)}).`,
+      'info'
+    );
+  }
+
   function triggerSoloTimeout(timedOutColor: Color) {
     if (timeoutHandledRef.current) return;
     timeoutHandledRef.current = true;
@@ -874,6 +936,7 @@ export function NexusChess({
     }
 
     let cancelled = false;
+    const mySeq = ++aiSearchSeqRef.current;
     let elapsedTimer: number | null = null;
     setAiThinking(true);
     const currentSnapshot = stateRef.current;
@@ -883,13 +946,14 @@ export function NexusChess({
 
     const thinkDelay = window.setTimeout(async () => {
       try {
+        if (cancelled || mySeq !== aiSearchSeqRef.current) return;
         if (effectiveExperimental) {
           const pickedExp = pickExperimentalAiMove(
             currentSnapshot,
             activeBotProfile.rating || 3500,
             initialHadKings
           );
-          if (cancelled) return;
+          if (cancelled || mySeq !== aiSearchSeqRef.current) return;
           const latest = stateRef.current;
           if (latest.turn === playerColor) return;
           if (pickedExp.move) {
@@ -900,7 +964,7 @@ export function NexusChess({
           const searchStart = Date.now();
           setInfinitTelemetry({ depth: 0, nodes: 0, nps: 0, elapsedMs: 0 });
           elapsedTimer = window.setInterval(() => {
-            if (!cancelled) {
+            if (!cancelled && mySeq === aiSearchSeqRef.current) {
               setInfinitTelemetry((prev) =>
                 prev ? { ...prev, elapsedMs: Date.now() - searchStart } : { depth: 0, nodes: 0, nps: 0, elapsedMs: Date.now() - searchStart }
               );
@@ -915,7 +979,7 @@ export function NexusChess({
             threads: infinitConfig?.threads,
             hashMb: infinitConfig?.hashMb,
             onProgress: (snap) => {
-              if (cancelled) return;
+              if (cancelled || mySeq !== aiSearchSeqRef.current) return;
               setInfinitTelemetry({
                 depth: snap.depth,
                 nodes: snap.nodes,
@@ -931,7 +995,7 @@ export function NexusChess({
             elapsedTimer = null;
           }
           infinitCancelRef.current = null;
-          if (cancelled) return;
+          if (cancelled || mySeq !== aiSearchSeqRef.current || picked.cancelled) return;
 
           const latest = stateRef.current;
           if (latest.turn === playerColor) return;
@@ -948,7 +1012,7 @@ export function NexusChess({
           const picked = await stockfishService.getBotMove(fen, activeBotProfile, playedUci, {
             isCustomStart,
           });
-          if (cancelled) return;
+          if (cancelled || mySeq !== aiSearchSeqRef.current || picked.aborted) return;
           const latest = stateRef.current;
           if (latest.turn === playerColor) return;
           if (picked.uci) {
@@ -963,7 +1027,7 @@ export function NexusChess({
         }
       } finally {
         if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
-        if (!cancelled) {
+        if (!cancelled && mySeq === aiSearchSeqRef.current) {
           setAiThinking(false);
           setInfinitTelemetry(null);
         }
@@ -972,6 +1036,7 @@ export function NexusChess({
 
     return () => {
       cancelled = true;
+      aiSearchSeqRef.current += 1;
       if (elapsedTimer !== null) window.clearInterval(elapsedTimer);
       window.clearTimeout(thinkDelay);
       infinitCancelRef.current?.();
@@ -1240,12 +1305,28 @@ export function NexusChess({
     []
   );
 
+  const botSwitcherModal = !isOnline ? (
+    <InMatchBotSwitcherModal
+      open={botSwitcherOpen}
+      onClose={() => setBotSwitcherOpen(false)}
+      currentBotId={activeBotProfile.id}
+      onSelectBot={switchOpponentBot}
+      modeLabel="VS YOU · IN-MATCH BOT SWITCH"
+      subtitle={
+        started
+          ? 'Switch to any bot immediately. Board, move history, captured pieces, and clocks are preserved.'
+          : `Choose any of the ${CHESS_BOTS.length + 1} opponents including ∞ INFINIT and THE VOID KING.`
+      }
+    />
+  ) : null;
+
   // Match setup screen before starting a solo game
   if (!started && !isOnline) {
     const resolvedPreviewColor: Color =
       colorPreference === 'random' ? 'w' : colorPreference;
     return (
-      <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start">
+      <>
+        <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[440px_minmax(0,1fr)] gap-6 items-start">
         <div className="rounded-2xl border border-white/10 bg-[#101320] p-4 space-y-3">
           <ChessBoardView
             gameState={gameState}
@@ -1371,15 +1452,17 @@ export function NexusChess({
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Bot Opponent
                   </span>
-                  {onOpenBots && (
-                    <button
-                      type="button"
-                      onClick={onOpenBots}
-                      className="text-xs font-semibold text-violet-300 hover:text-violet-200"
-                    >
-                      Browse All {CHESS_BOTS.length} Bots →
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      arcadeAudio.playClick();
+                      setBotSwitcherOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-violet-300 hover:text-violet-200"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <span>Browse All {CHESS_BOTS.length + 1} Bots →</span>
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1551,10 +1634,13 @@ export function NexusChess({
           </button>
         </div>
       </div>
+      {botSwitcherModal}
+      </>
     );
   }
 
   return (
+    <>
     <div className="w-full max-w-[1040px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start">
       {/* Board Column */}
       <div className="w-full max-w-[580px] mx-auto space-y-2.5">
@@ -1607,15 +1693,30 @@ export function NexusChess({
               )}
             </div>
           </div>
-          <div
-            className={`font-mono text-sm font-bold tabular-nums flex items-center gap-1.5 rounded-lg px-2.5 py-1 border shrink-0 ${
-              gameState.turn === topColor && started && !result
-                ? 'border-violet-400/50 bg-violet-500/15 text-white'
-                : 'border-white/10 bg-[#070910] text-slate-300'
-            } ${!isUntimed && timers[topColor] <= 20 ? 'text-rose-400 border-rose-500/40' : ''}`}
-          >
-            {isUntimed ? <InfinityIcon className="h-3.5 w-3.5 text-cyan-300" /> : <Clock className="h-3.5 w-3.5 opacity-75" />}
-            <span>{formatClock(timers[topColor], isUntimed)}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isOnline && playMode === 'ai' && topColor !== playerColor && (
+              <button
+                type="button"
+                onClick={() => {
+                  arcadeAudio.playClick();
+                  setBotSwitcherOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1 text-[11px] font-bold text-violet-100 whitespace-nowrap"
+              >
+                <ArrowLeftRight className="h-3 w-3 text-cyan-300" />
+                <span>SWITCH BOT</span>
+              </button>
+            )}
+            <div
+              className={`font-mono text-sm font-bold tabular-nums flex items-center gap-1.5 rounded-lg px-2.5 py-1 border shrink-0 ${
+                gameState.turn === topColor && started && !result
+                  ? 'border-violet-400/50 bg-violet-500/15 text-white'
+                  : 'border-white/10 bg-[#070910] text-slate-300'
+              } ${!isUntimed && timers[topColor] <= 20 ? 'text-rose-400 border-rose-500/40' : ''}`}
+            >
+              {isUntimed ? <InfinityIcon className="h-3.5 w-3.5 text-cyan-300" /> : <Clock className="h-3.5 w-3.5 opacity-75" />}
+              <span>{formatClock(timers[topColor], isUntimed)}</span>
+            </div>
           </div>
         </div>
 
@@ -1794,6 +1895,19 @@ export function NexusChess({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {!isOnline && playMode === 'ai' && bottomColor !== playerColor && (
+              <button
+                type="button"
+                onClick={() => {
+                  arcadeAudio.playClick();
+                  setBotSwitcherOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1 text-[11px] font-bold text-violet-100 whitespace-nowrap"
+              >
+                <ArrowLeftRight className="h-3 w-3 text-cyan-300" />
+                <span>SWITCH BOT</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setFlippedOverride((f) => !f)}
@@ -1829,7 +1943,13 @@ export function NexusChess({
 
       {/* Right Control, Unlimited Takebacks & Notation Panel */}
       <div className="rounded-2xl border border-white/10 bg-[#101320] p-4 space-y-4">
-        <div className="flex items-center justify-between gap-2 text-xs">
+        <div
+          className={`flex items-center justify-between gap-2 text-xs rounded-xl transition-all ${
+            switchTransitionBanner
+              ? 'ring-1 ring-emerald-400/50 bg-emerald-500/10 p-2 -m-2'
+              : ''
+          }`}
+        >
           <div className="flex items-center gap-2.5 text-slate-200 min-w-0 font-semibold">
             {isOnline ? (
               <>
@@ -1862,16 +1982,29 @@ export function NexusChess({
               </>
             )}
           </div>
-          {onOpenBots && !isOnline && (
+          {!isOnline && playMode === 'ai' && (
             <button
               type="button"
-              onClick={onOpenBots}
-              className="rounded-lg border border-violet-400/30 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1 text-[11px] font-semibold text-violet-200 whitespace-nowrap"
+              onClick={() => {
+                arcadeAudio.playClick();
+                setBotSwitcherOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/20 hover:bg-violet-500/30 px-2.5 py-1.5 text-[11px] font-extrabold text-white whitespace-nowrap shrink-0"
             >
-              Switch AI
+              <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-300" />
+              <span>SWITCH BOT</span>
             </button>
           )}
         </div>
+
+        {switchTransitionBanner && !isOnline && playMode === 'ai' && (
+          <div className="animate-panel-enter rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-3 py-2 text-[11px] text-emerald-100 flex items-center justify-between gap-2">
+            <span className="font-semibold truncate">
+              Takeover: <strong>{switchTransitionBanner.botName}</strong> ({switchTransitionBanner.ratingLabel})
+            </span>
+            <span className="font-mono text-[10px] text-emerald-300 shrink-0">STATE PRESERVED</span>
+          </div>
+        )}
 
         <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#070910] px-3 py-2 text-xs">
           <span className="text-slate-400">Turn</span>
@@ -2209,5 +2342,7 @@ export function NexusChess({
         </div>
       </div>
     </div>
+    {botSwitcherModal}
+    </>
   );
 }

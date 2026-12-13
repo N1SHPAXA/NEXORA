@@ -43,4 +43,5 @@ export interface PlayableGameProps {
   customSetupLabel?: string | null;
   voidFocusMode?: boolean;
   infinitConfig?: InfinitMatchConfig | null;
+  onSelectBot?: (bot: ChessBotProfile | null) => void;
 }

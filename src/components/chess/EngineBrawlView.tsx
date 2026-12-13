@@ -76,6 +76,7 @@ import { BrawlAudioMixer } from './BrawlAudioMixer';
 import { BrawlTournamentPanel, type ActiveTournamentPlan } from './BrawlTournamentPanel';
 import { ChessBoardView } from './ChessBoardView';
 import { InfinitEmblemSvg } from './InfinitEmblemSvg';
+import { InMatchBotSwitcherModal } from './InMatchBotSwitcherModal';
 
 interface Props {
   initialWhiteBotId?: string | null;
@@ -353,6 +354,10 @@ export function EngineBrawlView({
   const commentaryInFlightRef = useRef<boolean>(false);
   const turnTimerRef = useRef<number | null>(null);
   const seriesTimerRef = useRef<number | null>(null);
+  const switchedSideTimerRef = useRef<number | null>(null);
+  const activelyComputingMoveRef = useRef<Color | null>(null);
+  const [botSwitcherSide, setBotSwitcherSide] = useState<Color | null>(null);
+  const [switchedSideFlash, setSwitchedSideFlash] = useState<{ side: Color; botName: string } | null>(null);
   const activeTournamentRef = useRef<ActiveTournamentPlan | null>(null);
   activeTournamentRef.current = activeTournament;
   const activeTournamentMatchIdRef = useRef<string | null>(null);
@@ -397,8 +402,10 @@ export function EngineBrawlView({
     stockfishService.getInfinitCapabilities().then(setCapabilities).catch(() => {});
     return () => {
       battleEpochRef.current += 1;
+      activelyComputingMoveRef.current = null;
       if (turnTimerRef.current) window.clearTimeout(turnTimerRef.current);
       if (seriesTimerRef.current) window.clearTimeout(seriesTimerRef.current);
+      if (switchedSideTimerRef.current) window.clearTimeout(switchedSideTimerRef.current);
       brawlEngine.shutdownWorkers();
       brawlAudio.stopAmbience();
       brawlAudio.stopAllVoices();
@@ -410,8 +417,12 @@ export function EngineBrawlView({
     const b = getBotById(id);
     setWhiteBotId(id);
     if (b) {
-      setWhiteThinkMs(isInfinitBot(b) ? 1800 : Math.max(250, Math.min(2000, b.moveTimeMs)));
+      whiteBotRef.current = b;
+      const t = isInfinitBot(b) ? 1800 : Math.max(250, Math.min(2000, b.moveTimeMs));
+      setWhiteThinkMs(t);
+      whiteThinkMsRef.current = t;
       setWhiteDepthCap(0);
+      whiteDepthCapRef.current = 0;
     }
   }
 
@@ -419,8 +430,12 @@ export function EngineBrawlView({
     const b = getBotById(id);
     setBlackBotId(id);
     if (b) {
-      setBlackThinkMs(isInfinitBot(b) ? 1800 : Math.max(250, Math.min(2000, b.moveTimeMs)));
+      blackBotRef.current = b;
+      const t = isInfinitBot(b) ? 1800 : Math.max(250, Math.min(2000, b.moveTimeMs));
+      setBlackThinkMs(t);
+      blackThinkMsRef.current = t;
       setBlackDepthCap(0);
+      blackDepthCapRef.current = 0;
     }
   }
 
@@ -944,6 +959,7 @@ export function EngineBrawlView({
 
         setThinkingColor(turnColor);
         setLiveTelemetry(null);
+        activelyComputingMoveRef.current = turnColor;
 
         const moveStartedAt = performance.now();
         let outcome;
@@ -969,9 +985,15 @@ export function EngineBrawlView({
             },
           });
         } catch {
+          if (activelyComputingMoveRef.current === turnColor) {
+            activelyComputingMoveRef.current = null;
+          }
           if (epoch !== battleEpochRef.current) return;
           // If paused or aborted cleanly, do not finalize or crash
           return;
+        }
+        if (activelyComputingMoveRef.current === turnColor) {
+          activelyComputingMoveRef.current = null;
         }
 
         if (epoch !== battleEpochRef.current || battleStatusRef.current !== 'RUNNING') return;
@@ -1281,6 +1303,7 @@ export function EngineBrawlView({
     if (battleStatus === 'RUNNING') {
       clearScheduledTimers();
       battleEpochRef.current += 1;
+      activelyComputingMoveRef.current = null;
       brawlEngine.stopAll();
       brawlAudio.stopAmbience();
       setThinkingColor(null);
@@ -1300,6 +1323,7 @@ export function EngineBrawlView({
   function handleStopBattle() {
     clearScheduledTimers();
     battleEpochRef.current += 1;
+    activelyComputingMoveRef.current = null;
     brawlEngine.stopAll();
     brawlAudio.stopAmbience();
     brawlAudio.stopAllVoices();
@@ -1308,6 +1332,61 @@ export function EngineBrawlView({
     setActiveTournamentMatchId(null);
     setBattleStatus('IDLE');
     battleStatusRef.current = 'IDLE';
+  }
+
+  function switchBrawlBot(side: Color, nextBotId: string) {
+    const nextBot = getBotById(nextBotId);
+    if (!nextBot) return;
+    const currentBot = side === 'w' ? whiteBotRef.current : blackBotRef.current;
+    if (currentBot.id === nextBot.id) return;
+
+    brawlAudio.unlockFromGesture();
+    if (side === 'w') {
+      applyWhiteBotSelection(nextBot.id);
+    } else {
+      applyBlackBotSelection(nextBot.id);
+    }
+
+    if (
+      battleStatusRef.current === 'RUNNING' &&
+      audioSettingsRef.current.ambienceEnabled &&
+      !audioSettingsRef.current.muted
+    ) {
+      brawlAudio.startAmbience(
+        isInfinitBot(whiteBotRef.current) || isInfinitBot(blackBotRef.current)
+      );
+    }
+
+    setSwitchedSideFlash({ side, botName: nextBot.name });
+    if (switchedSideTimerRef.current) {
+      window.clearTimeout(switchedSideTimerRef.current);
+    }
+    switchedSideTimerRef.current = window.setTimeout(() => {
+      setSwitchedSideFlash(null);
+    }, 2800);
+
+    if (battleStatusRef.current === 'RUNNING' || battleStatusRef.current === 'PAUSED') {
+      setLastEventBanner(
+        `${side === 'w' ? 'WHITE' : 'BLACK'} TAKEOVER · ${nextBot.name} (${formatBotRating(nextBot)})`
+      );
+    }
+    pushToast(
+      `${side === 'w' ? 'White' : 'Black'} fighter switched to ${nextBot.name} (${formatBotRating(nextBot)}). Match preserved.`,
+      'info'
+    );
+
+    if (battleStatusRef.current === 'RUNNING' && activelyComputingMoveRef.current === side) {
+      if (turnTimerRef.current) {
+        window.clearTimeout(turnTimerRef.current);
+        turnTimerRef.current = null;
+      }
+      battleEpochRef.current += 1;
+      activelyComputingMoveRef.current = null;
+      brawlEngine.stopSide(side);
+      setThinkingColor(null);
+      setLiveTelemetry(null);
+      scheduleNextEngineTurn(battleEpochRef.current, 140);
+    }
   }
 
   function handleStartNextSeriesGame() {
@@ -1427,6 +1506,7 @@ export function EngineBrawlView({
     const identity = side === 'w' ? whiteIdentity : blackIdentity;
     const isThinking = thinkingColor === side && battleStatus === 'RUNNING';
     const isSpeaking = speakingColor === side;
+    const justSwitched = switchedSideFlash?.side === side;
     const isVoiceMuted =
       audioSettings.muted ||
       !audioSettings.voicesEnabled ||
@@ -1438,13 +1518,15 @@ export function EngineBrawlView({
     return (
       <div
         className={`rounded-2xl border p-4 transition-all ${
-          isThinking
-            ? 'border-cyan-400/70 bg-[#0F1629] shadow-[0_0_28px_-10px_rgba(34,211,238,0.55)]'
-            : isSpeaking
-              ? 'border-violet-400/75 bg-[#121028] shadow-[0_0_28px_-10px_rgba(168,85,247,0.55)]'
-              : isInf
-                ? 'border-violet-400/35 bg-[#0A0914]'
-                : 'border-white/10 bg-[#0D101B]'
+          justSwitched
+            ? 'border-emerald-400/80 bg-[#0D1A18] shadow-[0_0_28px_-8px_rgba(16,185,129,0.65)]'
+            : isThinking
+              ? 'border-cyan-400/70 bg-[#0F1629] shadow-[0_0_28px_-10px_rgba(34,211,238,0.55)]'
+              : isSpeaking
+                ? 'border-violet-400/75 bg-[#121028] shadow-[0_0_28px_-10px_rgba(168,85,247,0.55)]'
+                : isInf
+                  ? 'border-violet-400/35 bg-[#0A0914]'
+                  : 'border-white/10 bg-[#0D101B]'
         }`}
       >
         <div className="flex items-start justify-between gap-2.5">
@@ -1494,27 +1576,46 @@ export function EngineBrawlView({
           </button>
         </div>
 
-        {/* Voice hierarchy + Clock */}
-        <div className="mt-3 pt-3 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
+        {/* Voice hierarchy + Clock + In-Match Switch Bot Action */}
+        <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="font-mono text-slate-400 truncate">
             {formatVoiceHierarchyBadge(identity.voiceHierarchy)}
           </span>
-          {!selectedTimeControl.untimed ? (
-            <span
-              className={`font-mono text-sm font-extrabold tabular-nums px-2 py-0.5 rounded-md ${
-                isThinking
-                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35'
-                  : 'bg-[#070910] text-white border border-white/10'
-              }`}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                brawlAudio.unlockFromGesture();
+                setBotSwitcherSide(side);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-400/45 bg-violet-500/20 hover:bg-violet-500/35 px-2.5 py-1 text-[11px] font-extrabold text-white whitespace-nowrap"
             >
-              {formatClockMs(clockMs)}
-            </span>
-          ) : (
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              {((side === 'w' ? whiteThinkMs : blackThinkMs) / 1000).toFixed(2)}s/mv
-            </span>
-          )}
+              <ArrowLeftRight className="h-3 w-3 text-cyan-300" />
+              <span>SWITCH BOT</span>
+            </button>
+            {!selectedTimeControl.untimed ? (
+              <span
+                className={`font-mono text-sm font-extrabold tabular-nums px-2 py-0.5 rounded-md ${
+                  isThinking
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35'
+                    : 'bg-[#070910] text-white border border-white/10'
+                }`}
+              >
+                {formatClockMs(clockMs)}
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                {((side === 'w' ? whiteThinkMs : blackThinkMs) / 1000).toFixed(2)}s/mv
+              </span>
+            )}
+          </div>
         </div>
+
+        {justSwitched && (
+          <div className="mt-2.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-mono font-bold text-emerald-200">
+            Active takeover · Continuing from live board
+          </div>
+        )}
 
         {/* Live Computing or Speaking Indicator (only shown when genuinely active) */}
         {(isThinking || isSpeaking) && (
@@ -1663,13 +1764,26 @@ export function EngineBrawlView({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowConfigDrawer((v) => !v)}
-                className="rounded-lg border border-white/15 bg-[#070910] hover:border-white/30 px-3 py-1.5 text-xs font-semibold text-slate-200 whitespace-nowrap"
-              >
-                {showConfigDrawer ? 'Hide Match Config' : 'Configure Engines & FEN'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    brawlAudio.unlockFromGesture();
+                    setBotSwitcherSide('w');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/20 hover:bg-violet-500/30 px-3 py-1.5 text-xs font-extrabold text-white whitespace-nowrap"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-300" />
+                  <span>SWITCH BOT</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowConfigDrawer((v) => !v)}
+                  className="rounded-lg border border-white/15 bg-[#070910] hover:border-white/30 px-3 py-1.5 text-xs font-semibold text-slate-200 whitespace-nowrap"
+                >
+                  {showConfigDrawer ? 'Hide Match Config' : 'Configure Engines & FEN'}
+                </button>
+              </div>
             </div>
 
             {showConfigDrawer && (
@@ -1686,12 +1800,11 @@ export function EngineBrawlView({
                         <button
                           key={m.id}
                           type="button"
-                          disabled={battleStatus === 'RUNNING'}
                           onClick={() => {
-                            applyWhiteBotSelection(m.whiteId);
-                            applyBlackBotSelection(m.blackId);
+                            switchBrawlBot('w', m.whiteId);
+                            switchBrawlBot('b', m.blackId);
                           }}
-                          className={`rounded-xl border p-2.5 text-left transition-colors disabled:opacity-50 ${
+                          className={`rounded-xl border p-2.5 text-left transition-colors ${
                             active
                               ? 'border-violet-400 bg-violet-500/20 text-white'
                               : 'border-white/10 bg-[#070910] text-slate-300 hover:border-white/25'
@@ -1714,10 +1827,9 @@ export function EngineBrawlView({
                       <span className="font-mono text-violet-300 tabular-nums">{formatBotRating(whiteBot)}</span>
                     </div>
                     <select
-                      disabled={battleStatus === 'RUNNING'}
                       value={whiteBotId}
-                      onChange={(e) => applyWhiteBotSelection(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-[#0D101B] px-3 py-2 text-xs font-semibold text-white focus:border-violet-400 focus:outline-none disabled:opacity-50"
+                      onChange={(e) => switchBrawlBot('w', e.target.value)}
+                      className="w-full rounded-xl border border-white/15 bg-[#0D101B] px-3 py-2 text-xs font-semibold text-white focus:border-violet-400 focus:outline-none"
                     >
                       {ALL_BRAWL_OPPONENTS.map((b) => (
                         <option key={b.id} value={b.id} className="bg-[#0B0E1A]">
@@ -1729,7 +1841,6 @@ export function EngineBrawlView({
                       <label className="text-[11px] text-slate-400 space-y-1">
                         <span>Think Time (ms)</span>
                         <select
-                          disabled={battleStatus === 'RUNNING'}
                           value={whiteThinkMs}
                           onChange={(e) => setWhiteThinkMs(Number(e.target.value))}
                           className="w-full rounded-lg border border-white/10 bg-[#0D101B] px-2 py-1.5 font-mono text-xs text-white"
@@ -1742,7 +1853,6 @@ export function EngineBrawlView({
                       <label className="text-[11px] text-slate-400 space-y-1">
                         <span>Depth Cap</span>
                         <select
-                          disabled={battleStatus === 'RUNNING'}
                           value={whiteDepthCap}
                           onChange={(e) => setWhiteDepthCap(Number(e.target.value))}
                           className="w-full rounded-lg border border-white/10 bg-[#0D101B] px-2 py-1.5 font-mono text-xs text-white"
@@ -1776,10 +1886,9 @@ export function EngineBrawlView({
                       <span className="font-mono text-cyan-300 tabular-nums">{formatBotRating(blackBot)}</span>
                     </div>
                     <select
-                      disabled={battleStatus === 'RUNNING'}
                       value={blackBotId}
-                      onChange={(e) => applyBlackBotSelection(e.target.value)}
-                      className="w-full rounded-xl border border-white/15 bg-[#0D101B] px-3 py-2 text-xs font-semibold text-white focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+                      onChange={(e) => switchBrawlBot('b', e.target.value)}
+                      className="w-full rounded-xl border border-white/15 bg-[#0D101B] px-3 py-2 text-xs font-semibold text-white focus:border-cyan-400 focus:outline-none"
                     >
                       {ALL_BRAWL_OPPONENTS.map((b) => (
                         <option key={b.id} value={b.id} className="bg-[#0B0E1A]">
@@ -1791,7 +1900,6 @@ export function EngineBrawlView({
                       <label className="text-[11px] text-slate-400 space-y-1">
                         <span>Think Time (ms)</span>
                         <select
-                          disabled={battleStatus === 'RUNNING'}
                           value={blackThinkMs}
                           onChange={(e) => setBlackThinkMs(Number(e.target.value))}
                           className="w-full rounded-lg border border-white/10 bg-[#0D101B] px-2 py-1.5 font-mono text-xs text-white"
@@ -1804,7 +1912,6 @@ export function EngineBrawlView({
                       <label className="text-[11px] text-slate-400 space-y-1">
                         <span>Depth Cap</span>
                         <select
-                          disabled={battleStatus === 'RUNNING'}
                           value={blackDepthCap}
                           onChange={(e) => setBlackDepthCap(Number(e.target.value))}
                           className="w-full rounded-lg border border-white/10 bg-[#0D101B] px-2 py-1.5 font-mono text-xs text-white"
@@ -2532,6 +2639,23 @@ export function EngineBrawlView({
           )}
         </div>
       )}
+
+      <InMatchBotSwitcherModal
+        open={botSwitcherSide !== null}
+        onClose={() => setBotSwitcherSide(null)}
+        currentBotId={(botSwitcherSide === 'b' ? blackBot : whiteBot).id}
+        onSelectBot={(bot) => {
+          if (!botSwitcherSide) return;
+          switchBrawlBot(botSwitcherSide, bot.id);
+          setBotSwitcherSide(null);
+        }}
+        targetSide={botSwitcherSide || 'w'}
+        onChangeTargetSide={(s) => setBotSwitcherSide(s)}
+        whiteBot={whiteBot}
+        blackBot={blackBot}
+        modeLabel={`BOT BRAWLS · SWITCH ${botSwitcherSide === 'b' ? 'BLACK' : 'WHITE'} FIGHTER`}
+        subtitle="Switch either fighter at any point during the battle. Moves, clocks, evaluation, and broadcast continue uninterrupted."
+      />
     </div>
   );
 }

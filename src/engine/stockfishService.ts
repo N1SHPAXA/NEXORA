@@ -186,6 +186,17 @@ class StockfishService {
     if (this.worker && this.activeJob) {
       this.worker.postMessage('stop');
     }
+    for (const [id, entry] of this.activeInfinitSlots.entries()) {
+      if (entry.slot === 'default') {
+        entry.controller.abort();
+        this.activeInfinitSlots.delete(id);
+        void fetch('/api/chess/infinit/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ searchId: id, slot: 'default' }),
+        }).catch(() => {});
+      }
+    }
   }
 
   private runSerialized<T>(task: () => Promise<T>): Promise<T> {
@@ -480,6 +491,7 @@ class StockfishService {
   private infinitCapabilitiesCache: InfinitCapabilities | null = null;
   private activeInfinitSearchId: string | null = null;
   private activeInfinitAbort: AbortController | null = null;
+  private activeInfinitSlots = new Map<string, { controller: AbortController; slot: string }>();
 
   public async getInfinitCapabilities(forceRefresh = false): Promise<InfinitCapabilities> {
     if (this.infinitCapabilitiesCache && !forceRefresh) {
@@ -523,19 +535,28 @@ class StockfishService {
     return fallback;
   }
 
-  public async stopInfinitSearch(searchId?: string): Promise<void> {
+  public async stopInfinitSearch(searchId?: string, slotOverride?: string): Promise<void> {
     const targetId = searchId || this.activeInfinitSearchId;
-    if (this.activeInfinitAbort) {
+    let resolvedSlot = slotOverride || 'default';
+    if (targetId && this.activeInfinitSlots.has(targetId)) {
+      const entry = this.activeInfinitSlots.get(targetId)!;
+      resolvedSlot = slotOverride || entry.slot;
+      entry.controller.abort();
+      this.activeInfinitSlots.delete(targetId);
+    }
+    if (this.activeInfinitAbort && (!targetId || targetId === this.activeInfinitSearchId)) {
       this.activeInfinitAbort.abort();
       this.activeInfinitAbort = null;
     }
-    this.stopActiveSearch();
+    if (resolvedSlot === 'default') {
+      this.stopActiveSearch();
+    }
     if (targetId) {
       try {
         await fetch('/api/chess/infinit/stop', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ searchId: targetId }),
+          body: JSON.stringify({ searchId: targetId, slot: resolvedSlot }),
         });
       } catch {
         // ignore network cancellation errors
@@ -556,12 +577,17 @@ class StockfishService {
   }): { searchId: string; promise: Promise<InfinitSearchSnapshot>; cancel: () => void } {
     const searchId = `inf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const controller = new AbortController();
+    const resolvedSlot = params.slot || 'default';
     let userCancelled = false;
     let latestSnapshot: InfinitSearchSnapshot | null = null;
 
-    if (this.activeInfinitAbort) {
-      this.activeInfinitAbort.abort();
+    for (const [prevId, entry] of this.activeInfinitSlots.entries()) {
+      if (entry.slot === resolvedSlot) {
+        entry.controller.abort();
+        this.activeInfinitSlots.delete(prevId);
+      }
     }
+    this.activeInfinitSlots.set(searchId, { controller, slot: resolvedSlot });
     this.activeInfinitAbort = controller;
     this.activeInfinitSearchId = searchId;
 
@@ -575,10 +601,11 @@ class StockfishService {
           () => {
             userCancelled = true;
             controller.abort();
+            this.activeInfinitSlots.delete(searchId);
             void fetch('/api/chess/infinit/stop', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ searchId, slot: params.slot || 'default' }),
+              body: JSON.stringify({ searchId, slot: resolvedSlot }),
             }).catch(() => {});
           },
           { once: true }
@@ -774,6 +801,7 @@ class StockfishService {
         }
         return runLocalUnrestrictedFallback();
       } finally {
+        this.activeInfinitSlots.delete(searchId);
         if (this.activeInfinitSearchId === searchId) {
           this.activeInfinitSearchId = null;
           this.activeInfinitAbort = null;
@@ -783,7 +811,7 @@ class StockfishService {
 
     const cancel = () => {
       userCancelled = true;
-      void this.stopInfinitSearch(searchId);
+      void this.stopInfinitSearch(searchId, resolvedSlot);
     };
 
     return { searchId, promise, cancel };

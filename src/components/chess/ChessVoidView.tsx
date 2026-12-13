@@ -29,6 +29,8 @@ interface Props {
   onAnalyzePgn: (pgn: string, title?: string) => void;
   onOpenInfinitAnalysis?: (pgnOrFen: string, title?: string) => void;
   onOpenChessModal?: (section?: 'overview' | 'infinit') => void;
+  matchLaunchNonce?: number;
+  onSelectBot?: (bot: ChessBotProfile | null) => void;
 }
 
 export function ChessVoidView({
@@ -46,6 +48,8 @@ export function ChessVoidView({
   onAnalyzePgn,
   onOpenInfinitAnalysis,
   onOpenChessModal,
+  matchLaunchNonce = 0,
+  onSelectBot,
 }: Props) {
   const prefs = useChessPreferences();
   const [ambienceOn, setAmbienceOn] = useState(() => arcadeAudio.voidAmbienceEnabled);
@@ -162,7 +166,7 @@ export function ChessVoidView({
       {/* Live Void Chess Match */}
       <div className="relative z-10">
         <NexusChess
-          key={`void-${selectedBot?.id || 'default'}-${playerColor}-${initialFen || 'std'}-${infinitConfig?.thinkTimeMs || 0}-${infinitConfig?.takebacksEnabled ?? true}`}
+          key={`void-${matchLaunchNonce}-${playerColor}-${initialFen || 'std'}`}
           isAuthed={isAuthed}
           selectedBot={selectedBot}
           defaultPlayerColor={playerColor}
@@ -178,6 +182,7 @@ export function ChessVoidView({
           onOpenCustomBoard={onOpenCustomBoard}
           onAnalyzePgn={onAnalyzePgn}
           onOpenInfinitAnalysis={onOpenInfinitAnalysis}
+          onSelectBot={onSelectBot}
         />
       </div>
     </div>

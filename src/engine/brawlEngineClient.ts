@@ -20,10 +20,11 @@ import type {
 
 interface WorkerSearchJob {
   lines: Map<number, { multipv: number; depth: number; scoreType: 'cp' | 'mate'; scoreValue: number; pv: string[] }>;
-  resolve: (res: { bestMove: string | null; scoreCp: number | null; mateIn: number | null; depth: number; nps: number; nodes: number; bestLineSan: string[] }) => void;
+  resolve: (res: { bestMove: string | null; scoreCp: number | null; mateIn: number | null; depth: number; nps: number; nodes: number; bestLineSan: string[]; aborted?: boolean }) => void;
   reject: (err: Error) => void;
   timeoutId: number;
   state: ChessState;
+  epoch: number;
 }
 
 class IndependentStockfishWorkerSlot {
@@ -170,6 +171,7 @@ class IndependentStockfishWorkerSlot {
         nps: 0,
         nodes: 0,
         bestLineSan,
+        aborted: job.epoch !== this.epoch,
       });
     }
   }
@@ -221,6 +223,7 @@ class IndependentStockfishWorkerSlot {
     nps: number;
     nodes: number;
     bestLineSan: string[];
+    aborted?: boolean;
   }> {
     const myEpoch = ++this.epoch;
     const state = fenToState(params.fen);
@@ -228,7 +231,7 @@ class IndependentStockfishWorkerSlot {
 
     await this.ensureWorker();
     if (myEpoch !== this.epoch || !this.worker) {
-      return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [] };
+      return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
     }
 
     const w = this.worker;
@@ -242,7 +245,7 @@ class IndependentStockfishWorkerSlot {
     await this.waitReady();
 
     if (myEpoch !== this.epoch) {
-      return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [] };
+      return { bestMove: null, scoreCp: null, mateIn: null, depth: 0, nps: 0, nodes: 0, bestLineSan: [], aborted: true };
     }
 
     return new Promise((resolve, reject) => {
@@ -256,6 +259,7 @@ class IndependentStockfishWorkerSlot {
         reject,
         timeoutId,
         state,
+        epoch: myEpoch,
       };
 
       w.postMessage(`position fen ${params.fen}`);
@@ -291,8 +295,9 @@ class BrawlEngineOrchestrator {
   private whiteSlot = new IndependentStockfishWorkerSlot();
   private blackSlot = new IndependentStockfishWorkerSlot();
   private refereeSlot = new IndependentStockfishWorkerSlot();
-  private activeAbortController: AbortController | null = null;
-  private activeSearchId: string | null = null;
+  private sideEpochs: Record<Color, number> = { w: 0, b: 0 };
+  private sideAbortControllers: Record<Color, AbortController | null> = { w: null, b: null };
+  private sideSearchIds: Record<Color, string | null> = { w: null, b: null };
 
   public resetForNewMatch() {
     this.stopAll();
@@ -301,21 +306,39 @@ class BrawlEngineOrchestrator {
     this.refereeSlot.newGame();
   }
 
-  public stopAll() {
-    this.whiteSlot.stop();
-    this.blackSlot.stop();
-    this.refereeSlot.stop();
-    if (this.activeAbortController) {
-      this.activeAbortController.abort();
-      this.activeAbortController = null;
+  public stopSide(side: Color) {
+    this.sideEpochs[side] += 1;
+    (side === 'w' ? this.whiteSlot : this.blackSlot).stop();
+    const ac = this.sideAbortControllers[side];
+    if (ac) {
+      ac.abort();
+      this.sideAbortControllers[side] = null;
     }
-    if (this.activeSearchId) {
+    const sid = this.sideSearchIds[side];
+    if (sid) {
+      this.sideSearchIds[side] = null;
+      void fetch('/api/chess/infinit/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          searchId: sid,
+          slot: side === 'w' ? 'brawl_w' : 'brawl_b',
+        }),
+      }).catch(() => {});
+    }
+  }
+
+  public stopAll() {
+    const hadAnyServerSearch = Boolean(this.sideSearchIds.w || this.sideSearchIds.b);
+    this.stopSide('w');
+    this.stopSide('b');
+    this.refereeSlot.stop();
+    if (hadAnyServerSearch) {
       void fetch('/api/chess/infinit/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stopAllBrawl: true }),
       }).catch(() => {});
-      this.activeSearchId = null;
     }
   }
 
@@ -366,6 +389,13 @@ class BrawlEngineOrchestrator {
     const legal = generateLegalMoves(state);
     if (legal.length === 0) throw new Error('No legal moves available.');
 
+    const mySideEpoch = this.sideEpochs[params.side];
+    const ensureNotCancelled = () => {
+      if (mySideEpoch !== this.sideEpochs[params.side]) {
+        throw new Error('Battle paused or stopped');
+      }
+    };
+
     const bot = params.sideConfig.bot;
     const isInf = isInfinitBot(bot);
 
@@ -381,9 +411,9 @@ class BrawlEngineOrchestrator {
         : params.sideConfig.hashMb || params.capabilities?.recommendedHashMb || 256;
 
       const searchId = `brawl_${slot}_${Date.now()}`;
-      this.activeSearchId = searchId;
+      this.sideSearchIds[params.side] = searchId;
       const ac = new AbortController();
-      this.activeAbortController = ac;
+      this.sideAbortControllers[params.side] = ac;
 
       try {
         const stream = stockfishService.streamInfinitSearch({
@@ -395,12 +425,24 @@ class BrawlEngineOrchestrator {
           hashMb: equalHash,
           slot,
           signal: ac.signal,
-          onProgress: (s) => params.onProgress?.(s),
+          onProgress: (s) => {
+            if (mySideEpoch === this.sideEpochs[params.side]) {
+              params.onProgress?.(s);
+            }
+          },
         });
         const snap = await stream.promise;
 
-        this.activeAbortController = null;
-        this.activeSearchId = null;
+        if (this.sideAbortControllers[params.side] === ac) {
+          this.sideAbortControllers[params.side] = null;
+        }
+        if (this.sideSearchIds[params.side] === searchId) {
+          this.sideSearchIds[params.side] = null;
+        }
+        ensureNotCancelled();
+        if (snap.cancelled || ac.signal.aborted) {
+          throw new Error('Battle paused or stopped');
+        }
 
         if (snap.bestMoveUci) {
           const parsed = parseUciMove(state, snap.bestMoveUci);
@@ -419,15 +461,20 @@ class BrawlEngineOrchestrator {
           }
         }
       } catch (err) {
-        this.activeAbortController = null;
-        this.activeSearchId = null;
-        if (ac.signal.aborted) {
+        if (this.sideAbortControllers[params.side] === ac) {
+          this.sideAbortControllers[params.side] = null;
+        }
+        if (this.sideSearchIds[params.side] === searchId) {
+          this.sideSearchIds[params.side] = null;
+        }
+        if (ac.signal.aborted || mySideEpoch !== this.sideEpochs[params.side]) {
           throw new Error('Battle paused or stopped');
         }
         // Fallback smoothly to unrestricted local slot worker if server SSE disconnected
         void err;
       }
 
+      ensureNotCancelled();
       const fallbackSlot = params.side === 'w' ? this.whiteSlot : this.blackSlot;
       const localRes = await fallbackSlot.search({
         fen: params.fen,
@@ -437,6 +484,10 @@ class BrawlEngineOrchestrator {
         movetimeMs: params.sideConfig.thinkTimeMs,
         maxDepth: params.sideConfig.maxDepth || 18,
       });
+      ensureNotCancelled();
+      if (localRes.aborted) {
+        throw new Error('Battle paused or stopped');
+      }
       const parsed = localRes.bestMove ? parseUciMove(state, localRes.bestMove) : null;
       const fb = parsed ? null : pickFallbackAiMove(state, 3200);
       const move = parsed || fb?.move || legal[0];
@@ -471,6 +522,7 @@ class BrawlEngineOrchestrator {
         if (parsedBook) {
           // Small realistic delay
           await new Promise((r) => setTimeout(r, Math.min(350, Math.max(120, params.sideConfig.thinkTimeMs * 0.45))));
+          ensureNotCancelled();
           return {
             move: parsedBook,
             uci: moveToUci(parsedBook),
@@ -487,6 +539,7 @@ class BrawlEngineOrchestrator {
     }
 
     // 3. Dedicated independent Stockfish Worker for White vs Black
+    ensureNotCancelled();
     const slotWorker = params.side === 'w' ? this.whiteSlot : this.blackSlot;
     const useLimitStrength = bot.rating >= 1320 && bot.rating < 3050;
     const effectiveTime = Math.max(120, params.sideConfig.thinkTimeMs);
@@ -502,6 +555,11 @@ class BrawlEngineOrchestrator {
         maxDepth: effectiveDepth,
         multiPv: bot.blunderRate > 0 ? 3 : 1,
       });
+
+      ensureNotCancelled();
+      if (res.aborted) {
+        throw new Error('Battle paused or stopped');
+      }
 
       // Calibrated beginner imperfection for sub-1320 bots
       if (bot.blunderRate > 0 && legal.length > 2 && Math.random() < bot.blunderRate) {
@@ -533,11 +591,15 @@ class BrawlEngineOrchestrator {
           source: 'worker-stockfish',
         };
       }
-    } catch {
+    } catch (err) {
+      if (mySideEpoch !== this.sideEpochs[params.side]) {
+        throw err instanceof Error ? err : new Error('Battle paused or stopped');
+      }
       // Crash recovery: reset crashed worker and fall back safely
       slotWorker.resetWorker();
     }
 
+    ensureNotCancelled();
     const fb = pickFallbackAiMove(state, bot.rating || 1200);
     const fallbackMove = fb.move || legal[0];
     return {

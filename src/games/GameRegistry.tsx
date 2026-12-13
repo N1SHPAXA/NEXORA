@@ -27,6 +27,7 @@ export function GameRegistry({
   customSetupLabel,
   voidFocusMode,
   infinitConfig,
+  onSelectBot,
 }: RegistryProps) {
   return (
     <NexusChess
@@ -50,6 +51,7 @@ export function GameRegistry({
       customSetupLabel={customSetupLabel}
       voidFocusMode={voidFocusMode}
       infinitConfig={infinitConfig}
+      onSelectBot={onSelectBot}
     />
   );
 }

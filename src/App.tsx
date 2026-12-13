@@ -175,6 +175,7 @@ function NexusChessVoidApp() {
   const [selectedBotColor, setSelectedBotColor] = useState<'w' | 'b'>('w');
   const [autoStartBot, setAutoStartBot] = useState(false);
   const [infinitConfig, setInfinitConfig] = useState<InfinitMatchConfig | null>(null);
+  const [matchLaunchNonce, setMatchLaunchNonce] = useState(0);
   const [chessModalOpen, setChessModalOpen] = useState(false);
   const [chessModalSection, setChessModalSection] = useState<'overview' | 'infinit'>('overview');
 
@@ -510,6 +511,16 @@ function NexusChessVoidApp() {
       setCustomMatchConfig(null);
     }
 
+    if (
+      options?.bot !== undefined ||
+      options?.customFen !== undefined ||
+      options?.autoStart ||
+      options?.timeControlId ||
+      options?.playerColor
+    ) {
+      setMatchLaunchNonce((n) => n + 1);
+    }
+
     const nextMode = options?.mode || 'solo';
     const nextCode = options?.roomCode || null;
     setPreviousView(view === 'play' ? previousView : view);
@@ -615,6 +626,7 @@ function NexusChessVoidApp() {
           }
         : null
     );
+    setMatchLaunchNonce((n) => n + 1);
     setChessModalOpen(false);
     navigate('chess-void');
   }
@@ -852,6 +864,7 @@ function NexusChessVoidApp() {
                 setSelectedTimeControlId(opts.timeControlId || '10+0');
                 setInfinitConfig(null);
                 setCustomMatchConfig(null);
+                setMatchLaunchNonce((n) => n + 1);
                 navigate('chess-void');
               } else {
                 launchChessVoid({
@@ -939,6 +952,8 @@ function NexusChessVoidApp() {
             isExperimental={Boolean(customMatchConfig?.isExperimental)}
             customSetupLabel={customMatchConfig?.label || null}
             infinitConfig={infinitConfig}
+            matchLaunchNonce={matchLaunchNonce}
+            onSelectBot={setSelectedBot}
             onOpenCustomize={() => navigate('customize')}
             onOpenBots={() => openChessModal('overview')}
             onOpenCustomBoard={() => navigate('custom-board')}
@@ -1007,6 +1022,8 @@ function NexusChessVoidApp() {
             initialFen={customMatchConfig?.fen || null}
             isExperimental={Boolean(customMatchConfig?.isExperimental)}
             customSetupLabel={customMatchConfig?.label || null}
+            matchLaunchNonce={matchLaunchNonce}
+            onSelectBot={setSelectedBot}
           />
         )}
 
@@ -1086,6 +1103,7 @@ function NexusChessVoidApp() {
                 isExperimental: false,
                 label: '∞ INFINIT Analysis Position',
               });
+              setMatchLaunchNonce((n) => n + 1);
               navigate('chess-void');
             }}
           />
