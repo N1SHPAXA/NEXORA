@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NEXUS BRAWL Overlay</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: transparent;
+      font-family: 'Inter', 'Segoe UI', sans-serif;
+    }
+
+    @keyframes corePulse {
+      0%, 100% { transform: scale(0.92); opacity: 0.72; }
+      50% { transform: scale(1.08); opacity: 1; }
+    }
+
+    #brawl-overlay-svg {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #brawl-orb {
+      position: fixed;
+      z-index: 30;
+      width: 56px;
+      height: 56px;
+      border-radius: 9999px;
+      border: 1.5px solid rgba(192, 132, 252, 0.72);
+      background: radial-gradient(circle at 32% 26%, rgba(126, 34, 206, 0.8), rgba(16, 10, 32, 0.96) 62%, rgba(4, 3, 9, 1) 100%);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78), 0 0 24px rgba(147, 51, 234, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: grab;
+      padding: 0;
+      outline: none;
+    }
+
+    #brawl-orb .core {
+      position: absolute;
+      inset: 7px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(168, 85, 247, 0.48), transparent 72%);
+      animation: corePulse 2.4s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    #brawl-orb svg.ring {
+      position: absolute;
+      inset: -3px;
+      width: 62px;
+      height: 62px;
+      transform: rotate(-90deg);
+      pointer-events: none;
+    }
+
+    #brawl-panel {
+      position: fixed;
+      z-index: 40;
+      width: 280px;
+      padding: 13px;
+      border-radius: 16px;
+      background: rgba(8, 5, 16, 0.93);
+      backdrop-filter: blur(18px);
+      border: 1px solid rgba(168, 85, 247, 0.42);
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.85);
+      color: #f8fafc;
+      display: none;
+    }
+
+    .panel-status {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #d8b4fe;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      cursor: move;
+    }
+
+    .ctrl-btn {
+      width: 100%;
+      min-height: 44px;
+      margin-bottom: 8px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(139, 92, 246, 0.35);
+      background: rgba(20, 13, 36, 0.9);
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .ctrl-btn:hover {
+      border-color: rgba(192, 132, 252, 0.75);
+      background: rgba(34, 21, 60, 0.95);
+    }
+
+    .ctrl-btn.primary {
+      margin-bottom: 0;
+      justify-content: center;
+      letter-spacing: 0.12em;
+      font-weight: 700;
+      background: rgba(59, 28, 108, 0.92);
+      border-color: rgba(192, 132, 252, 0.75);
+    }
+
+    .ctrl-btn.primary.active {
+      background: rgba(126, 34, 206, 0.95);
+    }
+
+    .val {
+      color: #d8b4fe;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <svg id="brawl-overlay-svg"></svg>
+
+  <button id="brawl-orb" aria-label="NEXUS BRAWL">
+    <span class="core"></span>
+    <svg class="ring" viewBox="0 0 62 62">
+      <circle id="hold-circle" cx="31" cy="31" r="29" fill="none" stroke="#ef4444" stroke-width="3"
+        stroke-dasharray="182.2" stroke-dashoffset="182.2" stroke-linecap="round"></circle>
+    </svg>
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="position:relative;z-index:2;">
+      <path d="M5.5 18.5V5.5L18.5 18.5V5.5" stroke="#f5f3ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </button>
+
+  <div id="brawl-panel"></div>
+
+  <script>
+    (function () {
+      const api = window.nexusBrawlDesktop;
+      const orb = document.getElementById('brawl-orb');
+      const panel = document.getElementById('brawl-panel');
+      const overlaySvg = document.getElementById('brawl-overlay-svg');
+      const holdCircle = document.getElementById('hold-circle');
+      const offscreen = document.createElement('canvas');
+      const ctx = offscreen.getContext('2d', { willReadFrequently: true });
+
+      const BOTS = [
+        { id: 'nexus-tactician', name: 'Tactician', elo: 2150 },
+        { id: 'nexus-balanced', name: 'Balanced', elo: 1850 },
+        { id: 'nexus-gm', name: 'Grandmaster', elo: 2500 }
+      ];
+
+      let state = {
+        serverUrl: 'http://localhost:3000',
+        whichPlay: 'auto',
+        botId: 'nexus-balanced',
+        timeLoopMs: 1000,
+        scanning: false,
+        open: false,
+        orbPos: { x: window.innerWidth - 84, y: Math.round(window.innerHeight * 0.58) },
+        statusText: 'STANDBY',
+        lastSig: null,
+        board: null,
+        suggestion: null
+      };
+
+      let scanTimer = null;
+      let isInteractive = false;
+
+      function syncMousePassThrough(shouldCapture) {
+        if (isInteractive !== shouldCapture) {
+          isInteractive = shouldCapture;
+          api.setIgnoreMouse(!shouldCapture);
+        }
+      }
+
+      document.addEventListener('mousemove', (e) => {
+        const overOrb = orb.contains(e.target);
+        const overPanel = state.open && panel.contains(e.target);
+        // Capture mouse while panel is open so clicking outside automatically minimizes it
+        syncMousePassThrough(Boolean(overOrb || overPanel || state.open));
+      });
+
+      function clampOrb() {
+        state.orbPos.x = Math.max(8, Math.min(window.innerWidth - 64, state.orbPos.x));
+        state.orbPos.y = Math.max(8, Math.min(window.innerHeight - 64, state.orbPos.y));
+        orb.style.left = state.orbPos.x + 'px';
+        orb.style.top = state.orbPos.y + 'px';
+      }
+
+      function renderPanel() {
+        if (!state.open) {
+          panel.style.display = 'none';
+          return;
+        }
+        const bot = BOTS.find((b) => b.id === state.botId) || BOTS[1];
+        const px = Math.max(12, Math.min(window.innerWidth - 296, state.orbPos.x - 230));
+        const py = Math.max(12, Math.min(window.innerHeight - 280, state.orbPos.y - 120));
+        panel.style.left = px + 'px';
+        panel.style.top = py + 'px';
+        panel.style.display = 'block';
+
+        panel.innerHTML =
+          '<div class="panel-status"><span>BRAWL</span><span>' + state.statusText + '</span></div>' +
+          '<button class="ctrl-btn" data-act="side"><span>WHICH PLAY?</span><span class="val">' + state.whichPlay.toUpperCase() + '</span></button>' +
+          '<button class="ctrl-btn" data-act="bot"><span>SWITCH</span><span class="val">' + bot.name.toUpperCase() + ' (' + bot.elo + ')</span></button>' +
+          '<button class="ctrl-btn" data-act="loop"><span>TIME LOOP</span><span class="val">' + (state.timeLoopMs / 1000).toFixed(1) + 's</span></button>' +
+          '<button class="ctrl-btn primary ' + (state.scanning ? 'active' : '') + '" data-act="scan">' + (state.scanning ? 'STOP' : 'SCAN') + '</button>';
+      }
+
+      panel.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const act = btn.getAttribute('data-act');
+        if (act === 'side') {
+          const order = ['auto', 'white', 'black'];
+          state.whichPlay = order[(order.indexOf(state.whichPlay) + 1) % order.length];
+          state.lastSig = null;
+        } else if (act === 'bot') {
+          const idx = BOTS.findIndex((b) => b.id === state.botId);
+          state.botId = BOTS[(idx + 1) % BOTS.length].id;
+          state.lastSig = null;
+        } else if (act === 'loop') {
+          const vals = [500, 1000, 1800, 3000];
+          const idx = vals.findIndex((v) => v >= state.timeLoopMs);
+          state.timeLoopMs = vals[(idx + 1) % vals.length];
+        } else if (act === 'scan') {
+          state.scanning = !state.scanning;
+          if (state.scanning) startLoop();
+          else stopLoop();
+        }
+        api.saveSettings({
+          whichPlay: state.whichPlay,
+          botId: state.botId,
+          timeLoopMs: state.timeLoopMs,
+          scanning: state.scanning
+        });
+        renderPanel();
+      });
+
+      document.addEventListener('pointerdown', (e) => {
+        if (state.open && !panel.contains(e.target) && !orb.contains(e.target)) {
+          state.open = false;
+          renderPanel();
+          syncMousePassThrough(false);
+        }
+      });
+
+      let dragging = false, moved = false, startX = 0, startY = 0, origX = 0, origY = 0, holdInterval = null;
+      orb.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        orb.setPointerCapture(e.pointerId);
+        dragging = true;
+        moved = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        origX = state.orbPos.x;
+        origY = state.orbPos.y;
+        const t0 = Date.now();
+        holdInterval = setInterval(() => {
+          if (moved || !dragging) return;
+          const elapsed = Date.now() - t0;
+          if (elapsed < 220) return;
+          const pct = Math.min(1, elapsed / 5000);
+          holdCircle.style.strokeDashoffset = String(182.2 * (1 - pct));
+          if (pct >= 1) {
+            clearInterval(holdInterval);
+            holdInterval = null;
+            holdCircle.style.strokeDashoffset = '182.2';
+            stopLoop();
+            state.open = false;
+            renderPanel();
+            api.deactivateWindow();
+          }
+        }, 30);
+      });
+
+      orb.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) > 7) {
+          moved = true;
+          clearInterval(holdInterval);
+          holdInterval = null;
+          holdCircle.style.strokeDashoffset = '182.2';
+        }
+        if (moved) {
+          state.orbPos.x = origX + dx;
+          state.orbPos.y = origY + dy;
+          clampOrb();
+        }
+      });
+
+      orb.addEventListener('pointerup', () => {
+        clearInterval(holdInterval);
+        holdInterval = null;
+        holdCircle.style.strokeDashoffset = '182.2';
+        if (!dragging) return;
+        dragging = false;
+        if (moved) {
+          api.saveSettings({ orbPos: state.orbPos });
+        } else {
+          state.open = !state.open;
+          renderPanel();
+        }
+      });
+
+      function detectCheckerboardAndPieces(img) {
+        offscreen.width = img.width;
+        offscreen.height = img.height;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, img.width, img.height).data;
+        const w = img.width;
+        const h = img.height;
+        const lumAt = (x, y) => {
+          const ix = Math.max(0, Math.min(w - 1, x | 0));
+          const iy = Math.max(0, Math.min(h - 1, y | 0));
+          const i = (iy * w + ix) * 4;
+          return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        };
+
+        const minDim = Math.min(w, h);
+        let bestScore = 0;
+        let bestRect = null;
+        for (const frac of [0.82, 0.7, 0.56, 0.44]) {
+          const size = Math.round(minDim * frac);
+          const sq = size / 8;
+          for (let y = 0; y + size <= h; y += Math.max(10, Math.round(h / 24))) {
+            for (let x = 0; x + size <= w; x += Math.max(10, Math.round(w / 24))) {
+              let even = 0, odd = 0, ec = 0, oc = 0;
+              for (let r = 2; r <= 5; r++) {
+                for (let c = 0; c < 8; c++) {
+                  const l = lumAt(x + c * sq + sq * 0.18, y + r * sq + sq * 0.18);
+                  if ((r + c) % 2 === 0) { even += l; ec++; } else { odd += l; oc++; }
+                }
+              }
+              const score = Math.abs(even / ec - odd / oc);
+              if (score > bestScore) {
+                bestScore = score;
+                bestRect = { left: x, top: y, size, sq };
+              }
+            }
+          }
+        }
+        if (bestScore < 18 || !bestRect) return null;
+
+        const orientation = state.whichPlay === 'black' ? 'b' : 'w';
+        const grid = Array.from({ length: 8 }, () => Array(8).fill('.'));
+        let pieces = 0;
+
+        for (let r = 0; r < 8; r++) {
+          for (let c = 0; c < 8; c++) {
+            const sx = bestRect.left + c * bestRect.sq;
+            const sy = bestRect.top + r * bestRect.sq;
+            const bgLum = lumAt(sx + bestRect.sq * 0.14, sy + bestRect.sq * 0.14);
+            let hits = 0, fgSum = 0;
+            for (let gy = 1; gy <= 5; gy++) {
+              for (let gx = 1; gx <= 5; gx++) {
+                const l = lumAt(sx + bestRect.sq * (0.2 + gx * 0.1), sy + bestRect.sq * (0.2 + gy * 0.1));
+                if (Math.abs(l - bgLum) > 26) { hits++; fgSum += l; }
+              }
+            }
+            if (hits >= 4) {
+              pieces++;
+              const isWhite = (fgSum / hits) > 145;
+              const ratio = hits / 25;
+              const base = ratio > 0.6 ? 'q' : ratio > 0.48 ? 'k' : ratio > 0.38 ? 'r' : ratio > 0.3 ? 'n' : ratio > 0.22 ? 'b' : 'p';
+              grid[r][c] = isWhite ? base.toUpperCase() : base;
+            }
+          }
+        }
+        if (pieces < 4) return null;
+
+        const rows = [];
+        for (let fr = 0; fr < 8; fr++) {
+          const vr = orientation === 'w' ? fr : 7 - fr;
+          let empty = 0, rowStr = '';
+          for (let fc = 0; fc < 8; fc++) {
+            const vc = orientation === 'w' ? fc : 7 - fc;
+            const ch = grid[vr][vc];
+            if (ch === '.') empty++;
+            else {
+              if (empty > 0) { rowStr += empty; empty = 0; }
+              rowStr += ch;
+            }
+          }
+          if (empty > 0) rowStr += empty;
+          rows.push(rowStr);
+        }
+
+        const turn = state.whichPlay === 'black' ? 'b' : state.whichPlay === 'white' ? 'w' : orientation;
+        const scaleX = window.innerWidth / w;
+        const scaleY = window.innerHeight / h;
+
+        return {
+          fen: rows.join('/') + ' ' + turn + ' KQkq - 0 1',
+          sig: orientation + ':' + grid.map((r) => r.join('')).join(''),
+          orientation,
+          bounds: {
+            left: bestRect.left * scaleX,
+            top: bestRect.top * scaleY,
+            width: bestRect.size * scaleX,
+            height: bestRect.size * scaleY
+          }
+        };
+      }
+
+      function renderOverlay() {
+        const b = state.board;
+        if (!b || !state.scanning) {
+          overlaySvg.innerHTML = '';
+          return;
+        }
+        const sqW = b.bounds.width / 8;
+        const sqH = b.bounds.height / 8;
+        let svg =
+          '<rect x="' + b.bounds.left + '" y="' + b.bounds.top + '" width="' + b.bounds.width + '" height="' + b.bounds.height + '" fill="none" stroke="rgba(168,85,247,0.55)" stroke-width="2" rx="4"/>';
+
+        const mv = state.suggestion;
+        if (mv && mv.from && mv.to) {
+          const coords = (sq) => {
+            const f = sq.charCodeAt(0) - 97;
+            const r = Number(sq[1]);
+            const col = b.orientation === 'w' ? f : 7 - f;
+            const row = b.orientation === 'w' ? 8 - r : r - 1;
+            return {
+              x: b.bounds.left + col * sqW,
+              y: b.bounds.top + row * sqH,
+              cx: b.bounds.left + (col + 0.5) * sqW,
+              cy: b.bounds.top + (row + 0.5) * sqH
+            };
+          };
+          const fromC = coords(mv.from);
+          const toC = coords(mv.to);
+          svg +=
+            '<rect x="' + fromC.x + '" y="' + fromC.y + '" width="' + sqW + '" height="' + sqH + '" fill="rgba(168,85,247,0.34)"/>' +
+            '<rect x="' + toC.x + '" y="' + toC.y + '" width="' + sqW + '" height="' + sqH + '" fill="rgba(192,132,252,0.42)"/>' +
+            '<defs><marker id="brawl-arrow" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#d8b4fe"/></marker></defs>' +
+            '<line x1="' + fromC.cx + '" y1="' + fromC.cy + '" x2="' + toC.cx + '" y2="' + toC.cy + '" stroke="#c084fc" stroke-width="7" stroke-linecap="round" marker-end="url(#brawl-arrow)"/>';
+        }
+        overlaySvg.innerHTML = svg;
+      }
+
+      async function tickScan() {
+        if (!state.scanning) return;
+        try {
+          const cap = await api.captureScreen();
+          if (cap && cap.dataUrl) {
+            const img = new Image();
+            img.onload = async () => {
+              const detected = detectCheckerboardAndPieces(img);
+              if (!detected) {
+                state.statusText = 'BOARD NOT FOUND';
+                state.board = null;
+                state.suggestion = null;
+                renderOverlay();
+                if (state.open) renderPanel();
+                return;
+              }
+              state.board = detected;
+              if (detected.sig !== state.lastSig) {
+                state.lastSig = detected.sig;
+                const res = await fetch(state.serverUrl.replace(/\/$/, '') + '/api/chess/brawl/suggest', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    fen: detected.fen,
+                    botId: state.botId,
+                    side: state.whichPlay,
+                    source: 'windows-desktop'
+                  })
+                });
+                if (res.ok) {
+                  const data = await res.json();
+                  const s = data.suggestion || data;
+                  const uci = s.bestMoveUci || s.uci || '';
+                  const san = s.bestMoveSan || s.san || uci;
+                  const from = s.from || (uci.length >= 2 ? uci.slice(0, 2) : '');
+                  const to = s.to || (uci.length >= 4 ? uci.slice(2, 4) : '');
+                  state.suggestion = from && to ? { uci, san, from, to, evalLabel: s.evalLabel || '' } : null;
+                  state.statusText = state.suggestion ? ('LOCKED · ' + san) : 'NO LEGAL MOVE';
+                }
+              }
+              renderOverlay();
+              if (state.open) renderPanel();
+            };
+            img.src = cap.dataUrl;
+          }
+        } catch {
+          state.statusText = 'OFFLINE';
+        }
+        if (state.scanning) {
+          scanTimer = setTimeout(tickScan, state.timeLoopMs);
+        }
+      }
+
+      function startLoop() {
+        clearTimeout(scanTimer);
+        state.scanning = true;
+        state.statusText = 'SCANNING';
+        tickScan();
+      }
+
+      function stopLoop() {
+        clearTimeout(scanTimer);
+        state.scanning = false;
+        state.statusText = 'STANDBY';
+        state.board = null;
+        state.suggestion = null;
+        state.lastSig = null;
+        renderOverlay();
+      }
+
+      api.onDeactivate(() => {
+        stopLoop();
+        state.open = false;
+        renderPanel();
+      });
+      api.onRestore(() => {
+        clampOrb();
+      });
+
+      api.loadSettings().then(async (saved) => {
+        if (saved) {
+          state = { ...state, ...saved, orbPos: saved.orbPos || state.orbPos };
+        }
+        try {
+          const botsRes = await fetch(state.serverUrl.replace(/\/$/, '') + '/api/chess/brawl/bots');
+          if (botsRes.ok) {
+            const payload = await botsRes.json();
+            if (Array.isArray(payload.bots) && payload.bots.length > 0) {
+              BOTS.splice(
+                0,
+                BOTS.length,
+                ...payload.bots.map((b) => ({
+                  id: b.id,
+                  name: b.name,
+                  elo: b.rating || b.elo || 1800
+                }))
+              );
+              if (!BOTS.some((b) => b.id === state.botId)) {
+                state.botId = BOTS[0].id;
+              }
+            }
+          }
+        } catch {
+          // keep fallback bots offline
+        }
+        clampOrb();
+        if (state.scanning) startLoop();
+      });
+    })();
+  </script>
+</body>
+</html>

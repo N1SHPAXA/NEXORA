@@ -46,7 +46,18 @@ const TIME_LOOP_OPTIONS = [
   { ms: 5000, label: '5.0s', desc: 'Relaxed' },
 ];
 
-const PANEL_WIDTH = 340;
+const PANEL_WIDTH = 344;
+
+function readViewport() {
+  if (typeof window === 'undefined') return { w: 1280, h: 800, ox: 0, oy: 0 };
+  const vv = window.visualViewport;
+  return {
+    w: vv?.width ?? window.innerWidth,
+    h: vv?.height ?? window.innerHeight,
+    ox: vv?.offsetLeft ?? 0,
+    oy: vv?.offsetTop ?? 0,
+  };
+}
 
 function formatTimeLoopLabel(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -88,17 +99,20 @@ export function BrawlCompactPanel({
 }: BrawlCompactPanelProps) {
   const [drawer, setDrawer] = useState<ActiveDrawer>('none');
   const [measuredHeight, setMeasuredHeight] = useState(372);
-  const [viewport, setViewport] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
-    h: typeof window !== 'undefined' ? window.innerHeight : 800,
-  }));
+  const [viewport, setViewport] = useState(readViewport);
 
   const panelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    const onResize = () => setViewport(readViewport());
     window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize, { passive: true });
+    window.visualViewport?.addEventListener('scroll', onResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('scroll', onResize);
+    };
   }, []);
 
   useEffect(() => {
@@ -109,10 +123,21 @@ export function BrawlCompactPanel({
     }
   }, [drawer, phase, suggestion, viewport.h, measuredHeight]);
 
-  const panelWidth = Math.min(PANEL_WIDTH, viewport.w - 24);
+  const isCompactMobile = viewport.w < 540;
+  const panelWidth = Math.min(PANEL_WIDTH, Math.max(272, viewport.w - 24));
+  const defaultPanelPos = isCompactMobile
+    ? {
+        x: Math.round(viewport.ox + (viewport.w - panelWidth) / 2),
+        y: Math.max(viewport.oy + 64, Math.round(viewport.oy + viewport.h - measuredHeight - 16)),
+      }
+    : {
+        x: Math.max(12, viewport.ox + viewport.w - panelWidth - 22),
+        y: Math.max(72, viewport.oy + viewport.h - 432),
+      };
+
   const resolvedPos = clampFloatingCoord(
-    settings.panelPos?.x ?? Math.max(12, viewport.w - PANEL_WIDTH - 22),
-    settings.panelPos?.y ?? Math.max(72, viewport.h - 432),
+    settings.panelPos?.x ?? defaultPanelPos.x,
+    settings.panelPos?.y ?? defaultPanelPos.y,
     panelWidth,
     measuredHeight,
     12
@@ -120,25 +145,25 @@ export function BrawlCompactPanel({
 
   const [dragOverride, setDragOverride] = useState<{ x: number; y: number } | null>(null);
   const dragOverrideRef = useRef<{ x: number; y: number } | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; ox: number; oy: number } | null>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; ox: number; oy: number } | null>(null);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
-      if (!dragRef.current) return;
+      if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
       const d = dragRef.current;
       const liveHeight = panelRef.current?.offsetHeight || 372;
       const clamped = clampFloatingCoord(
         d.ox + (e.clientX - d.startX),
         d.oy + (e.clientY - d.startY),
-        Math.min(PANEL_WIDTH, viewport.w - 24),
+        Math.min(PANEL_WIDTH, Math.max(272, viewport.w - 24)),
         liveHeight,
         12
       );
       dragOverrideRef.current = clamped;
       setDragOverride(clamped);
     };
-    const onUp = () => {
-      if (!dragRef.current) return;
+    const onUp = (e: PointerEvent) => {
+      if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
       const d = dragRef.current;
       dragRef.current = null;
       const latestPos = dragOverrideRef.current ?? { x: d.ox, y: d.oy };
@@ -178,24 +203,28 @@ export function BrawlCompactPanel({
       data-brawl-internal="true"
       aria-label="BRAWL Chess Intelligence"
       style={{
-        left: `${finalX}px`,
-        top: `${finalY}px`,
+        transform: `translate3d(${finalX}px, ${finalY}px, 0)`,
+        left: 0,
+        top: 0,
         width: `${panelWidth}px`,
         zIndex: 54,
       }}
       className="animate-panel-enter fixed overflow-hidden rounded-2xl border border-violet-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_28px_72px_-16px_rgba(59,7,100,0.72)] backdrop-blur-2xl"
     >
-      {/* Obsidian Header — Draggable Surface */}
+      {/* Obsidian Header — Touch & Mouse Draggable Surface */}
       <header
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          e.preventDefault();
           dragRef.current = {
+            pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
             ox: finalX,
             oy: finalY,
           };
         }}
+        style={{ touchAction: 'none' }}
         className="flex cursor-move select-none items-center justify-between gap-3 border-b border-violet-400/15 bg-gradient-to-r from-[#090612] via-[#0C081B] to-[#080B19] px-4 py-3"
       >
         <div className="flex min-w-0 items-center gap-2.5">
@@ -235,7 +264,7 @@ export function BrawlCompactPanel({
         </span>
       </header>
 
-      <div className="max-h-[78vh] divide-y divide-white/[0.06] overflow-y-auto px-4 py-3.5">
+      <div className="max-h-[72vh] divide-y divide-white/[0.06] overflow-y-auto px-4 py-3.5">
         {/* LIVE ANALYSIS & DETECTION SURFACE */}
         <section className="pb-3.5">
           <div className="rounded-xl border border-violet-400/20 bg-gradient-to-b from-[#0C0919]/95 to-[#070610]/95 p-3">
@@ -272,7 +301,7 @@ export function BrawlCompactPanel({
                 </div>
                 <p className="text-[11px] leading-relaxed text-slate-400">
                   {statusMessage ||
-                    'Open a supported chessboard on this page, or enable the BRAWL browser extension to scan external chess sites.'}
+                    'Open a NEXUS board here, use the BRAWL browser extension on Chess.com, or launch the Android/Windows companion for cross-app overlays.'}
                 </p>
               </div>
             ) : !settings.scanningEnabled ? (
@@ -363,13 +392,17 @@ export function BrawlCompactPanel({
               {settings.whichPlay === 'w' ? 'White' : 'Black'}
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.07] bg-[#090713] p-1" role="radiogroup" aria-label="Which Play">
+          <div
+            className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.07] bg-[#090713] p-1"
+            role="radiogroup"
+            aria-label="Which Play"
+          >
             <button
               type="button"
               role="radio"
               aria-checked={settings.whichPlay === 'w'}
               onClick={() => onChangeWhichPlay('w')}
-              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold tracking-wide whitespace-nowrap transition-colors ${
+              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold tracking-wide whitespace-nowrap transition-colors ${
                 settings.whichPlay === 'w'
                   ? 'border border-purple-400/60 bg-gradient-to-r from-violet-600/35 to-indigo-600/25 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.8)]'
                   : 'border border-transparent text-slate-400 hover:text-white'
@@ -383,7 +416,7 @@ export function BrawlCompactPanel({
               role="radio"
               aria-checked={settings.whichPlay === 'b'}
               onClick={() => onChangeWhichPlay('b')}
-              className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold tracking-wide whitespace-nowrap transition-colors ${
+              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold tracking-wide whitespace-nowrap transition-colors ${
                 settings.whichPlay === 'b'
                   ? 'border border-purple-400/60 bg-gradient-to-r from-violet-600/35 to-indigo-600/25 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.8)]'
                   : 'border border-transparent text-slate-400 hover:text-white'
@@ -401,7 +434,7 @@ export function BrawlCompactPanel({
             <button
               type="button"
               onClick={() => setDrawer((d) => (d === 'switch' ? 'none' : 'switch'))}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
+              className={`flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors ${
                 drawer === 'switch'
                   ? 'border-purple-400/70 bg-gradient-to-b from-violet-600/28 to-indigo-600/18 text-white'
                   : 'border-white/[0.08] bg-[#0A0815] text-slate-200 hover:border-purple-400/40 hover:text-white'
@@ -415,7 +448,7 @@ export function BrawlCompactPanel({
             <button
               type="button"
               onClick={() => setDrawer((d) => (d === 'timeloop' ? 'none' : 'timeloop'))}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
+              className={`flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors ${
                 drawer === 'timeloop'
                   ? 'border-purple-400/70 bg-gradient-to-b from-violet-600/28 to-indigo-600/18 text-white'
                   : 'border-white/[0.08] bg-[#0A0815] text-slate-200 hover:border-purple-400/40 hover:text-white'
@@ -437,7 +470,7 @@ export function BrawlCompactPanel({
                   onScan();
                 }
               }}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
+              className={`flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors ${
                 settings.scanningEnabled
                   ? 'border-rose-400/45 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
                   : 'border-purple-400/55 bg-gradient-to-br from-violet-600/85 to-indigo-600/85 text-white hover:from-violet-500 hover:to-indigo-500'
@@ -471,7 +504,7 @@ export function BrawlCompactPanel({
                 {activeBot.name} · {formatBotRating(activeBot)}
               </span>
             </div>
-            <div className="max-h-[210px] space-y-1 overflow-y-auto pr-0.5">
+            <div className="max-h-[210px] space-y-1.5 overflow-y-auto pr-0.5">
               {officialBots.map((bot) => {
                 const selected = settings.selectedBotId === bot.id;
                 return (
@@ -482,7 +515,7 @@ export function BrawlCompactPanel({
                       onSwitchEngine(bot);
                       setDrawer('none');
                     }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition-colors ${
+                    className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-lg border p-2 text-left transition-colors ${
                       selected
                         ? 'border-purple-400/70 bg-gradient-to-r from-violet-600/25 to-indigo-600/15'
                         : 'border-white/[0.06] bg-[#0B0916] hover:border-purple-400/35'
@@ -529,7 +562,7 @@ export function BrawlCompactPanel({
                       onChangeTimeLoop(opt.ms);
                       setDrawer('none');
                     }}
-                    className={`rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                    className={`min-h-[44px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
                       selected
                         ? 'border-indigo-400/70 bg-indigo-500/20 text-white'
                         : 'border-white/[0.07] bg-[#0B0916] text-slate-300 hover:border-indigo-400/40'

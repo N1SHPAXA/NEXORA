@@ -34,23 +34,78 @@ const PIECE_MAP_CHAR: Record<string, PieceType> = {
   k: 'k',
 };
 
+function detectBoardOrientation(boardEl: HTMLElement): Color {
+  if (
+    boardEl.dataset.orientation === 'b' ||
+    boardEl.classList.contains('flipped') ||
+    boardEl.hasAttribute('flipped') ||
+    Boolean(boardEl.closest('.orientation-black'))
+  ) {
+    return 'b';
+  }
+  const coordRoot = boardEl.shadowRoot || boardEl;
+  const firstRankLabel = coordRoot.querySelector<HTMLElement>(
+    '.coordinate-light, .coordinate-dark, .coordinates text, coords.ranks coord'
+  );
+  if (firstRankLabel) {
+    const txt = (firstRankLabel.textContent || '').trim();
+    const labelRect = firstRankLabel.getBoundingClientRect();
+    const boardRect = boardEl.getBoundingClientRect();
+    if (boardRect.height > 80 && txt === '1' && labelRect.top < boardRect.top + boardRect.height * 0.25) {
+      return 'b';
+    }
+    if (boardRect.height > 80 && txt === '8' && labelRect.top > boardRect.top + boardRect.height * 0.75) {
+      return 'b';
+    }
+  }
+  return 'w';
+}
+
 function parseChessComPieceClasses(boardEl: HTMLElement): { fen: string; orientation: Color } | null {
-  const pieceNodes = boardEl.querySelectorAll<HTMLElement>('.piece');
+  const queryRoot = boardEl.shadowRoot || boardEl;
+  const pieceNodes = queryRoot.querySelectorAll<HTMLElement>('.piece, [data-piece]');
   if (pieceNodes.length < 2) return null;
+
+  const orientation = detectBoardOrientation(boardEl);
+  const boardRect = boardEl.getBoundingClientRect();
+  const sqW = boardRect.width / 8;
+  const sqH = boardRect.height / 8;
 
   const grid: (Piece | null)[][] = Array.from({ length: 8 }, () => Array(8).fill(null));
   let matched = 0;
 
   pieceNodes.forEach((node) => {
     const cls = node.className || '';
-    const pieceMatch = cls.match(/\b([wb])([pnbrqk])\b/);
-    const sqMatch = cls.match(/\bsquare-(\d)(\d)\b/);
-    if (!pieceMatch || !sqMatch) return;
+    const dataPiece = node.getAttribute('data-piece') || '';
+    const bgStyle = node.style?.backgroundImage || '';
+    const pieceMatch =
+      cls.match(/\b([wb])([pnbrqk])\b/) ||
+      dataPiece.match(/^([wb])([pnbrqk])$/i) ||
+      bgStyle.match(/\/([wb])([pnbrqk])\.(?:png|svg|webp)/i);
+    if (!pieceMatch) return;
 
-    const color = pieceMatch[1] as Color;
-    const type = PIECE_MAP_CHAR[pieceMatch[2]];
-    const file = Number.parseInt(sqMatch[1], 10) - 1;
-    const rank = Number.parseInt(sqMatch[2], 10) - 1;
+    const color = pieceMatch[1].toLowerCase() as Color;
+    const type = PIECE_MAP_CHAR[pieceMatch[2].toLowerCase()];
+    if (!type) return;
+
+    let file = -1;
+    let rank = -1;
+    const sqMatch = cls.match(/\bsquare-(\d)(\d)\b/);
+    if (sqMatch) {
+      file = Number.parseInt(sqMatch[1], 10) - 1;
+      rank = Number.parseInt(sqMatch[2], 10) - 1;
+    } else if (boardRect.width >= 120 && boardRect.height >= 120) {
+      const pRect = node.getBoundingClientRect();
+      if (pRect.width > 4 && pRect.height > 4) {
+        const cx = pRect.left + pRect.width / 2 - boardRect.left;
+        const cy = pRect.top + pRect.height / 2 - boardRect.top;
+        const vc = Math.max(0, Math.min(7, Math.floor(cx / sqW)));
+        const vr = Math.max(0, Math.min(7, Math.floor(cy / sqH)));
+        file = orientation === 'b' ? 7 - vc : vc;
+        rank = orientation === 'b' ? vr : 7 - vr;
+      }
+    }
+
     if (file < 0 || file > 7 || rank < 0 || rank > 7) return;
     const row = 7 - rank;
     grid[row][file] = { color, type };
@@ -59,8 +114,6 @@ function parseChessComPieceClasses(boardEl: HTMLElement): { fen: string; orienta
 
   if (matched < 2) return null;
 
-  const orientation: Color = boardEl.classList.contains('flipped') ? 'b' : 'w';
-  // Convert white-perspective grid to visual grid or directly encode whiteGrid
   const ranks: string[] = [];
   for (let r = 0; r < 8; r++) {
     let empty = 0;
@@ -139,7 +192,7 @@ function classifyHostPlatform(el: HTMLElement): BrawlPlatformKind {
     if (h.includes('lichess.org')) return 'lichess';
     if (h.includes('facebook.com') || h.includes('fb.com')) return 'facebook';
   }
-  if (el.matches('wc-chess-board, chess-board')) return 'chesscom';
+  if (el.matches('wc-chess-board, chess-board, #board-layout-chessboard .board')) return 'chesscom';
   if (el.matches('cg-board')) return 'lichess';
   return 'web';
 }
@@ -185,6 +238,7 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
     '[data-nexus-board="true"]',
     'wc-chess-board',
     'chess-board',
+    '#board-layout-chessboard .board',
     'cg-board',
     '[data-chess-board="true"]',
     '[data-fen]',
@@ -205,10 +259,9 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
     if (ratio < 0.72 || ratio > 1.38) continue;
 
     let fen = el.dataset.fen?.trim() || el.getAttribute('fen')?.trim() || '';
-    let orientation: Color =
-      el.dataset.orientation === 'b' || el.classList.contains('flipped') ? 'b' : 'w';
+    let orientation: Color = detectBoardOrientation(el);
 
-    if (!fen && el.matches('wc-chess-board, chess-board')) {
+    if (!fen && el.matches('wc-chess-board, chess-board, #board-layout-chessboard .board')) {
       const parsed = parseChessComPieceClasses(el);
       if (parsed) {
         fen = parsed.fen;
@@ -570,7 +623,7 @@ export function detectBoardFromCanvasFrame(
 }
 
 const BOARD_CONTAINER_SELECTOR =
-  '[data-nexus-board="true"], wc-chess-board, chess-board, cg-board, [data-chess-board="true"], [data-fen]';
+  '[data-nexus-board="true"], wc-chess-board, chess-board, #board-layout-chessboard .board, cg-board, [data-chess-board="true"], [data-fen]';
 
 function isMutationBoardRelevant(mutation: MutationRecord): boolean {
   const target = mutation.target;

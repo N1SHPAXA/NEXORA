@@ -2874,23 +2874,134 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
   }
 });
 
+function collectDirectoryFilesForZip(
+  baseDir: string,
+  zipRoot: string
+): Array<{ name: string; data: Buffer }> {
+  const out: Array<{ name: string; data: Buffer }> = [];
+  const walk = (dir: string, relPrefix: string) => {
+    const entries = fs.readdirSync(dir).sort();
+    for (const entry of entries) {
+      if (entry === 'node_modules' || entry === '.git' || entry === 'build' || entry === '.gradle') continue;
+      const fullPath = path.join(dir, entry);
+      const stat = fs.statSync(fullPath);
+      const relPath = relPrefix ? `${relPrefix}/${entry}` : entry;
+      if (stat.isDirectory()) {
+        walk(fullPath, relPath);
+      } else if (stat.isFile()) {
+        out.push({
+          name: `${zipRoot}/${relPath}`.replace(/\\/g, '/'),
+          data: fs.readFileSync(fullPath),
+        });
+      }
+    }
+  };
+  if (fs.existsSync(baseDir)) {
+    walk(baseDir, '');
+  }
+  return out;
+}
+
+app.get('/api/brawl/platforms', (_req, res) => {
+  res.json({
+    version: '2.2.0',
+    platforms: [
+      {
+        id: 'web',
+        name: 'NEXUS Web & Mobile Browser',
+        capability: 'In-page draggable circular 3D orb + touch drag + Stockfish vision',
+        bundleUrl: null,
+      },
+      {
+        id: 'extension',
+        name: 'Chrome / Edge / Firefox Extension',
+        capability: 'Floating BRAWL across Chess.com, Lichess, and external browser tabs',
+        bundleUrl: '/api/brawl/extension-bundle.zip',
+      },
+      {
+        id: 'android',
+        name: 'Android Overlay App (Kotlin)',
+        capability: 'SYSTEM_ALERT_WINDOW floating orb & MediaProjection over home screen, Chrome, and Chess.com app',
+        bundleUrl: '/api/brawl/android-bundle.zip',
+      },
+      {
+        id: 'ios',
+        name: 'iPhone & iPad Companion (SwiftUI + Safari Extension)',
+        capability: 'Safari Web Extension + WKWebView Chess Browser + ReplayKit PiP (respects iOS app-overlay restrictions)',
+        bundleUrl: '/api/brawl/ios-bundle.zip',
+      },
+      {
+        id: 'windows',
+        name: 'Windows Desktop Overlay',
+        capability: 'Always-on-top click-through transparent window with desktop screen vision',
+        bundleUrl: '/api/brawl/windows-bundle.zip',
+      },
+    ],
+  });
+});
+
 app.get('/api/brawl/extension-bundle.zip', (_req, res) => {
   const extDir = path.resolve(ROOT_DIR, 'extension/nexus-brawl');
   if (!fs.existsSync(extDir)) {
     res.status(404).json({ error: 'BRAWL extension source folder not found.' });
     return;
   }
-  const files = fs
-    .readdirSync(extDir)
-    .filter((f) => fs.statSync(path.join(extDir, f)).isFile())
-    .sort()
-    .map((f) => ({
-      name: `nexus-brawl/${f}`,
-      data: fs.readFileSync(path.join(extDir, f)),
-    }));
+  const files = collectDirectoryFilesForZip(extDir, 'nexus-brawl');
   const zipBuf = buildZipBuffer(files);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-extension.zip"');
+  res.setHeader('Content-Length', String(zipBuf.length));
+  res.send(zipBuf);
+});
+
+app.get('/api/brawl/android-bundle.zip', (_req, res) => {
+  const androidDir = path.resolve(ROOT_DIR, 'platforms/android/nexus-brawl');
+  if (!fs.existsSync(androidDir)) {
+    res.status(404).json({ error: 'Android BRAWL source folder not found.' });
+    return;
+  }
+  const files = collectDirectoryFilesForZip(androidDir, 'nexus-brawl-android');
+  const zipBuf = buildZipBuffer(files);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-android.zip"');
+  res.setHeader('Content-Length', String(zipBuf.length));
+  res.send(zipBuf);
+});
+
+app.get('/api/brawl/ios-bundle.zip', (_req, res) => {
+  const iosDir = path.resolve(ROOT_DIR, 'platforms/ios/NexusBrawl');
+  if (!fs.existsSync(iosDir)) {
+    res.status(404).json({ error: 'iOS BRAWL source folder not found.' });
+    return;
+  }
+  const files = collectDirectoryFilesForZip(iosDir, 'NexusBrawl-iOS');
+  const extDir = path.resolve(ROOT_DIR, 'extension/nexus-brawl');
+  for (const webAsset of ['content.js', 'content.css', 'background.js', 'popup.html', 'popup.js']) {
+    const p = path.join(extDir, webAsset);
+    if (fs.existsSync(p)) {
+      files.push({
+        name: `NexusBrawl-iOS/SafariWebExtension/${webAsset}`,
+        data: fs.readFileSync(p),
+      });
+    }
+  }
+  const zipBuf = buildZipBuffer(files);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-ios.zip"');
+  res.setHeader('Content-Length', String(zipBuf.length));
+  res.send(zipBuf);
+});
+
+app.get('/api/brawl/windows-bundle.zip', (_req, res) => {
+  const winDir = path.resolve(ROOT_DIR, 'platforms/windows/NexusBrawlDesktop');
+  if (!fs.existsSync(winDir)) {
+    res.status(404).json({ error: 'Windows BRAWL source folder not found.' });
+    return;
+  }
+  const files = collectDirectoryFilesForZip(winDir, 'NexusBrawlDesktop');
+  const zipBuf = buildZipBuffer(files);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-windows.zip"');
   res.setHeader('Content-Length', String(zipBuf.length));
   res.send(zipBuf);
 });

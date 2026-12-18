@@ -262,11 +262,16 @@ export function clampFloatingCoord(
   margin = 12
 ): { x: number; y: number } {
   if (typeof window === 'undefined') return { x, y };
-  const maxX = Math.max(margin, window.innerWidth - width - margin);
-  const maxY = Math.max(margin, window.innerHeight - height - margin);
+  const vv = window.visualViewport;
+  const minX = (vv?.offsetLeft ?? 0) + margin;
+  const minY = (vv?.offsetTop ?? 0) + margin;
+  const vw = vv?.width ?? window.innerWidth;
+  const vh = vv?.height ?? window.innerHeight;
+  const maxX = Math.max(minX, minX + vw - width - margin * 2);
+  const maxY = Math.max(minY, minY + vh - height - margin * 2);
   return {
-    x: Math.round(Math.max(margin, Math.min(maxX, x))),
-    y: Math.round(Math.max(margin, Math.min(maxY, y))),
+    x: Math.round(Math.max(minX, Math.min(maxX, x))),
+    y: Math.round(Math.max(minY, Math.min(maxY, y))),
   };
 }
 

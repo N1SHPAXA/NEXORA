@@ -1,0 +1,12 @@
+{
+  "name": "nexus-brawl-desktop",
+  "version": "2.2.0",
+  "description": "NEXUS BRAWL — Transparent Always-On-Top Floating Chess Assistant for Windows",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^33.2.0"
+  }
+}

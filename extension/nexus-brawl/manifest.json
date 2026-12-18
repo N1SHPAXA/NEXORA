@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "BRAWL by NEXUS — Global Floating Chess Assistant",
-  "version": "2.0.0",
-  "description": "Global floating BRAWL chess assistant with animated board scanning, 3-layer purple move visualization, official NEXUS engines, and configurable TIME LOOP.",
+  "version": "2.2.0",
+  "description": "Global floating circular 3D BRAWL chess assistant across desktop and mobile browsers (Chrome, Edge, Firefox, Safari) with board-locked purple overlays and continuous auto-scan.",
   "permissions": [
     "storage",
     "activeTab"

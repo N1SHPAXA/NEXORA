@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { clampFloatingCoord, updateBrawlSettings } from '../../services/brawlPreferences';
 import type { BrawlLifecycleState, BrawlScanPhase, BrawlSettings } from '../../types/brawl';
-import { NexusMark } from '../NexusLogo';
 
 export interface BrawlMiniNotice {
   san: string;
@@ -21,11 +20,23 @@ interface BrawlFloatingButtonProps {
   onLongPressDeactivate: () => void;
 }
 
-const BUTTON_SIZE = 54;
+const BUTTON_SIZE = 56;
 const LONG_PRESS_DURATION_MS = 5000;
 const RING_SHOW_DELAY_MS = 260;
-const RING_RADIUS = 24;
+const RING_RADIUS = 25;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const DRAG_THRESHOLD_PX = 7;
+
+function readViewport() {
+  if (typeof window === 'undefined') return { w: 1280, h: 800, ox: 0, oy: 0 };
+  const vv = window.visualViewport;
+  return {
+    w: vv?.width ?? window.innerWidth,
+    h: vv?.height ?? window.innerHeight,
+    ox: vv?.offsetLeft ?? 0,
+    oy: vv?.offsetTop ?? 0,
+  };
+}
 
 export function BrawlFloatingButton({
   settings,
@@ -37,20 +48,24 @@ export function BrawlFloatingButton({
   onActivateAndScan,
   onLongPressDeactivate,
 }: BrawlFloatingButtonProps) {
-  const [viewport, setViewport] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
-    h: typeof window !== 'undefined' ? window.innerHeight : 800,
-  }));
+  const uid = useId().replace(/:/g, '');
+  const [viewport, setViewport] = useState(readViewport);
 
   useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    const onResize = () => setViewport(readViewport());
     window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize, { passive: true });
+    window.visualViewport?.addEventListener('scroll', onResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('scroll', onResize);
+    };
   }, []);
 
   const defaultPos = {
-    x: Math.max(16, viewport.w - BUTTON_SIZE - 22),
-    y: Math.max(84, viewport.h - BUTTON_SIZE - 24),
+    x: Math.max(16, viewport.ox + viewport.w - BUTTON_SIZE - 18),
+    y: Math.max(84, viewport.oy + viewport.h - BUTTON_SIZE - 24),
   };
   const resolvedPos = clampFloatingCoord(
     settings.buttonPos?.x ?? defaultPos.x,
@@ -64,6 +79,7 @@ export function BrawlFloatingButton({
   const [holdProgress, setHoldProgress] = useState(0);
 
   const dragStateRef = useRef<{
+    pointerId: number;
     startX: number;
     startY: number;
     originX: number;
@@ -90,10 +106,10 @@ export function BrawlFloatingButton({
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       const ds = dragStateRef.current;
-      if (!ds || ds.deactivated) return;
+      if (!ds || ds.pointerId !== e.pointerId || ds.deactivated) return;
       const dx = e.clientX - ds.startX;
       const dy = e.clientY - ds.startY;
-      if (Math.hypot(dx, dy) > 6) {
+      if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         ds.moved = true;
         cancelLongPress();
       }
@@ -109,9 +125,9 @@ export function BrawlFloatingButton({
       }
     };
 
-    const onPointerUp = (e: PointerEvent) => {
+    const finishPointer = (e: PointerEvent, cancelled: boolean) => {
       const ds = dragStateRef.current;
-      if (!ds) return;
+      if (!ds || ds.pointerId !== e.pointerId) return;
       dragStateRef.current = null;
       cancelLongPress();
 
@@ -133,73 +149,89 @@ export function BrawlFloatingButton({
 
       if (ds.moved) {
         updateBrawlSettings({ buttonPos: finalPos });
-      } else {
+      } else if (!cancelled) {
         onActivateScanRef.current();
       }
     };
 
+    const onPointerUp = (e: PointerEvent) => finishPointer(e, false);
+    const onPointerCancel = (e: PointerEvent) => finishPointer(e, true);
+
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
     return () => {
       cancelLongPress();
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
     };
   }, []);
 
   const pos = dragPos ?? resolvedPos;
-  const showCardOnLeft = pos.x > viewport.w * 0.45;
+  const showCardOnLeft = pos.x > viewport.ox + viewport.w * 0.45;
   const ringVisible = !deactivating && holdProgress > 0;
   const ringOffset = RING_CIRCUMFERENCE * (1 - holdProgress);
   const isScanningVisual =
     !deactivating && (phase === 'scanning' || (settings.scanningEnabled && analyzing));
   const isMinimizedAuto = !deactivating && lifecycleState === 'MINIMIZED';
+  const isDragging = dragPos !== null;
 
   return (
     <div
       data-brawl-internal="true"
       style={{
-        left: `${pos.x}px`,
-        top: `${pos.y}px`,
+        transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+        left: 0,
+        top: 0,
         zIndex: 55,
+        touchAction: 'none',
       }}
-      className="fixed select-none"
+      className="fixed select-none will-change-transform"
     >
       {/* Collapsed BOARD NOT FOUND notice when panel is minimized */}
-      {!deactivating && !settings.panelOpen && settings.scanningEnabled && phase === 'not_found' && !ringVisible && (
-        <div
-          role="status"
-          style={{
-            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
-            top: '10px',
-          }}
-          className="animate-panel-enter pointer-events-none absolute whitespace-nowrap rounded-xl border border-violet-400/35 bg-[#06060E]/95 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-violet-200 shadow-[0_14px_32px_-8px_rgba(88,28,135,0.65)] backdrop-blur-xl"
-        >
-          BOARD NOT FOUND
-        </div>
-      )}
+      {!deactivating &&
+        !settings.panelOpen &&
+        settings.scanningEnabled &&
+        phase === 'not_found' &&
+        !ringVisible &&
+        !isDragging && (
+          <div
+            role="status"
+            style={{
+              [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
+              top: '12px',
+            }}
+            className="animate-panel-enter pointer-events-none absolute whitespace-nowrap rounded-xl border border-violet-400/35 bg-[#06060E]/95 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-violet-200 shadow-[0_14px_32px_-8px_rgba(88,28,135,0.65)] backdrop-blur-xl"
+          >
+            BOARD NOT FOUND
+          </div>
+        )}
 
       {/* Subtle Minimized Auto-Scan Analysis Update Notice */}
-      {!deactivating && !settings.panelOpen && miniNotice && phase === 'ready' && !ringVisible && (
-        <div
-          role="status"
-          style={{
-            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
-            top: '8px',
-          }}
-          className="brawl-mini-toast pointer-events-none absolute flex items-center gap-2 whitespace-nowrap rounded-xl border border-purple-400/35 bg-[#06060E]/95 px-3 py-1.5 text-xs shadow-[0_16px_34px_-10px_rgba(124,58,237,0.7)] backdrop-blur-xl"
-        >
-          <span className="font-display font-bold text-white">{miniNotice.san}</span>
-          <span className="font-mono text-[11px] text-purple-300">
-            {miniNotice.fromSquare}→{miniNotice.toSquare}
-          </span>
-          <span className="font-mono text-[11px] font-semibold text-indigo-300 tabular-nums">
-            {miniNotice.evalLabel}
-          </span>
-        </div>
-      )}
+      {!deactivating &&
+        !settings.panelOpen &&
+        miniNotice &&
+        phase === 'ready' &&
+        !ringVisible &&
+        !isDragging && (
+          <div
+            role="status"
+            style={{
+              [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
+              top: '10px',
+            }}
+            className="brawl-mini-toast pointer-events-none absolute flex items-center gap-2 whitespace-nowrap rounded-xl border border-purple-400/35 bg-[#06060E]/95 px-3 py-1.5 text-xs shadow-[0_16px_34px_-10px_rgba(124,58,237,0.7)] backdrop-blur-xl"
+          >
+            <span className="font-display font-bold text-white">{miniNotice.san}</span>
+            <span className="font-mono text-[11px] text-purple-300">
+              {miniNotice.fromSquare}→{miniNotice.toSquare}
+            </span>
+            <span className="font-mono text-[11px] font-semibold text-indigo-300 tabular-nums">
+              {miniNotice.evalLabel}
+            </span>
+          </div>
+        )}
 
       {/* Long-press Deactivation Tooltip */}
       {ringVisible && (
@@ -210,7 +242,7 @@ export function BrawlFloatingButton({
           }}
           className="pointer-events-none absolute whitespace-nowrap rounded-xl border border-rose-400/40 bg-[#08060F]/95 px-3 py-1.5 text-[11px] font-medium text-rose-200 shadow-lg backdrop-blur-xl"
         >
-          Hold to close BRAWL ({Math.max(1, Math.ceil((1 - holdProgress) * 5))}s)
+          Hold to disable ({Math.max(1, Math.ceil((1 - holdProgress) * 5))}s)
         </div>
       )}
 
@@ -228,16 +260,23 @@ export function BrawlFloatingButton({
         </div>
       )}
 
-      {/* Elite Obsidian AI Floating Logo */}
+      {/* Compact Circular 3D Obsidian & Violet Floating BRAWL Emblem */}
       <button
         type="button"
         data-brawl-floating-btn="true"
         disabled={deactivating}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
-          if (e.button !== 0 || deactivating) return;
+          if ((e.pointerType === 'mouse' && e.button !== 0) || deactivating) return;
           e.preventDefault();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore pointer capture unavailability
+          }
           const startedAt = performance.now();
           dragStateRef.current = {
+            pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
             originX: pos.x,
@@ -267,43 +306,89 @@ export function BrawlFloatingButton({
           };
           holdRafRef.current = window.requestAnimationFrame(tickHold);
         }}
-        title="Click to open BRAWL · Drag to move · Hold 5s to disable"
+        style={{ touchAction: 'none' }}
+        title="Tap to open BRAWL · Drag anywhere · Hold 5s to disable"
         aria-label={`BRAWL chess intelligence (${lifecycleState})`}
-        className={`relative flex h-[54px] w-[54px] cursor-grab active:cursor-grabbing items-center justify-center overflow-hidden rounded-[16px] border backdrop-blur-2xl transition-transform duration-150 hover:scale-[1.04] ${
+        className={`relative flex h-[56px] w-[56px] cursor-grab active:cursor-grabbing items-center justify-center overflow-hidden rounded-full border-2 backdrop-blur-2xl transition-transform duration-150 ${
+          isDragging ? 'scale-105' : 'hover:scale-[1.04]'
+        } ${
           deactivating
-            ? 'brawl-deactivate-confirm pointer-events-none border-rose-400/75 bg-[#12091E]/95'
+            ? 'brawl-deactivate-confirm pointer-events-none border-rose-400/80 bg-[#12091E]/95'
             : isScanningVisual
-              ? 'border-purple-300/75 bg-gradient-to-br from-[#0F0921] via-[#090714] to-[#0B1026] shadow-[inset_0_1px_0_0_rgba(233,213,255,0.24),0_16px_38px_-6px_rgba(147,51,234,0.75)]'
+              ? 'border-purple-300/90 bg-[radial-gradient(circle_at_30%_22%,#3B1B78_0%,#120A26_48%,#05040B_100%)] shadow-[inset_0_2px_4px_rgba(243,232,255,0.34),inset_0_-6px_12px_rgba(4,2,10,0.92),0_14px_34px_-6px_rgba(168,85,247,0.82)]'
               : isMinimizedAuto || settings.scanningEnabled
-                ? 'border-violet-400/50 bg-gradient-to-br from-[#0B0819] via-[#06060D] to-[#090D20] shadow-[inset_0_1px_0_0_rgba(233,213,255,0.16),0_12px_30px_-8px_rgba(124,58,237,0.58)]'
-                : 'border-white/15 bg-[#06060D]/95 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08),0_10px_24px_-8px_rgba(0,0,0,0.85)]'
+                ? 'border-purple-400/75 bg-[radial-gradient(circle_at_30%_22%,#2A1459_0%,#0E091E_50%,#04040A_100%)] shadow-[inset_0_2px_4px_rgba(233,213,255,0.24),inset_0_-6px_12px_rgba(3,2,8,0.92),0_12px_28px_-6px_rgba(124,58,237,0.68)]'
+                : 'border-violet-400/40 bg-[radial-gradient(circle_at_30%_22%,#1B1235_0%,#090713_54%,#040409_100%)] shadow-[inset_0_1.5px_3px_rgba(233,213,255,0.16),inset_0_-6px_12px_rgba(0,0,0,0.92),0_10px_24px_-6px_rgba(0,0,0,0.88)]'
         }`}
       >
+        {/* 3D Spherical Top Specular Rim */}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_30%_25%,rgba(168,85,247,0.22),transparent_62%)]"
+          className="pointer-events-none absolute inset-[2px] rounded-full bg-[radial-gradient(circle_at_34%_18%,rgba(243,232,255,0.28),transparent_48%)]"
         />
-        <NexusMark size="md" animated={isScanningVisual} />
 
-        {/* Subtle Illuminated Scanning Arc */}
+        {/* Subtle Animated Purple Energy Core */}
+        <span
+          aria-hidden="true"
+          className={`brawl-core-pulse pointer-events-none absolute h-7 w-7 rounded-full blur-[5px] ${
+            isScanningVisual ? 'bg-purple-400/55' : 'bg-violet-500/35'
+          }`}
+        />
+
+        {/* Unified N-Nexus Glyph */}
+        <svg viewBox="0 0 64 64" className="relative z-10 h-8 w-8" aria-hidden="true">
+          <defs>
+            <linearGradient id={`brawl_orb_n_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#A5B4FC" />
+              <stop offset="50%" stopColor="#D8B4FE" />
+              <stop offset="100%" stopColor="#A855F7" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M19 48 V16 L32 33"
+            fill="none"
+            stroke={`url(#brawl_orb_n_${uid})`}
+            strokeWidth="4.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M45 16 V48 L32 31"
+            fill="none"
+            stroke={`url(#brawl_orb_n_${uid})`}
+            strokeWidth="4.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M14 39 L50 25"
+            fill="none"
+            stroke="#F3E8FF"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            opacity="0.9"
+          />
+        </svg>
+
+        {/* Orbital Scanning Arc */}
         {isScanningVisual && !ringVisible && (
           <svg
-            viewBox="0 0 54 54"
+            viewBox="0 0 56 56"
             aria-hidden="true"
             className="brawl-radar-orbit pointer-events-none absolute inset-0 h-full w-full"
           >
             <circle
-              cx="27"
-              cy="27"
-              r="24"
+              cx="28"
+              cy="28"
+              r="25"
               fill="none"
-              stroke="url(#brawl-orbit-grad)"
-              strokeWidth="2"
-              strokeDasharray="34 116"
+              stroke={`url(#brawl_orbit_${uid})`}
+              strokeWidth="2.2"
+              strokeDasharray="38 119"
               strokeLinecap="round"
             />
             <defs>
-              <linearGradient id="brawl-orbit-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <linearGradient id={`brawl_orbit_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor="#F3E8FF" />
                 <stop offset="55%" stopColor="#A855F7" />
                 <stop offset="100%" stopColor="#6366F1" />
@@ -315,25 +400,25 @@ export function BrawlFloatingButton({
         {/* Long-press Deactivation Progress Ring */}
         {ringVisible && (
           <svg
-            viewBox="0 0 54 54"
+            viewBox="0 0 56 56"
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
           >
             <circle
-              cx="27"
-              cy="27"
+              cx="28"
+              cy="28"
               r={RING_RADIUS}
               fill="none"
-              stroke="rgba(244, 63, 94, 0.22)"
-              strokeWidth="2.8"
+              stroke="rgba(244, 63, 94, 0.24)"
+              strokeWidth="3"
             />
             <circle
-              cx="27"
-              cy="27"
+              cx="28"
+              cy="28"
               r={RING_RADIUS}
               fill="none"
               stroke="#FB7185"
-              strokeWidth="2.8"
+              strokeWidth="3"
               strokeDasharray={RING_CIRCUMFERENCE}
               strokeDashoffset={ringOffset}
               strokeLinecap="round"

@@ -408,14 +408,33 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     });
 
     loopTimerRef.current = window.setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        !screenCaptureModule.isActive()
+      ) {
+        return;
+      }
       if (phaseRef.current !== 'scanning' && settingsRef.current.scanningEnabled) {
         performScanTick(false);
       }
     }, settings.timeLoopMs);
 
+    const onVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        phaseRef.current !== 'scanning' &&
+        settingsRef.current.scanningEnabled
+      ) {
+        performScanTick(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     return () => {
       stopDom();
       stopEnded();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (loopTimerRef.current !== null) {
         window.clearInterval(loopTimerRef.current);
         loopTimerRef.current = null;

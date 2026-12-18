@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "NEXUS BRAWL for Safari (iOS & iPadOS)",
+  "version": "2.2.0",
+  "description": "Floating circular 3D BRAWL chess assistant for Chess.com, Lichess, and NEXUS in Safari on iPhone and iPad.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://www.chess.com/*",
+    "https://chess.com/*",
+    "https://lichess.org/*",
+    "http://localhost/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": false
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/*",
+        "https://chess.com/*",
+        "https://lichess.org/*",
+        "http://localhost:3000/*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "NEXUS BRAWL"
+  }
+}

@@ -5,15 +5,18 @@ import {
   ChevronRight,
   Clock,
   Crown,
+  Download,
   FlaskConical,
   Globe,
   History,
   Infinity as InfinityIcon,
+  Laptop,
   Microscope,
   Palette,
   Play,
   Puzzle,
   Shield,
+  Smartphone,
   Sparkles,
   Swords,
   Trophy,
@@ -450,6 +453,88 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
             </button>
           );
         })}
+      </section>
+
+      {/* BRAWL Universal Cross-Platform Companion Packs */}
+      <section className="rounded-3xl border border-violet-500/25 bg-[#090712] p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-wider text-violet-300">
+              <span>BRAWL UNIVERSAL</span>
+              <span className="text-slate-600">·</span>
+              <span>CROSS-APPLICATION ENGINE</span>
+            </div>
+            <h2 className="mt-1 font-display text-lg sm:text-xl font-bold text-white">
+              Deploy BRAWL Across Android, iPhone &amp; iPad, Windows, and Browsers
+            </h2>
+            <p className="mt-1 text-xs text-slate-400 max-w-3xl">
+              Drag the circular 3D BRAWL logo anywhere on screen. Android uses system overlay + foreground capture over Chess.com and Chrome; Windows uses an always-on-top click-through overlay; iPhone &amp; iPad operate within iOS limits via Safari Web Extension, built-in browser, and ReplayKit PiP.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              arcadeAudio.playClick();
+              toggleBrawlActive();
+            }}
+            className={`inline-flex items-center gap-2 min-h-[44px] rounded-xl border px-4 py-2.5 text-xs font-bold whitespace-nowrap ${
+              brawlSettings.active
+                ? 'border-violet-400 bg-violet-600/30 text-white'
+                : 'border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>{brawlSettings.active ? 'Web BRAWL Active' : 'Launch Web BRAWL'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              title: 'Browser Extension',
+              meta: 'Chrome · Edge · Chess.com',
+              href: '/api/brawl/extension-bundle.zip',
+              icon: Globe,
+            },
+            {
+              title: 'Android Overlay App',
+              meta: 'Kotlin · SYSTEM_ALERT_WINDOW',
+              href: '/api/brawl/android-bundle.zip',
+              icon: Smartphone,
+            },
+            {
+              title: 'iPhone & iPad Kit',
+              meta: 'Safari Extension · ReplayKit PiP',
+              href: '/api/brawl/ios-bundle.zip',
+              icon: Smartphone,
+            },
+            {
+              title: 'Windows Desktop',
+              meta: 'Transparent Click-Through App',
+              href: '/api/brawl/windows-bundle.zip',
+              icon: Laptop,
+            },
+          ].map((pkg) => {
+            const PkgIcon = pkg.icon;
+            return (
+              <a
+                key={pkg.title}
+                href={pkg.href}
+                download
+                className="group min-h-[56px] rounded-2xl border border-white/10 bg-[#100D1D] hover:border-violet-400/50 px-4 py-3.5 flex items-center justify-between gap-3 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <PkgIcon className="h-4 w-4 text-violet-300 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">{pkg.title}</div>
+                    <div className="text-[11px] text-slate-400 truncate">{pkg.meta}</div>
+                  </div>
+                </div>
+                <Download className="h-4 w-4 text-violet-300 group-hover:text-white shrink-0" />
+              </a>
+            );
+          })}
+        </div>
       </section>
     </div>
   );
