@@ -9,10 +9,11 @@ import {
   type BrawlSettings,
   type BrawlSideSelection,
   type BrawlTimeControlClass,
+  type BrawlWhichPlay,
 } from '../types/brawl';
 
-const STORAGE_KEY = 'nexus_brawl_settings_v2';
-const CHANNEL_NAME = 'nexus_brawl_sync_v2';
+const STORAGE_KEY = 'nexus_brawl_settings_v3';
+const CHANNEL_NAME = 'nexus_brawl_sync_v3';
 const VALID_BOT_IDS = new Set([...CHESS_BOTS.map((b) => b.id), INFINIT_ENTITY.id]);
 
 const VALID_PERSONALITIES = new Set<BrawlPersonality>([
@@ -100,9 +101,13 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     : 'blitz';
   const highlightMode: BrawlHighlightMode = VALID_HIGHLIGHTS.has(r.highlightMode as BrawlHighlightMode)
     ? (r.highlightMode as BrawlHighlightMode)
-    : 'none';
+    : 'best_move';
 
   const active = Boolean(r.active);
+  const scanningEnabled = active ? Boolean(r.scanningEnabled) : false;
+  const whichPlay: BrawlWhichPlay = r.whichPlay === 'b' ? 'b' : 'w';
+  const timeLoopMs = Math.round(clamp(r.timeLoopMs, 250, 10000, DEFAULT_BRAWL_SETTINGS.timeLoopMs));
+
   const rawSide = VALID_SIDE_SELECTIONS.has(r.sideSelection as BrawlSideSelection)
     ? (r.sideSelection as BrawlSideSelection)
     : null;
@@ -111,7 +116,7 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     ? (r.autoPlayStatus as BrawlAutoPlayStatus)
     : 'idle';
   const autoPlayStatus: BrawlAutoPlayStatus =
-    active && sideSelection ? rawAutoStatus : active ? 'idle' : 'idle';
+    active && sideSelection ? rawAutoStatus : 'idle';
 
   const buttonPosRaw = r.buttonPos as { x?: unknown; y?: unknown } | null;
   const buttonPos =
@@ -126,15 +131,18 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
       : null;
 
   const permissions: BrawlPermissionState = {
-    screenReadingGranted: Boolean(pm.screenReadingGranted),
+    screenReadingGranted: pm.screenReadingGranted === undefined ? true : Boolean(pm.screenReadingGranted),
     screenCaptureGranted: Boolean(pm.screenCaptureGranted),
-    overlayDisplayGranted: pm.overlayDisplayGranted === undefined ? Boolean(pm.screenReadingGranted) : Boolean(pm.overlayDisplayGranted),
+    overlayDisplayGranted: pm.overlayDisplayGranted === undefined ? true : Boolean(pm.overlayDisplayGranted),
     grantedAt: typeof pm.grantedAt === 'number' && Number.isFinite(pm.grantedAt) ? pm.grantedAt : null,
   };
 
   return {
     active,
     panelOpen: Boolean(active && r.panelOpen),
+    scanningEnabled,
+    whichPlay,
+    timeLoopMs,
     buttonPos,
     panelPos,
     selectedBotId,
@@ -144,8 +152,8 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
         ? Math.round(clamp(r.difficultyEloOverride, 400, 3500, 1800))
         : null,
     timeControlClass,
-    responseBudgetMs: Math.round(clamp(r.responseBudgetMs, 150, 10000, DEFAULT_BRAWL_SETTINGS.responseBudgetMs)),
-    customBudgetMs: Math.round(clamp(r.customBudgetMs, 150, 10000, DEFAULT_BRAWL_SETTINGS.customBudgetMs)),
+    responseBudgetMs: Math.round(clamp(r.responseBudgetMs, 200, 10000, DEFAULT_BRAWL_SETTINGS.responseBudgetMs)),
+    customBudgetMs: Math.round(clamp(r.customBudgetMs, 200, 10000, DEFAULT_BRAWL_SETTINGS.customBudgetMs)),
     highlightMode,
     sideSelection,
     autoPlayStatus,
@@ -207,6 +215,7 @@ export function updateBrawlSettings(
 
   if (merged.active === false) {
     merged.panelOpen = false;
+    merged.scanningEnabled = false;
     merged.sideSelection = null;
     merged.autoPlayStatus = 'idle';
   }
@@ -240,6 +249,7 @@ export function toggleBrawlActive(explicit?: boolean): BrawlSettings {
   return updateBrawlSettings({
     active: nextActive,
     panelOpen: nextActive ? true : false,
+    scanningEnabled: nextActive ? true : false,
     ...(nextActive ? {} : { sideSelection: null, autoPlayStatus: 'idle' }),
   });
 }

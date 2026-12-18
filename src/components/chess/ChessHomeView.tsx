@@ -22,7 +22,7 @@ import { createInitialChessState } from '../../engine/chessEngine';
 import { arcadeAudio } from '../../engine/arcadeAudio';
 import { INFINIT_ENTITY, getFinalBossBot } from '../../data/chessBots';
 import { useChessPreferences } from '../../services/chessPreferences';
-import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
+import { toggleBrawlActive, useBrawlSettings } from '../../services/brawlPreferences';
 import { TIME_CONTROLS, type ChessBotProfile } from '../../types/chess';
 import { CHESS_VOID_HERO_IMAGE } from '../GameThumbnail';
 import { BotAvatarSvg } from './BotAvatarSvg';
@@ -170,10 +170,7 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
                 onMouseEnter={() => arcadeAudio.playHover()}
                 onClick={() => {
                   arcadeAudio.playClick();
-                  const next = toggleBrawlActive();
-                  if (next.active) {
-                    updateBrawlSettings({ panelOpen: true });
-                  }
+                  toggleBrawlActive();
                 }}
                 className={`inline-flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold whitespace-nowrap ${
                   brawlSettings.active

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "NEXUS BRAWL — Global Floating Chess Assistant",
-  "version": "1.1.0",
-  "description": "Global floating NEXUS Brawl button, side selection, and fair-play-compliant board assistant across all websites and browser tabs.",
+  "name": "BRAWL by NEXUS — Global Floating Chess Assistant",
+  "version": "2.0.0",
+  "description": "Global floating BRAWL chess assistant with animated board scanning, 3-layer purple move visualization, official NEXUS engines, and configurable TIME LOOP.",
   "permissions": [
     "storage",
     "activeTab"
@@ -15,7 +15,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "NEXUS BRAWL",
+    "default_title": "BRAWL",
     "default_popup": "popup.html"
   },
   "content_scripts": [

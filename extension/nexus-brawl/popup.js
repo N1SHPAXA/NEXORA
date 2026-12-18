@@ -1,54 +1,53 @@
 'use strict';
 
 const toggleActiveEl = document.getElementById('toggleActive');
-const personalityEl = document.getElementById('personalitySelect');
-const budgetEl = document.getElementById('budgetSelect');
-const opacityEl = document.getElementById('overlayOpacity');
-const opacityValEl = document.getElementById('opacityVal');
+const botSelectEl = document.getElementById('botSelect');
+const timeLoopEl = document.getElementById('timeLoopSelect');
+const scanStopBtnEl = document.getElementById('scanStopBtn');
 const serverOriginEl = document.getElementById('serverOrigin');
-const sideSummaryEl = document.getElementById('sideSummary');
-const autoPlayRowEl = document.getElementById('autoPlayRow');
-const pauseResumeBtnEl = document.getElementById('pauseResumeBtn');
-const stopAutoBtnEl = document.getElementById('stopAutoBtn');
 const restrictedNoticeEl = document.getElementById('restrictedNotice');
-const sideButtons = Array.from(document.querySelectorAll('[data-side]'));
+const whichButtons = Array.from(document.querySelectorAll('[data-wp]'));
 
 let state = {};
+let officialBots = [];
 
-function formatSide(side) {
-  if (side === 'white') return 'You: White (Sys: Black)';
-  if (side === 'black') return 'You: Black (Sys: White)';
-  if (side === 'both') return 'System: Both';
-  return 'No side selected';
+function formatBotLabel(bot) {
+  const elo = bot.isInfinit || bot.isUnrated ? 'UNRATED · ∞' : `${bot.rating} ELO`;
+  return `${bot.name} (${elo})`;
+}
+
+function renderBotOptions() {
+  if (!officialBots.length) return;
+  botSelectEl.innerHTML = officialBots
+    .map((b) => `<option value="${b.id}">${formatBotLabel(b)}</option>`)
+    .join('');
+  if (state.botId) botSelectEl.value = state.botId;
 }
 
 function renderPopup() {
   const active = Boolean(state.active);
-  toggleActiveEl.textContent = active ? 'ACTIVE' : 'INACTIVE';
+  toggleActiveEl.textContent = active ? 'ACTIVE' : 'OFF';
   toggleActiveEl.className = `toggle-btn ${active ? 'toggle-active' : 'toggle-inactive'}`;
 
-  sideSummaryEl.textContent = formatSide(state.sideSelection || null);
-  sideButtons.forEach((btn) => {
-    const isSel = state.sideSelection === btn.getAttribute('data-side');
-    btn.className = `side-btn${isSel ? ' active' : ''}`;
+  const wp = state.whichPlay === 'b' ? 'b' : 'w';
+  whichButtons.forEach((btn) => {
+    btn.className = `choice-btn${btn.getAttribute('data-wp') === wp ? ' active' : ''}`;
   });
-  if (state.sideSelection) {
-    autoPlayRowEl.style.display = 'flex';
-    pauseResumeBtnEl.textContent = state.autoPlayStatus === 'running' ? 'Pause' : 'Resume';
-  } else {
-    autoPlayRowEl.style.display = 'none';
-  }
 
-  personalityEl.value = state.personality || 'balanced';
-  budgetEl.value = String(state.responseBudgetMs || 500);
-  const op = Number(state.overlayOpacity ?? 0.9);
-  opacityEl.value = String(op);
-  opacityValEl.textContent = `${Math.round(op * 100)}%`;
+  if (state.botId && officialBots.length) {
+    botSelectEl.value = state.botId;
+  }
+  timeLoopEl.value = String(state.timeLoopMs || 1000);
   serverOriginEl.value = state.serverOrigin || 'http://localhost:3000';
+
+  const scanning = Boolean(active && state.scanningEnabled);
+  scanStopBtnEl.textContent = scanning ? 'STOP' : 'SCAN';
+  scanStopBtnEl.className = scanning ? 'scan-btn stop' : 'scan-btn';
 }
 
 function updatePatch(patch) {
   chrome.runtime.sendMessage({ type: 'BRAWL_SET_SETTINGS', patch }, (res) => {
+    if (chrome.runtime.lastError) return;
     if (res && res.settings) {
       state = res.settings;
       renderPopup();
@@ -58,6 +57,7 @@ function updatePatch(patch) {
 
 if (chrome.tabs && chrome.tabs.query) {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (chrome.runtime.lastError) return;
     const url = tabs && tabs[0] && tabs[0].url ? tabs[0].url : '';
     const isRestricted =
       url.startsWith('chrome://') ||
@@ -68,12 +68,21 @@ if (chrome.tabs && chrome.tabs.query) {
     if (isRestricted) {
       restrictedNoticeEl.style.display = 'block';
       restrictedNoticeEl.textContent =
-        'Browser security restricts overlays on internal browser pages. Switch to any website tab (e.g. YouTube, Facebook, Google) to view the floating button.';
+        'Browser security restricts overlays on internal browser pages. Switch to any website tab to use BRAWL.';
     }
   });
 }
 
+chrome.runtime.sendMessage({ type: 'BRAWL_GET_BOTS' }, (res) => {
+  if (chrome.runtime.lastError) return;
+  if (res && Array.isArray(res.bots)) {
+    officialBots = res.bots;
+    renderBotOptions();
+  }
+});
+
 chrome.runtime.sendMessage({ type: 'BRAWL_GET_SETTINGS' }, (res) => {
+  if (chrome.runtime.lastError) return;
   state = (res && res.settings) || {};
   renderPopup();
 });
@@ -83,45 +92,34 @@ toggleActiveEl.addEventListener('click', () => {
   updatePatch({
     active: nextActive,
     panelOpen: nextActive,
-    ...(nextActive ? {} : { sideSelection: null, autoPlayStatus: 'idle' }),
+    scanningEnabled: nextActive,
   });
 });
 
-sideButtons.forEach((btn) => {
+whichButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     updatePatch({
       active: true,
-      sideSelection: btn.getAttribute('data-side'),
-      autoPlayStatus: 'running',
+      whichPlay: btn.getAttribute('data-wp') === 'b' ? 'b' : 'w',
     });
   });
 });
 
-pauseResumeBtnEl.addEventListener('click', () => {
-  updatePatch({
-    autoPlayStatus: state.autoPlayStatus === 'running' ? 'paused' : 'running',
-  });
+botSelectEl.addEventListener('change', () => {
+  updatePatch({ botId: botSelectEl.value });
 });
 
-stopAutoBtnEl.addEventListener('click', () => {
-  updatePatch({
-    sideSelection: null,
-    autoPlayStatus: 'stopped',
-  });
+timeLoopEl.addEventListener('change', () => {
+  updatePatch({ timeLoopMs: Number(timeLoopEl.value) });
 });
 
-personalityEl.addEventListener('change', () => {
-  updatePatch({ personality: personalityEl.value });
-});
-
-budgetEl.addEventListener('change', () => {
-  updatePatch({ responseBudgetMs: Number(budgetEl.value) });
-});
-
-opacityEl.addEventListener('input', () => {
-  const val = Number(opacityEl.value);
-  opacityValEl.textContent = `${Math.round(val * 100)}%`;
-  updatePatch({ overlayOpacity: val });
+scanStopBtnEl.addEventListener('click', () => {
+  const scanning = Boolean(state.active && state.scanningEnabled);
+  if (scanning) {
+    updatePatch({ scanningEnabled: false });
+  } else {
+    updatePatch({ active: true, panelOpen: true, scanningEnabled: true });
+  }
 });
 
 serverOriginEl.addEventListener('change', () => {

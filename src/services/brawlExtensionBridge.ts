@@ -27,17 +27,15 @@ function toExtensionPatch(settings: BrawlSettings) {
   return {
     active: settings.active,
     panelOpen: settings.panelOpen,
+    scanningEnabled: settings.scanningEnabled,
+    whichPlay: settings.whichPlay,
+    timeLoopMs: settings.timeLoopMs,
     buttonPos: settings.buttonPos,
     panelPos: settings.panelPos,
     botId: settings.selectedBotId,
     personality: settings.personality,
     timeControlClass: settings.timeControlClass,
     responseBudgetMs: settings.responseBudgetMs,
-    highlightMode: settings.highlightMode,
-    sideSelection: settings.sideSelection,
-    autoPlayStatus: settings.autoPlayStatus,
-    screenReadingGranted: settings.permissions.screenReadingGranted,
-    overlayDisplayGranted: settings.permissions.overlayDisplayGranted,
     overlayEnabled: settings.overlay.enabled,
     overlayOpacity: settings.overlay.opacity,
     overlayArrow: settings.overlay.showArrow,
@@ -84,7 +82,7 @@ export function initBrawlExtensionBridge(): () => void {
     if (data.type === 'NEXUS_BRAWL_EXT_HELLO') {
       bridgeStatus = {
         connected: true,
-        version: typeof data.version === 'string' ? data.version : '1.0.0',
+        version: typeof data.version === 'string' ? data.version : '2.0.0',
       };
       emitStatus();
       sendSyncToExtension(getBrawlSettings());
@@ -98,6 +96,10 @@ export function initBrawlExtensionBridge(): () => void {
         {
           active: typeof ext.active === 'boolean' ? ext.active : cur.active,
           panelOpen: typeof ext.panelOpen === 'boolean' ? ext.panelOpen : cur.panelOpen,
+          scanningEnabled:
+            typeof ext.scanningEnabled === 'boolean' ? ext.scanningEnabled : cur.scanningEnabled,
+          whichPlay: ext.whichPlay === 'b' ? 'b' : ext.whichPlay === 'w' ? 'w' : cur.whichPlay,
+          timeLoopMs: typeof ext.timeLoopMs === 'number' ? ext.timeLoopMs : cur.timeLoopMs,
           buttonPos:
             ext.buttonPos && typeof ext.buttonPos === 'object'
               ? (ext.buttonPos as { x: number; y: number })
@@ -117,37 +119,10 @@ export function initBrawlExtensionBridge(): () => void {
               : cur.timeControlClass,
           responseBudgetMs:
             typeof ext.responseBudgetMs === 'number' ? ext.responseBudgetMs : cur.responseBudgetMs,
-          highlightMode:
-            typeof ext.highlightMode === 'string'
-              ? (ext.highlightMode as BrawlSettings['highlightMode'])
-              : cur.highlightMode,
-          sideSelection:
-            ext.sideSelection === 'white' || ext.sideSelection === 'black' || ext.sideSelection === 'both'
-              ? ext.sideSelection
-              : ext.sideSelection === null
-                ? null
-                : cur.sideSelection,
-          autoPlayStatus:
-            ext.autoPlayStatus === 'idle' ||
-            ext.autoPlayStatus === 'running' ||
-            ext.autoPlayStatus === 'paused' ||
-            ext.autoPlayStatus === 'stopped'
-              ? ext.autoPlayStatus
-              : cur.autoPlayStatus,
           overlay: {
             enabled: typeof ext.overlayEnabled === 'boolean' ? ext.overlayEnabled : cur.overlay.enabled,
             opacity: typeof ext.overlayOpacity === 'number' ? ext.overlayOpacity : cur.overlay.opacity,
             showArrow: typeof ext.overlayArrow === 'boolean' ? ext.overlayArrow : cur.overlay.showArrow,
-          },
-          permissions: {
-            screenReadingGranted:
-              typeof ext.screenReadingGranted === 'boolean'
-                ? ext.screenReadingGranted
-                : cur.permissions.screenReadingGranted,
-            overlayDisplayGranted:
-              typeof ext.overlayDisplayGranted === 'boolean'
-                ? ext.overlayDisplayGranted
-                : cur.permissions.overlayDisplayGranted,
           },
         },
         { fromExtension: true }
@@ -162,7 +137,6 @@ export function initBrawlExtensionBridge(): () => void {
     }
   });
 
-  // Ping extension in case content script loaded before React mounted
   try {
     window.postMessage(
       {

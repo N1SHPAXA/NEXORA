@@ -722,6 +722,70 @@ class BrawlAnalysisEngine {
     this.cancelCurrent();
     const epoch = this.currentEpoch;
 
+    // Route ∞ INFINIT to multithreaded server Big-NNUE core (fallback to local WASM if unavailable)
+    if (isInfinitBot(bot) && !params.eloOverride) {
+      const ctrl = new AbortController();
+      this.serverAbort = ctrl;
+      const timeoutMs = Math.max(850, Math.min(3400, budget.targetBudgetMs + 650));
+      const abortTimer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const resp = await fetch('/api/chess/brawl/suggest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            fen: params.fen,
+            botId: bot.id,
+            personality,
+            movetimeMs: Math.max(400, Math.min(2800, budget.targetBudgetMs)),
+            speed: budget.targetBudgetMs >= 900 ? 'deep' : 'fast',
+          }),
+        });
+        window.clearTimeout(abortTimer);
+        if (this.serverAbort === ctrl) this.serverAbort = null;
+        if (this.currentEpoch !== epoch) return null;
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            bestMoveUci?: string | null;
+            scoreCp?: number | null;
+            mateIn?: number | null;
+            depth?: number;
+            computeMs?: number;
+            isProvisional?: boolean;
+          };
+          if (data?.bestMoveUci) {
+            const mv = parseUciMove(state, data.bestMoveUci);
+            if (mv) {
+              const serverSuggestion = this.buildSuggestionObject({
+                fen: params.fen,
+                state,
+                uci: data.bestMoveUci,
+                scoreCp: typeof data.scoreCp === 'number' ? data.scoreCp : null,
+                mateIn: typeof data.mateIn === 'number' ? data.mateIn : null,
+                depth: typeof data.depth === 'number' ? data.depth : 14,
+                pvUci: [data.bestMoveUci],
+                bot,
+                personality,
+                timeControlClass,
+                computeMs: typeof data.computeMs === 'number' ? data.computeMs : budget.targetBudgetMs,
+                targetBudgetMs: budget.targetBudgetMs,
+                isProvisional: Boolean(data.isProvisional),
+                source: 'server_infinit',
+              });
+              if (serverSuggestion) {
+                this.setCached(cacheKey, serverSuggestion);
+                return serverSuggestion;
+              }
+            }
+          }
+        }
+      } catch {
+        window.clearTimeout(abortTimer);
+        if (this.serverAbort === ctrl) this.serverAbort = null;
+        if (this.currentEpoch !== epoch) return null;
+      }
+    }
+
     // Emit instant legal baseline only if caller wants progressive feedback immediately
     if (params.onProvisional && budget.targetBudgetMs <= 450) {
       const quick = this.fallbackSuggestion(
@@ -768,6 +832,10 @@ class BrawlAnalysisEngine {
         : 0
       : bot.blunderRate;
 
+    const botDepthCap =
+      !isFullStrength && bot.maxDepth > 0
+        ? Math.max(1, Math.min(budget.maxDepth, bot.maxDepth))
+        : budget.maxDepth;
     const multiPv = blunderRate > 0.05 ? Math.max(budget.multiPv, Math.min(3, legal.length)) : budget.multiPv;
 
     const result = await new Promise<{
@@ -818,7 +886,7 @@ class BrawlAnalysisEngine {
         turnSign: state.turn === 'b' ? -1 : 1,
         startedAt: Date.now(),
         targetBudgetMs: budget.targetBudgetMs,
-        maxDepth: budget.maxDepth,
+        maxDepth: botDepthCap,
         hitDeadline: false,
         lines: new Map(),
         timeoutId,
@@ -841,7 +909,7 @@ class BrawlAnalysisEngine {
       }
       w.postMessage(`setoption name MultiPV value ${multiPv}`);
       w.postMessage(`position fen ${params.fen}`);
-      w.postMessage(`go depth ${budget.maxDepth} movetime ${budget.engineThinkMs}`);
+      w.postMessage(`go depth ${botDepthCap} movetime ${budget.engineThinkMs}`);
     });
 
     if (!result || this.currentEpoch !== epoch) return null;

@@ -23,8 +23,13 @@ import {
   fenToState,
   generateLegalMoves,
   isInCheck,
+  parseUciMove,
   toAlgebraic,
 } from './shared/chessRules.ts';
+import {
+  OFFICIAL_NEXUS_BOT_SPECS,
+  getOfficialBotSpecById,
+} from './shared/chessBotCatalog.ts';
 
 let sharedGeminiTextClient: GoogleGenAI | null = null;
 let sharedGeminiTtsClient: GoogleGenAI | null = null;
@@ -2686,6 +2691,10 @@ function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer 
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
+app.get('/api/chess/brawl/bots', (_req, res) => {
+  res.json({ bots: OFFICIAL_NEXUS_BOT_SPECS });
+});
+
 app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), async (req, res) => {
   const body = isPlainObject(req.body) ? req.body : {};
   const fen = sanitizeString(body.fen, 140);
@@ -2694,6 +2703,10 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
     res.status(400).json({ error: 'Valid FEN position is required.' });
     return;
   }
+
+  const botId = typeof body.botId === 'string' ? sanitizeString(body.botId, 64) : 'bot_strategist_1800';
+  const botSpec = getOfficialBotSpecById(botId);
+
   const legal = generateLegalMoves(parsed);
   if (legal.length === 0) {
     res.json({
@@ -2701,23 +2714,30 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
       bestMoveSan: null,
       scoreCp: 0,
       mateIn: null,
+      evalLabel: '0.00',
       depth: 0,
       pvSan: [],
       computeMs: 0,
+      botId: botSpec.id,
+      botName: botSpec.name,
+      rating: botSpec.rating,
+      tier: botSpec.tier,
       explanation: 'No legal moves remain in this position.',
     });
     return;
   }
 
   const speed = body.speed === 'deep' ? 'deep' : 'fast';
+  const maxAllowedMs = botSpec.isInfinit || botSpec.isFinalBoss ? 3000 : 2500;
   const requestedMs =
     typeof body.movetimeMs === 'number' && Number.isFinite(body.movetimeMs)
-      ? Math.max(200, Math.min(2500, Math.round(body.movetimeMs)))
-      : speed === 'deep'
-        ? 900
-        : 450;
+      ? Math.max(200, Math.min(maxAllowedMs, Math.round(body.movetimeMs)))
+      : botSpec.isInfinit
+        ? 1400
+        : Math.max(240, Math.min(2000, botSpec.moveTimeMs || (speed === 'deep' ? 900 : 450)));
   const personality = typeof body.personality === 'string' ? body.personality : 'balanced';
   const engine = getInfinitEngineForSlot('brawl_assist');
+  const caps = detectInfinitCapabilities();
   const startedAt = Date.now();
 
   const pickFastHeuristic = () => {
@@ -2744,9 +2764,14 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
       bestMoveSan: san,
       scoreCp: 0,
       mateIn: null,
+      evalLabel: '0.00',
       depth: 1,
       pvSan: [san],
       computeMs: Math.max(1, Date.now() - startedAt),
+      botId: botSpec.id,
+      botName: botSpec.name,
+      rating: botSpec.rating,
+      tier: botSpec.tier,
       personality,
       isProvisional: true,
       explanation: `${san} (provisional deadline move).`,
@@ -2755,21 +2780,37 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 
   try {
     const searchId = `brw_${crypto.randomUUID().slice(0, 10)}`;
+    const isFullStrength = Boolean(botSpec.isInfinit || botSpec.rating >= 3000);
+    const limitStrengthElo =
+      !isFullStrength && botSpec.rating >= 1320 && botSpec.rating <= 2950
+        ? botSpec.limitStrengthElo
+        : null;
+    const baseDepthCap =
+      requestedMs <= 350 ? 7 : speed === 'deep' ? 16 : 12;
+    const maxDepth = botSpec.isInfinit
+      ? 0
+      : botSpec.maxDepth > 0
+        ? Math.min(botSpec.maxDepth, baseDepthCap + 4)
+        : baseDepthCap;
+    const multiPv = botSpec.blunderRate > 0.05 ? Math.min(3, legal.length) : 1;
+
     const { promise } = engine.startSearch({
       searchId,
       fen,
-      movetimeMs: Math.max(250, requestedMs - 40),
-      maxDepth: requestedMs <= 350 ? 7 : speed === 'deep' ? 16 : 12,
-      multiPv: 1,
-      threads: 1,
-      hashMb: 32,
+      movetimeMs: Math.max(200, requestedMs - 40),
+      maxDepth,
+      multiPv,
+      threads: botSpec.isInfinit ? caps.recommendedThreads : 1,
+      hashMb: botSpec.isInfinit ? Math.min(128, caps.recommendedHashMb) : 32,
+      skillLevel: botSpec.skillLevel,
+      limitStrengthElo,
     });
 
     const deadlinePromise = new Promise<null>((resolve) =>
       setTimeout(() => {
         engine.stopSearch(searchId);
         resolve(null);
-      }, requestedMs + 350)
+      }, requestedMs + 450)
     );
 
     const snap = await Promise.race([promise, deadlinePromise]);
@@ -2778,24 +2819,54 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
       return;
     }
 
+    let chosenUci = snap.bestMoveUci;
+    let chosenSan = snap.bestMoveSan;
+    let chosenScore = snap.scoreCp;
+    let chosenMate = snap.mateIn;
+    let chosenPvSan = snap.lines[0]?.pvSan || (snap.bestMoveSan ? [snap.bestMoveSan] : []);
+
+    if (botSpec.blunderRate > 0.08 && snap.lines.length > 1 && Math.random() < botSpec.blunderRate) {
+      const alt = snap.lines[Math.min(snap.lines.length - 1, Math.random() < 0.6 ? 1 : 2)];
+      if (alt?.bestMoveUci && parseUciMove(parsed, alt.bestMoveUci)) {
+        chosenUci = alt.bestMoveUci;
+        chosenSan = alt.pvSan[0] || chosenSan;
+        chosenScore = alt.scoreCp;
+        chosenMate = alt.mateIn;
+        chosenPvSan = alt.pvSan;
+      }
+    }
+
+    const evalLabel =
+      chosenMate !== null && chosenMate !== 0
+        ? `${chosenMate > 0 ? '+' : '-'}M${Math.abs(chosenMate)}`
+        : chosenScore !== null
+          ? `${chosenScore / 100 >= 0 ? '+' : ''}${(chosenScore / 100).toFixed(2)}`
+          : '0.00';
+
     const evalText =
-      snap.mateIn !== null && snap.mateIn !== 0
-        ? `Mate in ${Math.abs(snap.mateIn)}`
-        : snap.scoreCp !== null
-          ? `Eval ${(snap.scoreCp / 100) >= 0 ? '+' : ''}${(snap.scoreCp / 100).toFixed(2)}`
+      chosenMate !== null && chosenMate !== 0
+        ? `Mate in ${Math.abs(chosenMate)}`
+        : chosenScore !== null
+          ? `Eval ${(chosenScore / 100) >= 0 ? '+' : ''}${(chosenScore / 100).toFixed(2)}`
           : 'Balanced';
+
     res.json({
-      bestMoveUci: snap.bestMoveUci,
-      bestMoveSan: snap.bestMoveSan,
-      scoreCp: snap.scoreCp,
-      mateIn: snap.mateIn,
+      bestMoveUci: chosenUci,
+      bestMoveSan: chosenSan,
+      scoreCp: chosenScore,
+      mateIn: chosenMate,
+      evalLabel,
       depth: snap.depth,
-      pvSan: snap.lines[0]?.pvSan || (snap.bestMoveSan ? [snap.bestMoveSan] : []),
+      pvSan: chosenPvSan,
       computeMs: Math.max(1, Date.now() - startedAt),
+      botId: botSpec.id,
+      botName: botSpec.name,
+      rating: botSpec.rating,
+      tier: botSpec.tier,
       personality,
       isProvisional: Date.now() - startedAt >= requestedMs,
-      explanation: snap.bestMoveSan
-        ? `${snap.bestMoveSan} (${evalText}, depth ${snap.depth}).`
+      explanation: chosenSan
+        ? `${chosenSan} (${evalText}, depth ${snap.depth}).`
         : 'Engine suggestion ready.',
     });
   } catch {

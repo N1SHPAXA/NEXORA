@@ -158,6 +158,18 @@ function parseClockSecondsFromDom(): number | null {
   return null;
 }
 
+const detectedBoardElements = new Map<string, HTMLElement>();
+
+export function getDetectedBoardElement(boardId: string | undefined | null): HTMLElement | null {
+  if (!boardId) return null;
+  const el = detectedBoardElements.get(boardId) || null;
+  if (el && !el.isConnected) {
+    detectedBoardElements.delete(boardId);
+    return null;
+  }
+  return el;
+}
+
 /**
  * Universal DOM chessboard detector supporting NEXUS, Chess.com, Lichess,
  * Facebook embeds, and standard data-fen/ARIA chess boards.
@@ -166,6 +178,7 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
   if (typeof document === 'undefined') return [];
   const results: DetectedBoardInfo[] = [];
   const seenElements = new Set<HTMLElement>();
+  detectedBoardElements.clear();
 
   // 1. Explicit NEXUS & attribute-tagged boards
   const selector = [
@@ -182,7 +195,7 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
   for (let i = 0; i < candidates.length; i++) {
     const el = candidates[i];
     if (seenElements.has(el)) continue;
-    if (el.dataset.brawlInternal === 'true') continue;
+    if (el.dataset.brawlInternal === 'true' || el.closest('[data-brawl-internal="true"], [data-brawl-panel="true"]')) continue;
     seenElements.add(el);
 
     const rect = el.getBoundingClientRect();
@@ -221,6 +234,8 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
     const id = el.dataset.boardId || `${platform}-board-${i}`;
     const label = el.dataset.boardLabel || (platform === 'chesscom' ? 'Chess.com Board' : platform === 'lichess' ? 'Lichess Board' : platform === 'facebook' ? 'Facebook Chess Board' : 'Chessboard');
 
+    detectedBoardElements.set(id, el);
+
     results.push({
       id,
       label,
@@ -238,10 +253,10 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
         ? 'Live PvP match detected. Live move overlays are paused for Fair Play.'
         : null,
       rect: {
-        left: Math.round(rect.left),
-        top: Math.round(rect.top),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
       },
     });
   }
@@ -554,6 +569,50 @@ export function detectBoardFromCanvasFrame(
   };
 }
 
+const BOARD_CONTAINER_SELECTOR =
+  '[data-nexus-board="true"], wc-chess-board, chess-board, cg-board, [data-chess-board="true"], [data-fen]';
+
+function isMutationBoardRelevant(mutation: MutationRecord): boolean {
+  const target = mutation.target;
+  if (!(target instanceof Element)) return false;
+  if (target.closest('[data-brawl-internal="true"], [data-brawl-panel="true"]')) {
+    return false;
+  }
+  if (mutation.type === 'attributes') {
+    if (
+      mutation.attributeName === 'data-fen' ||
+      mutation.attributeName === 'fen' ||
+      mutation.attributeName === 'data-orientation' ||
+      mutation.attributeName === 'data-board-context' ||
+      mutation.attributeName === 'data-nexus-board'
+    ) {
+      return true;
+    }
+    return Boolean(target.closest(BOARD_CONTAINER_SELECTOR));
+  }
+  if (mutation.type === 'childList') {
+    if (target.closest(BOARD_CONTAINER_SELECTOR)) return true;
+    for (let i = 0; i < mutation.addedNodes.length; i++) {
+      const node = mutation.addedNodes[i];
+      if (node instanceof Element) {
+        if (node.closest('[data-brawl-internal="true"], [data-brawl-panel="true"]')) continue;
+        if (node.matches(BOARD_CONTAINER_SELECTOR) || node.querySelector(BOARD_CONTAINER_SELECTOR)) {
+          return true;
+        }
+      }
+    }
+    for (let i = 0; i < mutation.removedNodes.length; i++) {
+      const node = mutation.removedNodes[i];
+      if (node instanceof Element) {
+        if (node.matches(BOARD_CONTAINER_SELECTOR) || node.querySelector(BOARD_CONTAINER_SELECTOR)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function observeUniversalDomBoards(onChange: () => void): () => void {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
     return () => {};
@@ -567,7 +626,14 @@ export function observeUniversalDomBoards(onChange: () => void): () => void {
     });
   };
 
-  const domObserver = new MutationObserver(schedule);
+  const domObserver = new MutationObserver((mutations) => {
+    for (let i = 0; i < mutations.length; i++) {
+      if (isMutationBoardRelevant(mutations[i])) {
+        schedule();
+        break;
+      }
+    }
+  });
   domObserver.observe(document.body, {
     childList: true,
     subtree: true,
@@ -586,17 +652,19 @@ export function observeUniversalDomBoards(onChange: () => void): () => void {
   let resizeObserver: ResizeObserver | null = null;
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(schedule);
-    resizeObserver.observe(document.body);
+    resizeObserver.observe(document.documentElement);
   }
 
   window.addEventListener('resize', schedule, { passive: true });
-  window.addEventListener('scroll', schedule, { passive: true, capture: true });
+  window.visualViewport?.addEventListener('resize', schedule, { passive: true });
+  window.visualViewport?.addEventListener('scroll', schedule, { passive: true });
 
   return () => {
     domObserver.disconnect();
     resizeObserver?.disconnect();
     window.removeEventListener('resize', schedule);
-    window.removeEventListener('scroll', schedule, { capture: true });
+    window.visualViewport?.removeEventListener('resize', schedule);
+    window.visualViewport?.removeEventListener('scroll', schedule);
     if (rafId !== null) window.cancelAnimationFrame(rafId);
   };
 }

@@ -1,11 +1,14 @@
-# NEXUS BRAWL — Global Floating Chess Assistant (Manifest V3)
+# BRAWL by NEXUS — Global Floating Chess Assistant (Manifest V3)
 
-Global floating NEXUS Brawl button, side-selection assistant, and transparent purple square highlighter across all websites and browser tabs (Facebook, YouTube, Google, Chess.com, Lichess, and NEXUS).
+Global floating BRAWL chess assistant across browser tabs and supported chess websites (NEXUS, Chess.com, Lichess, and embedded chessboards).
 
 ## Features
 
-- **Global Cross-Tab Floating Button**: Appears across open browser tabs and websites when Brawl is activated in NEXUS or in the extension popup, and disappears everywhere when deactivated.
-- **Draggable & Non-Blocking**: Fixed-position Shadow DOM overlay (`z-index: 2147483647`) that never blocks host webpage interactions, with persisted screen coordinates.
-- **Side Selection & Turn Awareness**: Choose **White** (system plays Black), **Black** (system plays White), or **Both** (system controls both sides), with Pause/Resume/Stop controls synced directly with NEXUS.
-- **Permission-First & Fair-Play Compliant**: Never automates or reveals best moves on live PvP boards; respects explicit permission and browser security boundaries (`chrome://` internal pages).
-- **5-Second Continuous Long-Press Dismissal**: Holding the floating NEXUS button for 5 seconds cleanly deactivates Brawl everywhere.
+- **Global Floating Logo**: Compact glowing dark-violet BRAWL emblem across tabs; clicking opens the assistant and immediately initiates board scanning.
+- **4 Primary Controls**:
+  - **WHICH PLAY?**: Switch between **WHITE** and **BLACK**.
+  - **SWITCH**: Choose from all official NEXUS chess engines before or during any game while preserving the current board position.
+  - **TIME LOOP**: Configure the analysis refresh interval and skip redundant re-analysis when the board is unchanged.
+  - **SCAN / STOP**: Start animated board scanning or stop scanning and clear overlays immediately.
+- **3-Layer Purple Move Visualization**: Dark purple for the exact piece position, light purple for the travelled path, and purple glow for the suggested destination square.
+- **BOARD NOT FOUND & Fair-Play Protection**: Displays `BOARD NOT FOUND` when no supported board is detected and pauses overlays on live PvP matches.

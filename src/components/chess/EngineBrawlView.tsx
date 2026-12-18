@@ -2462,8 +2462,10 @@ export function EngineBrawlView({
           <button
             type="button"
             onClick={() => {
-              if (!brawlSettings.active || !brawlSettings.panelOpen) {
-                updateBrawlSettings({ active: true, panelOpen: true });
+              if (!brawlSettings.active) {
+                updateBrawlSettings({ active: true, panelOpen: true, scanningEnabled: true });
+              } else if (!brawlSettings.panelOpen) {
+                updateBrawlSettings({ panelOpen: true });
               } else {
                 updateBrawlSettings({ panelOpen: false });
               }

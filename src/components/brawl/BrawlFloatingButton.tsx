@@ -1,45 +1,40 @@
 import { useEffect, useRef, useState } from 'react';
-import { GripVertical, ShieldAlert, Target, X } from 'lucide-react';
-import { NexusMark } from '../NexusLogo';
 import { clampFloatingCoord, updateBrawlSettings } from '../../services/brawlPreferences';
-import type {
-  BrawlScanPhase,
-  BrawlSettings,
-  BrawlSuggestion,
-  DetectedBoardInfo,
-} from '../../types/brawl';
+import type { BrawlLifecycleState, BrawlScanPhase, BrawlSettings } from '../../types/brawl';
+import { NexusMark } from '../NexusLogo';
+
+export interface BrawlMiniNotice {
+  san: string;
+  fromSquare: string;
+  toSquare: string;
+  evalLabel: string;
+}
 
 interface BrawlFloatingButtonProps {
   settings: BrawlSettings;
   phase: BrawlScanPhase;
-  detectedBoard: DetectedBoardInfo | null;
-  suggestion: BrawlSuggestion | null;
+  lifecycleState: BrawlLifecycleState;
   analyzing: boolean;
-  pickMode: boolean;
-  onConfirmScan: () => void;
-  onDismissDiscovery: () => void;
-  onTogglePickMode: () => void;
-  onDismissNotification: () => void;
+  deactivating?: boolean;
+  miniNotice?: BrawlMiniNotice | null;
+  onActivateAndScan: () => void;
   onLongPressDeactivate: () => void;
 }
 
-const BUTTON_SIZE = 52;
+const BUTTON_SIZE = 54;
 const LONG_PRESS_DURATION_MS = 5000;
-const RING_SHOW_DELAY_MS = 240;
-const RING_RADIUS = 23;
+const RING_SHOW_DELAY_MS = 260;
+const RING_RADIUS = 24;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export function BrawlFloatingButton({
   settings,
   phase,
-  detectedBoard,
-  suggestion,
+  lifecycleState,
   analyzing,
-  pickMode,
-  onConfirmScan,
-  onDismissDiscovery,
-  onTogglePickMode,
-  onDismissNotification,
+  deactivating = false,
+  miniNotice = null,
+  onActivateAndScan,
   onLongPressDeactivate,
 }: BrawlFloatingButtonProps) {
   const [viewport, setViewport] = useState(() => ({
@@ -66,7 +61,7 @@ export function BrawlFloatingButton({
   );
 
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
-  const [holdProgress, setHoldProgress] = useState(0); // 0..1
+  const [holdProgress, setHoldProgress] = useState(0);
 
   const dragStateRef = useRef<{
     startX: number;
@@ -81,6 +76,8 @@ export function BrawlFloatingButton({
   const holdRafRef = useRef<number | null>(null);
   const onLongPressRef = useRef(onLongPressDeactivate);
   onLongPressRef.current = onLongPressDeactivate;
+  const onActivateScanRef = useRef(onActivateAndScan);
+  onActivateScanRef.current = onActivateAndScan;
 
   const cancelLongPress = () => {
     if (holdRafRef.current !== null) {
@@ -137,11 +134,7 @@ export function BrawlFloatingButton({
       if (ds.moved) {
         updateBrawlSettings({ buttonPos: finalPos });
       } else {
-        // Short click toggles compact controls cleanly without deactivating
-        updateBrawlSettings((prev) => ({
-          ...prev,
-          panelOpen: !prev.panelOpen,
-        }));
+        onActivateScanRef.current();
       }
     };
 
@@ -158,24 +151,15 @@ export function BrawlFloatingButton({
 
   const pos = dragPos ?? resolvedPos;
   const showCardOnLeft = pos.x > viewport.w * 0.45;
-  const showCardAbove = pos.y > viewport.h - 150;
-
-  // Discovery prompt always shows when a candidate board is spotted; compact status notice shows only when panel closed
-  const showDiscoveryPrompt = phase === 'discovered' && Boolean(detectedBoard);
-  const showCompactNotice =
-    !showDiscoveryPrompt &&
-    settings.showNotification &&
-    !settings.panelOpen &&
-    (phase === 'scanning' ||
-      phase === 'uncertain' ||
-      phase === 'locked_pvp' ||
-      (phase === 'ready' && (Boolean(suggestion) || analyzing)));
-
-  const ringVisible = holdProgress > 0;
+  const ringVisible = !deactivating && holdProgress > 0;
   const ringOffset = RING_CIRCUMFERENCE * (1 - holdProgress);
+  const isScanningVisual =
+    !deactivating && (phase === 'scanning' || (settings.scanningEnabled && analyzing));
+  const isMinimizedAuto = !deactivating && lifecycleState === 'MINIMIZED';
 
   return (
     <div
+      data-brawl-internal="true"
       style={{
         left: `${pos.x}px`,
         top: `${pos.y}px`,
@@ -183,136 +167,74 @@ export function BrawlFloatingButton({
       }}
       className="fixed select-none"
     >
-      {/* Discovery Notification ("Is this the board we're going to crush?") */}
-      {showDiscoveryPrompt && (
-        <div
-          role="dialog"
-          aria-label="Chessboard detected"
-          style={{
-            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 12}px`,
-            [showCardAbove ? 'bottom' : 'top']: '0px',
-          }}
-          className="animate-panel-enter absolute w-[268px] rounded-xl border border-violet-400/45 bg-[#0A0D18]/96 p-3.5 shadow-[0_18px_40px_-12px_rgba(124,58,237,0.65)] backdrop-blur-md"
-        >
-          <p className="text-xs font-semibold text-white leading-snug">
-            Is this the board we&apos;re going to crush?
-          </p>
-          <p className="mt-1 text-[11px] text-slate-400">
-            {detectedBoard?.label} · Ready to scan 64 squares
-          </p>
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onConfirmScan}
-              className="flex-1 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-colors"
-            >
-              Yes, scan it.
-            </button>
-            <button
-              type="button"
-              onClick={onDismissDiscovery}
-              className="rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 whitespace-nowrap transition-colors"
-            >
-              Not now.
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Compact Floating Status / Suggestion Card */}
-      {showCompactNotice && (
+      {/* Collapsed BOARD NOT FOUND notice when panel is minimized */}
+      {!deactivating && !settings.panelOpen && settings.scanningEnabled && phase === 'not_found' && !ringVisible && (
         <div
           role="status"
-          aria-live="polite"
           style={{
-            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 12}px`,
-            [showCardAbove ? 'bottom' : 'top']: '0px',
+            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
+            top: '10px',
           }}
-          className="animate-panel-enter absolute w-[256px] rounded-xl border border-violet-400/40 bg-[#0A0D18]/96 p-3 shadow-[0_16px_38px_-12px_rgba(124,58,237,0.58)] backdrop-blur-md"
+          className="animate-panel-enter pointer-events-none absolute whitespace-nowrap rounded-xl border border-violet-400/35 bg-[#06060E]/95 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-violet-200 shadow-[0_14px_32px_-8px_rgba(88,28,135,0.65)] backdrop-blur-xl"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-violet-300">NEXUS Chess Intelligence</span>
-            <button
-              type="button"
-              onClick={onDismissNotification}
-              aria-label="Dismiss notification"
-              className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {phase === 'locked_pvp' ? (
-            <div className="mt-1.5 space-y-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                <span>Fair-Play Protection</span>
-              </div>
-              <p className="text-[11px] text-slate-300 leading-snug">
-                Live competitive match detected. Board overlays are paused.
-              </p>
-            </div>
-          ) : phase === 'scanning' ? (
-            <p className="mt-1.5 text-xs text-slate-200">
-              Scanning 64 squares and validating position...
-            </p>
-          ) : phase === 'uncertain' ? (
-            <div className="mt-1.5 space-y-2">
-              <p className="text-[11px] text-amber-200 leading-snug">
-                Board view uncertain. Ensure the board is clear and unobstructed.
-              </p>
-              <button
-                type="button"
-                onClick={onTogglePickMode}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 hover:border-violet-400/50 px-2.5 py-1 text-[11px] font-semibold text-white"
-              >
-                <Target className="h-3 w-3" />
-                <span>{pickMode ? 'Click Board...' : 'Select Board'}</span>
-              </button>
-            </div>
-          ) : analyzing && !suggestion ? (
-            <p className="mt-1.5 text-xs text-slate-300">Calculating move...</p>
-          ) : suggestion ? (
-            <div className="mt-1.5 space-y-1">
-              <div className="flex items-baseline justify-between gap-2 text-xs">
-                <span className="text-slate-200">
-                  {settings.highlightMode === 'which_piece'
-                    ? suggestion.pieceSquareLabel
-                    : `Suggested move: ${suggestion.san}`}
-                </span>
-                <span className="font-mono font-bold text-cyan-300 tabular-nums">
-                  {suggestion.evalLabel}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                <span>
-                  {suggestion.botName} · {suggestion.isProvisional ? 'Provisional' : 'Complete'}
-                </span>
-                <span className="font-mono">{suggestion.computeMs}ms</span>
-              </div>
-            </div>
-          ) : null}
+          BOARD NOT FOUND
         </div>
       )}
 
-      {/* Hold Progress Tooltip */}
+      {/* Subtle Minimized Auto-Scan Analysis Update Notice */}
+      {!deactivating && !settings.panelOpen && miniNotice && phase === 'ready' && !ringVisible && (
+        <div
+          role="status"
+          style={{
+            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
+            top: '8px',
+          }}
+          className="brawl-mini-toast pointer-events-none absolute flex items-center gap-2 whitespace-nowrap rounded-xl border border-purple-400/35 bg-[#06060E]/95 px-3 py-1.5 text-xs shadow-[0_16px_34px_-10px_rgba(124,58,237,0.7)] backdrop-blur-xl"
+        >
+          <span className="font-display font-bold text-white">{miniNotice.san}</span>
+          <span className="font-mono text-[11px] text-purple-300">
+            {miniNotice.fromSquare}→{miniNotice.toSquare}
+          </span>
+          <span className="font-mono text-[11px] font-semibold text-indigo-300 tabular-nums">
+            {miniNotice.evalLabel}
+          </span>
+        </div>
+      )}
+
+      {/* Long-press Deactivation Tooltip */}
       {ringVisible && (
         <div
           style={{
             [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
             top: '12px',
           }}
-          className="pointer-events-none absolute whitespace-nowrap rounded-lg border border-rose-400/40 bg-[#0A0D18]/95 px-2.5 py-1 text-[11px] font-medium text-rose-200 shadow-lg"
+          className="pointer-events-none absolute whitespace-nowrap rounded-xl border border-rose-400/40 bg-[#08060F]/95 px-3 py-1.5 text-[11px] font-medium text-rose-200 shadow-lg backdrop-blur-xl"
         >
-          Hold 5s to deactivate ({Math.max(1, Math.ceil((1 - holdProgress) * 5))}s)
+          Hold to close BRAWL ({Math.max(1, Math.ceil((1 - holdProgress) * 5))}s)
         </div>
       )}
 
-      {/* Draggable Floating NEXUS Activation Button (Short click opens controls; 5s hold deactivates) */}
+      {/* Deactivation Confirmation Tag */}
+      {deactivating && (
+        <div
+          role="status"
+          style={{
+            [showCardOnLeft ? 'right' : 'left']: `${BUTTON_SIZE + 10}px`,
+            top: '12px',
+          }}
+          className="pointer-events-none absolute whitespace-nowrap rounded-xl border border-purple-400/40 bg-[#07060F]/95 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-purple-200 shadow-lg backdrop-blur-xl"
+        >
+          BRAWL Disabled
+        </div>
+      )}
+
+      {/* Elite Obsidian AI Floating Logo */}
       <button
         type="button"
+        data-brawl-floating-btn="true"
+        disabled={deactivating}
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || deactivating) return;
           e.preventDefault();
           const startedAt = performance.now();
           dragStateRef.current = {
@@ -345,46 +267,79 @@ export function BrawlFloatingButton({
           };
           holdRafRef.current = window.requestAnimationFrame(tickHold);
         }}
-        title="Click to open controls · Drag to move · Hold 5s to deactivate"
-        aria-label="NEXUS Chess Intelligence floating button"
-        className="relative flex h-[52px] w-[52px] cursor-grab active:cursor-grabbing items-center justify-center rounded-2xl border border-violet-400/50 bg-[#0A0D18]/95 shadow-[0_0_24px_-2px_rgba(139,92,246,0.7)] hover:scale-105 hover:border-violet-300 transition-transform duration-150"
+        title="Click to open BRAWL · Drag to move · Hold 5s to disable"
+        aria-label={`BRAWL chess intelligence (${lifecycleState})`}
+        className={`relative flex h-[54px] w-[54px] cursor-grab active:cursor-grabbing items-center justify-center overflow-hidden rounded-[16px] border backdrop-blur-2xl transition-transform duration-150 hover:scale-[1.04] ${
+          deactivating
+            ? 'brawl-deactivate-confirm pointer-events-none border-rose-400/75 bg-[#12091E]/95'
+            : isScanningVisual
+              ? 'border-purple-300/75 bg-gradient-to-br from-[#0F0921] via-[#090714] to-[#0B1026] shadow-[inset_0_1px_0_0_rgba(233,213,255,0.24),0_16px_38px_-6px_rgba(147,51,234,0.75)]'
+              : isMinimizedAuto || settings.scanningEnabled
+                ? 'border-violet-400/50 bg-gradient-to-br from-[#0B0819] via-[#06060D] to-[#090D20] shadow-[inset_0_1px_0_0_rgba(233,213,255,0.16),0_12px_30px_-8px_rgba(124,58,237,0.58)]'
+                : 'border-white/15 bg-[#06060D]/95 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08),0_10px_24px_-8px_rgba(0,0,0,0.85)]'
+        }`}
       >
-        <NexusMark size="md" animated />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_30%_25%,rgba(168,85,247,0.22),transparent_62%)]"
+        />
+        <NexusMark size="md" animated={isScanningVisual} />
 
+        {/* Subtle Illuminated Scanning Arc */}
+        {isScanningVisual && !ringVisible && (
+          <svg
+            viewBox="0 0 54 54"
+            aria-hidden="true"
+            className="brawl-radar-orbit pointer-events-none absolute inset-0 h-full w-full"
+          >
+            <circle
+              cx="27"
+              cy="27"
+              r="24"
+              fill="none"
+              stroke="url(#brawl-orbit-grad)"
+              strokeWidth="2"
+              strokeDasharray="34 116"
+              strokeLinecap="round"
+            />
+            <defs>
+              <linearGradient id="brawl-orbit-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#F3E8FF" />
+                <stop offset="55%" stopColor="#A855F7" />
+                <stop offset="100%" stopColor="#6366F1" />
+              </linearGradient>
+            </defs>
+          </svg>
+        )}
+
+        {/* Long-press Deactivation Progress Ring */}
         {ringVisible && (
           <svg
-            viewBox="0 0 52 52"
+            viewBox="0 0 54 54"
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
           >
             <circle
-              cx="26"
-              cy="26"
+              cx="27"
+              cy="27"
               r={RING_RADIUS}
               fill="none"
-              stroke="rgba(244, 63, 94, 0.25)"
-              strokeWidth="3"
+              stroke="rgba(244, 63, 94, 0.22)"
+              strokeWidth="2.8"
             />
             <circle
-              cx="26"
-              cy="26"
+              cx="27"
+              cy="27"
               r={RING_RADIUS}
               fill="none"
               stroke="#FB7185"
-              strokeWidth="3"
+              strokeWidth="2.8"
               strokeDasharray={RING_CIRCUMFERENCE}
               strokeDashoffset={ringOffset}
               strokeLinecap="round"
             />
           </svg>
         )}
-
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-violet-300/60 bg-violet-600 text-[9px] text-white shadow-sm"
-        >
-          <GripVertical className="h-2.5 w-2.5" />
-        </span>
       </button>
     </div>
   );

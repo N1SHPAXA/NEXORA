@@ -69,7 +69,7 @@ export interface InfinitSearchSnapshot {
     hashMb: number;
     nnueFiles: string[];
     skillLevel: number;
-    limitStrength: false;
+    limitStrength: boolean;
   };
   cancelled: boolean;
 }
@@ -96,6 +96,8 @@ interface ActiveEngineSearch {
   multiPv: number;
   threads: number;
   hashMb: number;
+  skillLevel: number;
+  limitStrength: boolean;
   startedAtMs: number;
   lastProgressEmitAt: number;
   lines: Map<number, ParsedInfoLine>;
@@ -154,6 +156,8 @@ class InfinitEngineManager {
   private configuredThreads = -1;
   private configuredHashMb = -1;
   private configuredMultiPv = -1;
+  private configuredSkillLevel = 20;
+  private configuredLimitElo: number | null = null;
   private configuredBaseOptions = false;
   private nnueBannerFiles: string[] = [];
 
@@ -408,8 +412,8 @@ class InfinitEngineManager {
         threads: job.threads,
         hashMb: job.hashMb,
         nnueFiles: this.nnueBannerFiles.length > 0 ? this.nnueBannerFiles : caps.nnueFiles,
-        skillLevel: 20,
-        limitStrength: false,
+        skillLevel: job.skillLevel,
+        limitStrength: job.limitStrength,
       },
       cancelled: job.cancelled,
     };
@@ -530,6 +534,8 @@ class InfinitEngineManager {
     multiPv?: number;
     threads?: number;
     hashMb?: number;
+    skillLevel?: number;
+    limitStrengthElo?: number | null;
     onProgress?: (snap: InfinitSearchSnapshot) => void;
   }): { promise: Promise<InfinitSearchSnapshot>; cancel: () => void } {
     let cancelledBeforeStart = false;
@@ -546,6 +552,18 @@ class InfinitEngineManager {
       const multiPv = Math.max(1, Math.min(5, Math.round(params.multiPv ?? 1)));
       const movetimeMs = Math.max(20, Math.min(30_000, Math.round(params.movetimeMs ?? 3000)));
       const maxDepth = params.maxDepth && params.maxDepth > 0 ? Math.max(1, Math.min(36, Math.round(params.maxDepth))) : 0;
+      const skillLevel =
+        typeof params.skillLevel === 'number' && Number.isFinite(params.skillLevel)
+          ? Math.max(0, Math.min(20, Math.round(params.skillLevel)))
+          : 20;
+      const limitElo =
+        typeof params.limitStrengthElo === 'number' &&
+        Number.isFinite(params.limitStrengthElo) &&
+        params.limitStrengthElo >= 1320 &&
+        params.limitStrengthElo <= 3190
+          ? Math.round(params.limitStrengthElo)
+          : null;
+      const limitStrength = limitElo !== null;
 
       if (legalMoves.length === 0 || cancelledBeforeStart) {
         return {
@@ -625,10 +643,21 @@ class InfinitEngineManager {
         this.configuredMultiPv = multiPv;
         optionsChanged = true;
       }
-      if (optionsChanged || !this.configuredBaseOptions) {
-        // Enforce maximum unrestricted engine strength
-        this.sendRaw('setoption name Skill Level value 20');
-        this.sendRaw('setoption name UCI_LimitStrength value false');
+      if (
+        optionsChanged ||
+        !this.configuredBaseOptions ||
+        skillLevel !== this.configuredSkillLevel ||
+        limitElo !== this.configuredLimitElo
+      ) {
+        this.sendRaw(`setoption name Skill Level value ${skillLevel}`);
+        this.configuredSkillLevel = skillLevel;
+        if (limitElo !== null) {
+          this.sendRaw('setoption name UCI_LimitStrength value true');
+          this.sendRaw(`setoption name UCI_Elo value ${limitElo}`);
+        } else {
+          this.sendRaw('setoption name UCI_LimitStrength value false');
+        }
+        this.configuredLimitElo = limitElo;
         this.sendRaw('setoption name UCI_ShowWDL value true');
         this.configuredBaseOptions = true;
       }
@@ -689,6 +718,8 @@ class InfinitEngineManager {
           multiPv,
           threads,
           hashMb,
+          skillLevel,
+          limitStrength,
           startedAtMs: Date.now(),
           lastProgressEmitAt: 0,
           lines: new Map(),

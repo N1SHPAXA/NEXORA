@@ -1,72 +1,85 @@
 (function () {
   'use strict';
 
-  var EXT_VERSION = '1.1.0';
+  var EXT_VERSION = '2.1.0';
   var HOST_ID = 'nexus-brawl-ext-root';
   var LONG_PRESS_MS = 5000;
-  var RING_DELAY_MS = 240;
-  var RING_R = 23;
+  var RING_DELAY_MS = 260;
+  var RING_R = 24;
   var RING_C = 2 * Math.PI * RING_R;
 
-  var PERSONALITY_CYCLE = [
-    { id: 'balanced', label: 'Balanced' },
-    { id: 'aggressive', label: 'Aggressive' },
-    { id: 'tactical', label: 'Tactical' },
-    { id: 'positional', label: 'Positional' },
-    { id: 'defensive', label: 'Defensive' },
-    { id: 'endgame_specialist', label: 'Endgame Specialist' },
+  var TIME_LOOP_OPTIONS = [
+    { ms: 250, label: '0.25s', desc: 'Instant' },
+    { ms: 500, label: '0.5s', desc: 'Rapid' },
+    { ms: 1000, label: '1.0s', desc: 'Balanced' },
+    { ms: 2000, label: '2.0s', desc: 'Steady' },
+    { ms: 3500, label: '3.5s', desc: 'Deep' },
+    { ms: 5000, label: '5.0s', desc: 'Relaxed' },
   ];
 
-  var TIME_CLASSES = [
-    { id: 'ultrabullet', label: '<30s' },
-    { id: 'bullet', label: 'Bullet' },
-    { id: 'blitz', label: 'Blitz' },
-    { id: 'rapid', label: 'Rapid' },
-    { id: 'classical', label: 'Classical' },
+  var officialBots = [
+    { id: 'bot_rookie_400', name: 'THE ROOKIE', rating: 400, tier: 'Beginner', style: 'Casual' },
+    { id: 'bot_strategist_1800', name: 'THE STRATEGIST', rating: 1800, tier: 'Advanced', style: 'Solid' },
+    { id: 'bot_void_king_3500', name: 'THE VOID KING', rating: 3500, tier: 'FINAL BOSS', style: 'Omniscient' },
+    { id: 'bot_infinit', name: '∞ INFINIT', rating: 0, tier: 'ULTIMATE', style: 'Omniscient', isInfinit: true, isUnrated: true },
   ];
 
-  var BUDGET_PRESETS = [250, 500, 750, 1000, 2000];
+  var BOARD_SELECTOR =
+    'wc-chess-board, chess-board, cg-board, [data-nexus-board="true"], [data-chess-board="true"], [data-fen]';
 
   var shadowRoot = null;
   var rootHost = null;
+  var overlayLayerEl = null;
+  var panelLayerEl = null;
+  var btnLayerEl = null;
+
   var isNexusWebHost = false;
   var currentSettings = {
     active: false,
     panelOpen: false,
+    scanningEnabled: false,
+    whichPlay: 'w',
+    timeLoopMs: 1000,
     buttonPos: null,
     panelPos: null,
     botId: 'bot_strategist_1800',
-    personality: 'balanced',
-    timeControlClass: 'blitz',
-    responseBudgetMs: 500,
-    highlightMode: 'none',
-    sideSelection: null,
-    autoPlayStatus: 'idle',
-    screenReadingGranted: false,
-    overlayDisplayGranted: false,
     overlayEnabled: true,
-    overlayOpacity: 0.9,
-    overlayArrow: true,
+    overlayOpacity: 0.92,
     serverOrigin: 'http://localhost:3000',
   };
 
-  var scanPhase = 'idle'; // 'idle' | 'discovered' | 'scanning' | 'ready' | 'locked_pvp'
-  var confirmedBoardEl = null;
-  var dismissedBoardEl = null;
-  var lastFen = null;
+  var scanPhase = 'idle'; // 'idle' | 'scanning' | 'ready' | 'not_found' | 'locked_pvp'
+  var activeDrawer = 'none'; // 'none' | 'switch' | 'timeloop'
+  var lastBoardMatch = null;
+  var trackedBoardEl = null;
+  var lastParsed = null;
   var lastSuggestion = null;
-  var explicitAnalysisRequested = false;
-  var activeDrawer = 'none'; // 'none' | 'bot' | 'time' | 'settings'
+  var lastSignature = '';
+  var lastNotifiedKey = '';
+  var miniNotice = null;
   var analyzing = false;
+  var deactivating = false;
+  var analysisToken = 0;
+
+  var lastOverlayKey = '';
+  var lastPanelKey = '';
+  var lastBtnKey = '';
 
   var domObserver = null;
-  var resizeObserver = null;
+  var boardResizeObserver = null;
+  var boardAttrObserver = null;
+  var loopTimerId = null;
+  var scanTimerId = null;
+  var deactivateTimerId = null;
+  var miniNoticeTimerId = null;
+  var scanTickRafId = null;
+  var overlaySyncRafId = null;
+  var overlaySyncBurstUntil = 0;
   var globalListenersBound = false;
   var dragRef = null;
   var panelDragRef = null;
   var holdRafId = null;
   var holdProgress = 0;
-  var scanTimerId = null;
   var renderRafId = null;
 
   function detectNexusHost() {
@@ -111,229 +124,36 @@
     }
   }
 
-  function getShadowStyles() {
-    return `
-      :host { all: initial; }
-      * { box-sizing: border-box; font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif; }
-      .nb-btn {
-        position: fixed;
-        width: 52px;
-        height: 52px;
-        border-radius: 16px;
-        border: 1px solid rgba(168, 85, 247, 0.5);
-        background: rgba(10, 13, 24, 0.95);
-        box-shadow: 0 0 24px -2px rgba(139, 92, 246, 0.7);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: grab;
-        pointer-events: auto;
-        transition: transform 150ms ease, border-color 150ms ease;
-        padding: 0;
-      }
-      .nb-btn:hover { transform: scale(1.05); border-color: rgba(196, 181, 253, 0.9); }
-      .nb-btn:active { cursor: grabbing; }
-      .nb-grip-badge {
-        position: absolute;
-        top: -4px;
-        right: -4px;
-        width: 16px;
-        height: 16px;
-        border-radius: 9999px;
-        border: 1px solid rgba(216, 180, 254, 0.6);
-        background: #7c3aed;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-      }
-      .nb-hold-tip {
-        position: fixed;
-        padding: 5px 10px;
-        border-radius: 8px;
-        border: 1px solid rgba(251, 113, 133, 0.45);
-        background: rgba(10, 13, 24, 0.96);
-        color: #fecdd3;
-        font-size: 11px;
-        font-weight: 600;
-        white-space: nowrap;
-        pointer-events: none;
-      }
-      .nb-notice {
-        position: fixed;
-        width: 268px;
-        border-radius: 14px;
-        border: 1px solid rgba(168, 85, 247, 0.45);
-        background: rgba(10, 13, 24, 0.96);
-        color: #f8fafc;
-        padding: 12px;
-        box-shadow: 0 18px 40px -12px rgba(124, 58, 237, 0.65);
-        pointer-events: auto;
-        font-size: 12px;
-      }
-      .nb-panel {
-        position: fixed;
-        width: 356px;
-        border-radius: 16px;
-        border: 1px solid rgba(168, 85, 247, 0.42);
-        background: rgba(10, 13, 24, 0.96);
-        color: #f8fafc;
-        box-shadow: 0 20px 54px -14px rgba(124, 58, 237, 0.68);
-        pointer-events: auto;
-        overflow: hidden;
-      }
-      .nb-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 9px 12px;
-        background: #070a12;
-        border-bottom: 1px solid rgba(255,255,255,0.1);
-        cursor: move;
-        font-size: 12px;
-        font-weight: 700;
-      }
-      .nb-body {
-        padding: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        max-height: 75vh;
-        overflow-y: auto;
-      }
-      .nb-card {
-        border: 1px solid rgba(168, 85, 247, 0.3);
-        background: #070a12;
-        border-radius: 12px;
-        padding: 9px;
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-      }
-      .nb-side-row {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 6px;
-      }
-      .nb-side-btn {
-        border: 1px solid rgba(255,255,255,0.12);
-        background: #101320;
-        color: #cbd5e1;
-        border-radius: 11px;
-        padding: 7px 6px;
-        font-size: 11px;
-        font-weight: 700;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 5px;
-      }
-      .nb-side-btn:hover { border-color: rgba(168,85,247,0.5); color: #fff; }
-      .nb-side-btn.active {
-        border-color: #a855f7;
-        background: rgba(124, 58, 237, 0.3);
-        color: #fff;
-        box-shadow: 0 0 14px -4px rgba(139, 92, 246, 0.7);
-      }
-      .nb-grid {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 6px;
-      }
-      .nb-feat-btn {
-        border: 1px solid rgba(255,255,255,0.12);
-        background: #070a12;
-        color: #cbd5e1;
-        border-radius: 10px;
-        padding: 8px 4px;
-        font-size: 11px;
-        font-weight: 600;
-        cursor: pointer;
-        white-space: nowrap;
-        text-align: center;
-      }
-      .nb-feat-btn:hover { border-color: rgba(168,85,247,0.5); color: #fff; }
-      .nb-feat-btn.active {
-        border-color: #a855f7;
-        background: rgba(124, 58, 237, 0.3);
-        color: #fff;
-      }
-      .nb-primary-btn {
-        border: 0;
-        background: #7c3aed;
-        color: #fff;
-        border-radius: 10px;
-        padding: 7px 11px;
-        font-size: 11px;
-        font-weight: 700;
-        cursor: pointer;
-        white-space: nowrap;
-      }
-      .nb-primary-btn:hover { background: #6d28d9; }
-      .nb-sec-btn {
-        border: 1px solid rgba(255,255,255,0.15);
-        background: rgba(255,255,255,0.06);
-        color: #e2e8f0;
-        border-radius: 9px;
-        padding: 6px 10px;
-        font-size: 11px;
-        font-weight: 600;
-        cursor: pointer;
-        white-space: nowrap;
-      }
-      .nb-sec-btn:hover { border-color: rgba(168,85,247,0.55); color: #fff; }
-      .nb-overlay-svg {
-        position: fixed;
-        pointer-events: none;
-        z-index: 2147483644;
-      }
-      .nb-drawer {
-        border-top: 1px solid rgba(255,255,255,0.1);
-        padding-top: 9px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .nb-drawer-grid {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 5px;
-      }
-      .nb-meta {
-        font-size: 11px;
-        color: #94a3b8;
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-        font-variant-numeric: tabular-nums;
-      }
-    `;
-  }
-
   function clamp(val, min, max) {
     return Math.max(min, Math.min(max, val));
   }
 
-  function formatSideSummary(side) {
-    if (side === 'white') return 'You: White · System plays Black';
-    if (side === 'black') return 'You: Black · System plays White';
-    if (side === 'both') return 'System controls Both Sides';
-    return 'No side selected';
+  function formatRating(bot) {
+    if (!bot) return '';
+    if (bot.isInfinit || bot.isUnrated || bot.id === 'bot_infinit') return 'UNRATED · ∞';
+    return bot.rating + ' ELO';
   }
 
-  function getTurnFromFen(fen) {
-    if (!fen || typeof fen !== 'string') return null;
-    var parts = fen.trim().split(/\s+/);
-    return parts[1] === 'b' ? 'b' : parts[1] === 'w' ? 'w' : null;
+  function getActiveBot() {
+    for (var i = 0; i < officialBots.length; i++) {
+      if (officialBots[i].id === currentSettings.botId) return officialBots[i];
+    }
+    return officialBots[1] || officialBots[0];
   }
 
-  function isTurnAuthorizedForSide(side, turn) {
-    if (!side || !turn) return false;
-    if (side === 'both') return true;
-    if (side === 'white') return turn === 'b'; // User is White -> system plays Black
-    if (side === 'black') return turn === 'w'; // User is Black -> system plays White
-    return false;
+  function formatLoopLabel(ms) {
+    if (ms < 1000) return ms + 'ms';
+    var sec = ms / 1000;
+    return Number.isInteger(sec) ? sec + '.0s' : sec.toFixed(1) + 's';
+  }
+
+  function resolveLifecycleLabel() {
+    if (!currentSettings.active) return 'Disabled';
+    if (!currentSettings.scanningEnabled) return 'Paused';
+    if (scanPhase === 'scanning' || scanPhase === 'not_found') return 'Scanning';
+    if (analyzing) return 'Analyzing';
+    if (!currentSettings.panelOpen) return 'Minimized';
+    return 'Auto-Scan';
   }
 
   function detectFairPlayState() {
@@ -359,15 +179,15 @@
       var r3 = nx.getBoundingClientRect();
       if (r3.width >= 120 && r3.height >= 120) return { el: nx, platform: 'nexus', label: 'NEXUS Board' };
     }
-    var gen = document.querySelector('[data-chess-board="true"], [data-fen]');
-    if (gen) {
+    var gen = document.querySelector('[data-chess-board="true"]:not([data-brawl-internal="true"]), [data-fen]:not([data-brawl-internal="true"])');
+    if (gen && !gen.closest('[data-brawl-internal="true"]')) {
       var r4 = gen.getBoundingClientRect();
       if (r4.width >= 120 && r4.height >= 120) return { el: gen, platform: 'web', label: 'Detected Chessboard' };
     }
     return null;
   }
 
-  function parseChessComPieceDom(boardEl) {
+  function parseChessComPieceDom(boardEl, whichPlay) {
     var nodes = boardEl.querySelectorAll('.piece');
     if (!nodes || nodes.length < 2) return null;
     var grid = [];
@@ -403,18 +223,68 @@
       if (empty > 0) line += String(empty);
       ranks.push(line);
     }
-    return ranks.join('/') + ' ' + inferActiveTurn(boardEl) + ' - - 0 1';
+    return ranks.join('/') + ' ' + whichPlay + ' - - 0 1';
   }
 
-  function inferActiveTurn(boardEl) {
-    var orientation = boardEl.classList.contains('flipped') || boardEl.getAttribute('data-orientation') === 'b' ? 'b' : 'w';
-    var turnAttr = boardEl.getAttribute('data-turn') || boardEl.getAttribute('turn');
-    if (turnAttr === 'w' || turnAttr === 'b') return turnAttr;
-    var bottomTurn = document.querySelector('.clock-bottom.clock-player-turn, .rclock-bottom.running');
-    if (bottomTurn) return orientation;
-    var topTurn = document.querySelector('.clock-top.clock-player-turn, .rclock-top.running');
-    if (topTurn) return orientation === 'w' ? 'b' : 'w';
-    return orientation;
+  function parseLichessPieceDom(boardEl, whichPlay) {
+    var rect = boardEl.getBoundingClientRect();
+    if (rect.width < 120 || rect.height < 120) return null;
+    var sqW = rect.width / 8;
+    var sqH = rect.height / 8;
+    var orientation = boardEl.closest('.orientation-black') ? 'b' : 'w';
+    var pieces = boardEl.querySelectorAll('piece');
+    if (!pieces || pieces.length < 2) return null;
+
+    var visualGrid = [];
+    for (var r = 0; r < 8; r++) visualGrid.push([null, null, null, null, null, null, null, null]);
+    var matched = 0;
+
+    pieces.forEach(function (p) {
+      var cls = p.className || '';
+      var color = /\bwhite\b/.test(cls) ? 'w' : /\bblack\b/.test(cls) ? 'b' : null;
+      var type =
+        /\bpawn\b/.test(cls) ? 'p' :
+        /\bknight\b/.test(cls) ? 'n' :
+        /\bbishop\b/.test(cls) ? 'b' :
+        /\brook\b/.test(cls) ? 'r' :
+        /\bqueen\b/.test(cls) ? 'q' :
+        /\bking\b/.test(cls) ? 'k' : null;
+      if (!color || !type) return;
+      var pr = p.getBoundingClientRect();
+      var cx = pr.left + pr.width / 2 - rect.left;
+      var cy = pr.top + pr.height / 2 - rect.top;
+      var vc = Math.max(0, Math.min(7, Math.floor(cx / sqW)));
+      var vr = Math.max(0, Math.min(7, Math.floor(cy / sqH)));
+      visualGrid[vr][vc] = color === 'w' ? type.toUpperCase() : type;
+      matched++;
+    });
+    if (matched < 2) return null;
+
+    var whiteGrid = [];
+    for (var wr = 0; wr < 8; wr++) {
+      whiteGrid.push([null, null, null, null, null, null, null, null]);
+      for (var wc = 0; wc < 8; wc++) {
+        var sr = orientation === 'w' ? wr : 7 - wr;
+        var sc = orientation === 'w' ? wc : 7 - wc;
+        whiteGrid[wr][wc] = visualGrid[sr][sc];
+      }
+    }
+    var ranks = [];
+    for (var row = 0; row < 8; row++) {
+      var empty = 0;
+      var line = '';
+      for (var col = 0; col < 8; col++) {
+        var c = whiteGrid[row][col];
+        if (!c) empty++;
+        else {
+          if (empty > 0) { line += String(empty); empty = 0; }
+          line += c;
+        }
+      }
+      if (empty > 0) line += String(empty);
+      ranks.push(line);
+    }
+    return ranks.join('/') + ' ' + whichPlay + ' - - 0 1';
   }
 
   function parseBoardPosition(info) {
@@ -429,35 +299,40 @@
 
     var fenAttr = el.getAttribute('fen') || el.getAttribute('data-fen');
     if (fenAttr && fenAttr.split(' ').length >= 4) {
-      return { fen: fenAttr.trim(), orientation: orientation };
+      var parts = fenAttr.trim().split(/\s+/);
+      parts[1] = currentSettings.whichPlay;
+      return { fen: parts.join(' '), orientation: orientation };
     }
     if (info.platform === 'chesscom') {
-      var ccFen = parseChessComPieceDom(el);
+      var ccFen = parseChessComPieceDom(el, currentSettings.whichPlay);
       if (ccFen) return { fen: ccFen, orientation: orientation };
+    }
+    if (info.platform === 'lichess') {
+      var liFen = parseLichessPieceDom(el, currentSettings.whichPlay);
+      if (liFen) return { fen: liFen, orientation: orientation };
     }
     return null;
   }
 
-  function buildRealBoardOverlaySvg(rect, orientation, phase, uci) {
-    if (!rect || rect.width < 120 || rect.height < 120) return '';
-    if (!currentSettings.overlayEnabled || !currentSettings.overlayDisplayGranted) return '';
-    if (!explicitAnalysisRequested || currentSettings.highlightMode === 'none') {
-      if (phase !== 'discovered' && phase !== 'scanning') return '';
-    }
-
-    if (phase === 'discovered') {
-      return (
-        '<svg class="nb-overlay-svg" viewBox="0 0 800 800" style="left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px;">' +
-        '<path d="M8 68 V8 H68 M732 8 H792 V68 M8 732 V792 H68 M732 792 H792 V732" fill="none" stroke="#C084FC" stroke-width="8" stroke-linecap="round"/>' +
-        '</svg>'
-      );
-    }
+  function build3LayerPurpleOverlaySvg(orientation, phase, uci) {
+    if (!currentSettings.scanningEnabled || deactivating) return '';
 
     if (phase === 'scanning') {
+      var gridLines = '';
+      for (var g = 1; g < 8; g++) {
+        gridLines += '<line x1="' + g * 100 + '" y1="0" x2="' + g * 100 + '" y2="800" stroke="rgba(192,132,252,0.3)" stroke-width="1.5"/>';
+        gridLines += '<line x1="0" y1="' + g * 100 + '" x2="800" y2="' + g * 100 + '" stroke="rgba(192,132,252,0.3)" stroke-width="1.5"/>';
+      }
       return (
-        '<svg class="nb-overlay-svg" viewBox="0 0 800 800" style="left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px;">' +
-        '<rect x="2" y="2" width="796" height="796" fill="rgba(139,92,246,0.12)" stroke="#C084FC" stroke-width="5"/>' +
-        '<rect x="0" y="0" width="800" height="84" fill="rgba(216,180,254,0.35)"><animate attributeName="y" values="-80;780;-80" dur="1.1s" repeatCount="indefinite"/></rect>' +
+        '<svg class="nb-overlay-svg" viewBox="0 0 800 800" preserveAspectRatio="none">' +
+        '<defs><linearGradient id="nb-scan-beam" x1="0%" y1="0%" x2="0%" y2="100%">' +
+        '<stop offset="0%" stop-color="#7C3AED" stop-opacity="0"/>' +
+        '<stop offset="50%" stop-color="#F3E8FF" stop-opacity="0.88"/>' +
+        '<stop offset="100%" stop-color="#7C3AED" stop-opacity="0"/></linearGradient></defs>' +
+        '<rect x="2" y="2" width="796" height="796" fill="rgba(124,58,237,0.1)" stroke="#A855F7" stroke-width="4.5"/>' +
+        gridLines +
+        '<path d="M10 74 V10 H74 M726 10 H790 V74 M10 726 V790 H74 M726 790 H790 V726" fill="none" stroke="#E9D5FF" stroke-width="6.5" stroke-linecap="round"/>' +
+        '<rect x="0" y="0" width="800" height="92" fill="url(#nb-scan-beam)"><animate attributeName="y" values="-92;784;-92" dur="1.15s" repeatCount="indefinite"/></rect>' +
         '</svg>'
       );
     }
@@ -475,20 +350,276 @@
     var vx2 = (orientation === 'b' ? 7 - tc : tc) * 100;
     var vy2 = (orientation === 'b' ? 7 - tr : tr) * 100;
 
-    var mode = currentSettings.highlightMode || 'best_move';
-    var showDest = mode === 'best_move' || mode === 'analysis';
+    var ox = vx1 + 50;
+    var oy = vy1 + 50;
+    var dx = vx2 + 50 - ox;
+    var dy = vy2 + 50 - oy;
+    var len = Math.hypot(dx, dy) || 1;
+    var tx = vx2 + 50 - (dx / len) * 18;
+    var ty = vy2 + 50 - (dy / len) * 18;
 
     return (
-      '<svg class="nb-overlay-svg" viewBox="0 0 800 800" style="left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px;opacity:' + currentSettings.overlayOpacity + ';">' +
-      '<rect x="' + (vx1 + 2) + '" y="' + (vy1 + 2) + '" width="96" height="96" rx="10" fill="rgba(168,85,247,' + (mode === 'which_piece' ? '0.42' : '0.26') + ')" stroke="#E9D5FF" stroke-width="' + (mode === 'which_piece' ? '4.5' : '3') + '" />' +
-      (showDest
-        ? '<rect x="' + (vx2 + 2) + '" y="' + (vy2 + 2) + '" width="96" height="96" rx="10" fill="rgba(147,51,234,0.44)" stroke="#E9D5FF" stroke-width="4" />'
-        : '') +
-      (showDest && currentSettings.overlayArrow
-        ? '<line x1="' + (vx1 + 50) + '" y1="' + (vy1 + 50) + '" x2="' + (vx2 + 50) + '" y2="' + (vy2 + 50) + '" stroke="#C084FC" stroke-width="12" stroke-linecap="round" opacity="0.88" />'
-        : '') +
+      '<svg class="nb-overlay-svg" viewBox="0 0 800 800" preserveAspectRatio="none" style="opacity:' + currentSettings.overlayOpacity + ';">' +
+      '<defs>' +
+      '<radialGradient id="nb-glow-dest" cx="50%" cy="50%" r="62%">' +
+      '<stop offset="0%" stop-color="#F3E8FF" stop-opacity="0.78"/>' +
+      '<stop offset="50%" stop-color="#C084FC" stop-opacity="0.54"/>' +
+      '<stop offset="100%" stop-color="#7E22CE" stop-opacity="0.22"/></radialGradient>' +
+      '<marker id="nb-head" markerWidth="4.2" markerHeight="4.2" refX="2.3" refY="2.1" orient="auto">' +
+      '<path d="M0,0.4 L3.8,2.1 L0,3.8 Z" fill="#F3E8FF"/></marker>' +
+      '</defs>' +
+      /* LAYER 1: LIGHT PURPLE TRAVELLED PATH */
+      '<line x1="' + ox + '" y1="' + oy + '" x2="' + tx + '" y2="' + ty + '" stroke="rgba(216,180,254,0.3)" stroke-width="15" stroke-linecap="round"/>' +
+      '<line x1="' + ox + '" y1="' + oy + '" x2="' + tx + '" y2="' + ty + '" stroke="#E9D5FF" stroke-width="7.5" stroke-linecap="round" stroke-dasharray="12 10" marker-end="url(#nb-head)">' +
+      '<animate attributeName="stroke-dashoffset" values="36;0" dur="1.15s" repeatCount="indefinite"/></line>' +
+      /* LAYER 2: DARK PURPLE EXACT POSITION */
+      '<rect x="' + (vx1 + 2) + '" y="' + (vy1 + 2) + '" width="96" height="96" rx="10" fill="rgba(88,28,135,0.58)" stroke="#9333EA" stroke-width="4"/>' +
+      /* LAYER 3: PURPLE GLOW SUGGESTED MOVE */
+      '<rect x="' + (vx2 + 1) + '" y="' + (vy2 + 1) + '" width="98" height="98" rx="12" fill="url(#nb-glow-dest)" stroke="#E9D5FF" stroke-width="4">' +
+      '<animate attributeName="opacity" values="0.72;1;0.72" dur="1.75s" repeatCount="indefinite"/></rect>' +
       '</svg>'
     );
+  }
+
+  function getShadowStyles() {
+    return `
+      :host { all: initial; }
+      * { box-sizing: border-box; font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif; }
+      @keyframes nbOrbit { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      @keyframes nbDeactivateOut {
+        0% { opacity: 1; transform: scale(1); box-shadow: 0 0 28px 2px rgba(244, 63, 94, 0.72); }
+        40% { opacity: 1; transform: scale(1.1); box-shadow: 0 0 38px 6px rgba(168, 85, 247, 0.85); }
+        100% { opacity: 0; transform: scale(0.55); box-shadow: 0 0 0 0 rgba(168, 85, 247, 0); }
+      }
+      .nb-orbit { animation: nbOrbit 1.4s linear infinite; transform-origin: center; }
+      .nb-overlay-host {
+        position: fixed;
+        left: 0;
+        top: 0;
+        pointer-events: none;
+        z-index: 2147483644;
+        will-change: transform;
+      }
+      .nb-overlay-svg { width: 100%; height: 100%; display: block; pointer-events: none; }
+      .nb-btn {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 54px;
+        height: 54px;
+        border-radius: 16px;
+        border: 1px solid rgba(167, 139, 250, 0.45);
+        background: linear-gradient(155deg, rgba(11, 8, 25, 0.96), rgba(6, 6, 13, 0.97), rgba(9, 13, 32, 0.96));
+        box-shadow: inset 0 1px 0 0 rgba(233, 213, 255, 0.16), 0 12px 30px -8px rgba(124, 58, 237, 0.58);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: grab;
+        pointer-events: auto;
+        padding: 0;
+        z-index: 2147483647;
+      }
+      .nb-btn.paused {
+        border-color: rgba(255, 255, 255, 0.16);
+        background: rgba(6, 6, 13, 0.96);
+        box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08), 0 10px 24px -8px rgba(0, 0, 0, 0.85);
+      }
+      .nb-btn.scanning {
+        border-color: rgba(216, 180, 254, 0.78);
+        background: linear-gradient(155deg, rgba(15, 9, 33, 0.97), rgba(9, 7, 20, 0.97), rgba(11, 16, 38, 0.97));
+        box-shadow: inset 0 1px 0 0 rgba(233, 213, 255, 0.24), 0 16px 38px -6px rgba(147, 51, 234, 0.75);
+      }
+      .nb-btn.deactivating {
+        border-color: rgba(251, 113, 133, 0.78);
+        background: rgba(18, 9, 30, 0.96);
+        pointer-events: none;
+        animation: nbDeactivateOut 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+      .nb-hold-tip, .nb-notfound-tip, .nb-mini-tip {
+        position: fixed;
+        padding: 6px 11px;
+        border-radius: 12px;
+        border: 1px solid rgba(168, 85, 247, 0.38);
+        background: rgba(6, 6, 14, 0.95);
+        color: #e9d5ff;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        pointer-events: none;
+        z-index: 2147483647;
+        box-shadow: 0 14px 32px -8px rgba(88, 28, 135, 0.65);
+      }
+      .nb-notfound-tip { font-weight: 700; letter-spacing: 0.1em; }
+      .nb-hold-tip { border-color: rgba(251, 113, 133, 0.45); color: #fecdd3; }
+      .nb-panel {
+        position: fixed;
+        width: 340px;
+        border-radius: 16px;
+        border: 1px solid rgba(167, 139, 250, 0.25);
+        background: rgba(5, 5, 11, 0.96);
+        backdrop-filter: blur(20px);
+        color: #f8fafc;
+        box-shadow: inset 0 1px 0 0 rgba(233, 213, 255, 0.12), 0 28px 72px -16px rgba(59, 7, 100, 0.72);
+        pointer-events: auto;
+        overflow: hidden;
+        z-index: 2147483646;
+      }
+      .nb-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 11px 14px;
+        background: linear-gradient(90deg, #090612, #0c081b, #080b19);
+        border-bottom: 1px solid rgba(167, 139, 250, 0.15);
+        cursor: move;
+      }
+      .nb-body { padding: 13px; display: flex; flex-direction: column; gap: 11px; max-height: 78vh; overflow-y: auto; }
+      .nb-card { border: 1px solid rgba(167, 139, 250, 0.2); background: linear-gradient(180deg, rgba(12, 9, 25, 0.95), rgba(7, 6, 16, 0.95)); border-radius: 12px; padding: 10px 11px; }
+      .nb-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.07); background: #090713; }
+      .nb-row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+      .nb-ctrl-btn {
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: #0a0815;
+        color: #e2e8f0;
+        border-radius: 12px;
+        padding: 9px 6px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: center;
+      }
+      .nb-row2 .nb-ctrl-btn { border-color: transparent; background: transparent; border-radius: 8px; padding: 7px 8px; color: #94a3b8; }
+      .nb-ctrl-btn.active { border-color: rgba(192, 132, 252, 0.65); background: linear-gradient(90deg, rgba(124, 58, 237, 0.34), rgba(79, 70, 229, 0.24)); color: #fff; }
+      .nb-ctrl-btn.scan { border-color: rgba(168, 85, 247, 0.55); background: linear-gradient(135deg, #7c3aed, #4f46e5); color: #fff; }
+      .nb-ctrl-btn.stop { border-color: rgba(251, 113, 133, 0.45); background: rgba(244, 63, 94, 0.16); color: #fecdd3; }
+      .nb-sec-btn {
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: #0b0916;
+        color: #e2e8f0;
+        border-radius: 8px;
+        padding: 5px 8px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    `;
+  }
+
+  function ensureMounted() {
+    if (rootHost && shadowRoot && overlayLayerEl && panelLayerEl && btnLayerEl) {
+      if (!rootHost.isConnected && document.documentElement) {
+        document.documentElement.appendChild(rootHost);
+      }
+      return;
+    }
+    rootHost = document.createElement('div');
+    rootHost.id = HOST_ID;
+    rootHost.setAttribute('data-brawl-internal', 'true');
+    shadowRoot = rootHost.attachShadow({ mode: 'open' });
+
+    var styleEl = document.createElement('style');
+    styleEl.textContent = getShadowStyles();
+
+    overlayLayerEl = document.createElement('div');
+    overlayLayerEl.id = 'nb-overlay-layer';
+    overlayLayerEl.className = 'nb-overlay-host';
+
+    panelLayerEl = document.createElement('div');
+    panelLayerEl.id = 'nb-panel-layer';
+
+    btnLayerEl = document.createElement('div');
+    btnLayerEl.id = 'nb-btn-layer';
+
+    shadowRoot.appendChild(styleEl);
+    shadowRoot.appendChild(overlayLayerEl);
+    shadowRoot.appendChild(panelLayerEl);
+    shadowRoot.appendChild(btnLayerEl);
+
+    (document.documentElement || document.body).appendChild(rootHost);
+    bindGlobalWindowListeners();
+  }
+
+  function attachBoardObservers(boardEl) {
+    if (trackedBoardEl === boardEl) return;
+    trackedBoardEl = boardEl;
+    if (boardResizeObserver) {
+      boardResizeObserver.disconnect();
+      boardResizeObserver = null;
+    }
+    if (boardAttrObserver) {
+      boardAttrObserver.disconnect();
+      boardAttrObserver = null;
+    }
+    if (!boardEl || !boardEl.isConnected) return;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      boardResizeObserver = new ResizeObserver(function () {
+        scheduleOverlaySync(120);
+      });
+      boardResizeObserver.observe(boardEl);
+      boardResizeObserver.observe(document.documentElement);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      boardAttrObserver = new MutationObserver(function () {
+        scheduleOverlaySync(100);
+      });
+      boardAttrObserver.observe(boardEl, {
+        attributes: true,
+        attributeFilter: ['style', 'class'],
+      });
+    }
+  }
+
+  function syncOverlayPosition() {
+    if (!overlayLayerEl) return;
+    if (
+      deactivating ||
+      !currentSettings.active ||
+      !currentSettings.scanningEnabled ||
+      !lastBoardMatch ||
+      !lastBoardMatch.el ||
+      !lastBoardMatch.el.isConnected ||
+      scanPhase === 'locked_pvp'
+    ) {
+      overlayLayerEl.style.opacity = '0';
+      return;
+    }
+
+    var rect = lastBoardMatch.el.getBoundingClientRect();
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    if (
+      rect.width < 120 ||
+      rect.height < 120 ||
+      rect.right <= 0 ||
+      rect.left >= vw ||
+      rect.bottom <= 0 ||
+      rect.top >= vh
+    ) {
+      overlayLayerEl.style.opacity = '0';
+      return;
+    }
+
+    overlayLayerEl.style.transform = 'translate3d(' + rect.left + 'px, ' + rect.top + 'px, 0)';
+    overlayLayerEl.style.width = rect.width + 'px';
+    overlayLayerEl.style.height = rect.height + 'px';
+    overlayLayerEl.style.opacity = '1';
+  }
+
+  function scheduleOverlaySync(burstMs) {
+    overlaySyncBurstUntil = Math.max(
+      overlaySyncBurstUntil,
+      performance.now() + (burstMs || 160)
+    );
+    if (overlaySyncRafId !== null) return;
+    var tick = function (now) {
+      overlaySyncRafId = null;
+      syncOverlayPosition();
+      if (now < overlaySyncBurstUntil && currentSettings.active && !deactivating) {
+        overlaySyncRafId = requestAnimationFrame(tick);
+      }
+    };
+    overlaySyncRafId = requestAnimationFrame(tick);
   }
 
   function cancelHoldTimer() {
@@ -499,86 +630,236 @@
     holdProgress = 0;
   }
 
-  function ensureMounted() {
-    if (rootHost && shadowRoot) {
-      if (!rootHost.isConnected && document.documentElement) {
-        document.documentElement.appendChild(rootHost);
-      }
-      return;
+  function clearMiniNotice() {
+    if (miniNoticeTimerId) {
+      clearTimeout(miniNoticeTimerId);
+      miniNoticeTimerId = null;
     }
-    rootHost = document.createElement('div');
-    rootHost.id = HOST_ID;
-    shadowRoot = rootHost.attachShadow({ mode: 'open' });
-    (document.documentElement || document.body).appendChild(rootHost);
-    bindGlobalWindowListeners();
+    if (miniNotice) {
+      miniNotice = null;
+      scheduleRender();
+    }
+  }
+
+  function showMiniNoticeIfMinimized(suggestion, fen) {
+    if (!suggestion || !suggestion.bestMoveSan) return;
+    if (!currentSettings.active || currentSettings.panelOpen || !currentSettings.scanningEnabled) return;
+    var key = fen + '|' + suggestion.bestMoveUci + '|' + currentSettings.botId;
+    if (key === lastNotifiedKey) return;
+    lastNotifiedKey = key;
+
+    if (miniNoticeTimerId) clearTimeout(miniNoticeTimerId);
+    var u = suggestion.bestMoveUci || '';
+    miniNotice = {
+      san: suggestion.bestMoveSan,
+      fromSquare: u.slice(0, 2),
+      toSquare: u.slice(2, 4),
+      evalLabel: suggestion.evalLabel || '0.00',
+    };
+    scheduleRender();
+    miniNoticeTimerId = setTimeout(function () {
+      miniNoticeTimerId = null;
+      miniNotice = null;
+      scheduleRender();
+    }, 2500);
+  }
+
+  function stopLoopAndTimers() {
+    if (scanTimerId) { clearTimeout(scanTimerId); scanTimerId = null; }
+    if (loopTimerId) { clearInterval(loopTimerId); loopTimerId = null; }
   }
 
   function teardownAll() {
     cancelHoldTimer();
-    if (scanTimerId !== null) {
-      clearTimeout(scanTimerId);
-      scanTimerId = null;
-    }
-    if (renderRafId !== null) {
-      cancelAnimationFrame(renderRafId);
-      renderRafId = null;
-    }
-    if (domObserver) {
-      domObserver.disconnect();
-      domObserver = null;
-    }
-    if (resizeObserver) {
-      resizeObserver.disconnect();
-      resizeObserver = null;
-    }
+    stopLoopAndTimers();
+    clearMiniNotice();
+    analysisToken += 1;
+    if (deactivateTimerId) { clearTimeout(deactivateTimerId); deactivateTimerId = null; }
+    if (scanTickRafId !== null) { cancelAnimationFrame(scanTickRafId); scanTickRafId = null; }
+    if (overlaySyncRafId !== null) { cancelAnimationFrame(overlaySyncRafId); overlaySyncRafId = null; }
+    if (renderRafId !== null) { cancelAnimationFrame(renderRafId); renderRafId = null; }
+    if (domObserver) { domObserver.disconnect(); domObserver = null; }
+    if (boardResizeObserver) { boardResizeObserver.disconnect(); boardResizeObserver = null; }
+    if (boardAttrObserver) { boardAttrObserver.disconnect(); boardAttrObserver = null; }
     unbindGlobalWindowListeners();
-    if (rootHost && rootHost.parentNode) {
-      rootHost.parentNode.removeChild(rootHost);
-    }
+    if (rootHost && rootHost.parentNode) rootHost.parentNode.removeChild(rootHost);
     rootHost = null;
     shadowRoot = null;
-    confirmedBoardEl = null;
-    dismissedBoardEl = null;
-    lastFen = null;
+    overlayLayerEl = null;
+    panelLayerEl = null;
+    btnLayerEl = null;
+    lastOverlayKey = '';
+    lastPanelKey = '';
+    lastBtnKey = '';
+    lastBoardMatch = null;
+    trackedBoardEl = null;
+    lastParsed = null;
     lastSuggestion = null;
-    explicitAnalysisRequested = false;
+    lastSignature = '';
+    lastNotifiedKey = '';
     scanPhase = 'idle';
     analyzing = false;
+    deactivating = false;
+  }
+
+  function triggerHoldDeactivate() {
+    if (deactivating) return;
+    deactivating = true;
+    analysisToken += 1;
+    stopLoopAndTimers();
+    clearMiniNotice();
+    lastSuggestion = null;
+    lastSignature = '';
+    scanPhase = 'idle';
+    analyzing = false;
+    currentSettings.panelOpen = false;
+    currentSettings.scanningEnabled = false;
+    render();
+
+    deactivateTimerId = setTimeout(function () {
+      deactivateTimerId = null;
+      deactivating = false;
+      savePatch({ active: false, panelOpen: false, scanningEnabled: false });
+      teardownAll();
+    }, 420);
   }
 
   function savePatch(patch, skipNotifyWeb) {
+    var prevScanning = currentSettings.scanningEnabled;
     currentSettings = { ...currentSettings, ...patch };
     if (currentSettings.active === false) {
       currentSettings.panelOpen = false;
-      currentSettings.sideSelection = null;
-      currentSettings.autoPlayStatus = 'idle';
+      currentSettings.scanningEnabled = false;
     }
-    chrome.runtime.sendMessage({ type: 'BRAWL_SET_SETTINGS', patch: patch }, function () {});
+    if (currentSettings.panelOpen || !currentSettings.scanningEnabled) {
+      clearMiniNotice();
+    }
+    chrome.runtime.sendMessage({ type: 'BRAWL_SET_SETTINGS', patch: patch }, function () {
+      void chrome.runtime.lastError;
+    });
     if (!skipNotifyWeb && isNexusWebHost) {
       postToNexusHost('NEXUS_BRAWL_EXT_SYNC', { settings: currentSettings });
     }
+    if (currentSettings.active && currentSettings.scanningEnabled && !prevScanning) {
+      startVisualScan();
+    } else if (currentSettings.active && !currentSettings.scanningEnabled) {
+      analysisToken += 1;
+      stopLoopAndTimers();
+      lastSuggestion = null;
+      lastSignature = '';
+      scanPhase = 'idle';
+      analyzing = false;
+      scheduleRender();
+    } else if (currentSettings.active && currentSettings.scanningEnabled && (patch.whichPlay || patch.botId || patch.timeLoopMs)) {
+      if (patch.timeLoopMs) restartTimeLoop();
+      if (scanPhase === 'ready' && lastParsed) analyzeIfNeeded(lastParsed.fen, true);
+    }
   }
 
-  function requestSuggestionForFen(fen) {
-    if (!fen) return;
-    lastFen = fen;
+  function analyzeIfNeeded(fen, force) {
+    if (!fen || !currentSettings.active || !currentSettings.scanningEnabled || deactivating) return;
+    var sig = fen + '|' + currentSettings.whichPlay + '|' + currentSettings.botId;
+    if (!force && sig === lastSignature) return;
+    lastSignature = sig;
+    var myToken = ++analysisToken;
     analyzing = true;
+    scheduleRender();
     chrome.runtime.sendMessage(
       {
         type: 'BRAWL_SUGGEST',
         fen: fen,
         botId: currentSettings.botId,
-        personality: currentSettings.personality,
-        movetimeMs: currentSettings.responseBudgetMs,
+        movetimeMs: Math.max(250, Math.min(2500, currentSettings.timeLoopMs - 100)),
       },
       function (resp) {
+        if (chrome.runtime.lastError || myToken !== analysisToken) return;
         analyzing = false;
-        if (resp && resp.ok && resp.data) {
+        if (resp && resp.ok && resp.data && currentSettings.scanningEnabled && !deactivating) {
           lastSuggestion = { fen: fen, ...resp.data };
+          showMiniNoticeIfMinimized(lastSuggestion, fen);
         }
         scheduleRender();
       }
     );
+  }
+
+  function performScanTick() {
+    if (!currentSettings.active || !currentSettings.scanningEnabled || deactivating || detectNexusHost()) return;
+    var fairPlay = detectFairPlayState();
+    var boardMatch = extractBoardElement();
+    var parsed = boardMatch ? parseBoardPosition(boardMatch) : null;
+    lastBoardMatch = boardMatch;
+    attachBoardObservers(boardMatch ? boardMatch.el : null);
+
+    if (!boardMatch || !parsed) {
+      if (scanPhase !== 'not_found' || lastParsed !== null) {
+        analysisToken += 1;
+        lastParsed = null;
+        lastSuggestion = null;
+        lastSignature = '';
+        analyzing = false;
+        scanPhase = 'not_found';
+        scheduleRender();
+      }
+      syncOverlayPosition();
+      return;
+    }
+
+    if (fairPlay.isLivePvpLocked) {
+      if (scanPhase !== 'locked_pvp') {
+        analysisToken += 1;
+        lastParsed = parsed;
+        lastSuggestion = null;
+        lastSignature = '';
+        analyzing = false;
+        scanPhase = 'locked_pvp';
+        scheduleRender();
+      }
+      syncOverlayPosition();
+      return;
+    }
+
+    var boardChanged =
+      !lastParsed ||
+      lastParsed.fen !== parsed.fen ||
+      lastParsed.orientation !== parsed.orientation ||
+      scanPhase !== 'ready';
+
+    lastParsed = parsed;
+    scanPhase = 'ready';
+    analyzeIfNeeded(parsed.fen, false);
+    if (boardChanged) {
+      scheduleRender();
+    } else {
+      syncOverlayPosition();
+    }
+  }
+
+  function restartTimeLoop() {
+    if (loopTimerId) clearInterval(loopTimerId);
+    if (!currentSettings.active || !currentSettings.scanningEnabled) return;
+    loopTimerId = setInterval(function () {
+      if (scanPhase !== 'scanning') performScanTick();
+    }, currentSettings.timeLoopMs || 1000);
+  }
+
+  function startVisualScan() {
+    if (!currentSettings.active || deactivating || detectNexusHost()) return;
+    analysisToken += 1;
+    stopLoopAndTimers();
+    lastSuggestion = null;
+    lastSignature = '';
+    scanPhase = 'scanning';
+    lastBoardMatch = extractBoardElement();
+    attachBoardObservers(lastBoardMatch ? lastBoardMatch.el : null);
+    lastParsed = lastBoardMatch ? parseBoardPosition(lastBoardMatch) : null;
+    scheduleRender();
+
+    scanTimerId = setTimeout(function () {
+      scanTimerId = null;
+      performScanTick();
+      restartTimeLoop();
+    }, 560);
   }
 
   function scheduleRender() {
@@ -597,255 +878,235 @@
     ensureMounted();
     var vw = window.innerWidth;
     var vh = window.innerHeight;
-    var btnX = clamp(currentSettings.buttonPos ? currentSettings.buttonPos.x : vw - 76, 12, vw - 64);
-    var btnY = clamp(currentSettings.buttonPos ? currentSettings.buttonPos.y : vh - 78, 12, vh - 64);
+    var btnX = clamp(currentSettings.buttonPos ? currentSettings.buttonPos.x : vw - 76, 12, vw - 66);
+    var btnY = clamp(currentSettings.buttonPos ? currentSettings.buttonPos.y : vh - 78, 12, vh - 66);
 
-    var fairPlay = detectFairPlayState();
-    var boardMatch = currentSettings.screenReadingGranted ? extractBoardElement() : null;
-    var parsed = boardMatch ? parseBoardPosition(boardMatch) : null;
-    var boardTurn = parsed ? getTurnFromFen(parsed.fen) : null;
+    // 1. Update SVG Overlay Layer ONLY when move/phase/orientation changes (zero SVG flicker!)
+    var activeUci =
+      !deactivating &&
+      lastSuggestion &&
+      lastParsed &&
+      lastSuggestion.fen === lastParsed.fen
+        ? lastSuggestion.bestMoveUci
+        : '';
+    var nextOverlayKey =
+      deactivating || !currentSettings.scanningEnabled || !lastBoardMatch || scanPhase === 'locked_pvp'
+        ? 'NONE'
+        : [
+            scanPhase,
+            lastParsed ? lastParsed.orientation : 'w',
+            activeUci,
+            currentSettings.overlayOpacity,
+          ].join('|');
 
-    if (!currentSettings.screenReadingGranted) {
-      scanPhase = 'idle';
-    } else if (!boardMatch || !parsed) {
-      scanPhase = 'idle';
-      confirmedBoardEl = null;
-    } else if (fairPlay.isLivePvpLocked) {
-      scanPhase = 'locked_pvp';
-    } else if (confirmedBoardEl === boardMatch.el) {
-      if (scanPhase !== 'scanning') scanPhase = 'ready';
-      if (parsed.fen !== lastFen) {
-        lastFen = parsed.fen;
-        explicitAnalysisRequested = false;
-        lastSuggestion = null;
+    if (nextOverlayKey !== lastOverlayKey) {
+      lastOverlayKey = nextOverlayKey;
+      overlayLayerEl.innerHTML =
+        nextOverlayKey === 'NONE'
+          ? ''
+          : build3LayerPurpleOverlaySvg(
+              lastParsed ? lastParsed.orientation : 'w',
+              scanPhase,
+              activeUci
+            );
+    }
+    syncOverlayPosition();
+
+    // 2. Update Panel Layer ONLY when panel state changes (skip while dragging panel for 60fps!)
+    var bot = getActiveBot();
+    var px = clamp(currentSettings.panelPos ? currentSettings.panelPos.x : vw - 362, 12, vw - 352);
+    var py = clamp(currentSettings.panelPos ? currentSettings.panelPos.y : vh - 432, 12, vh - 360);
+
+    var nextPanelKey =
+      !currentSettings.panelOpen || deactivating
+        ? 'CLOSED'
+        : [
+            scanPhase,
+            currentSettings.scanningEnabled,
+            currentSettings.whichPlay,
+            currentSettings.botId,
+            currentSettings.timeLoopMs,
+            activeDrawer,
+            analyzing,
+            lastParsed ? lastParsed.orientation : 'w',
+            lastSuggestion ? lastSuggestion.bestMoveSan + ':' + lastSuggestion.bestMoveUci + ':' + lastSuggestion.evalLabel : '',
+          ].join('|');
+
+    if (panelDragRef) {
+      var dragPanel = shadowRoot.getElementById('nb-panel');
+      if (dragPanel) {
+        dragPanel.style.left = px + 'px';
+        dragPanel.style.top = py + 'px';
       }
-    } else if (dismissedBoardEl !== boardMatch.el) {
-      scanPhase = 'discovered';
-    } else {
-      scanPhase = 'idle';
-    }
-
-    var overlayHtml = '';
-    if (boardMatch && !fairPlay.isLivePvpLocked) {
-      var rect = boardMatch.el.getBoundingClientRect();
-      overlayHtml = buildRealBoardOverlaySvg(
-        rect,
-        parsed ? parsed.orientation : 'w',
-        scanPhase,
-        lastSuggestion && parsed && lastSuggestion.fen === parsed.fen ? lastSuggestion.bestMoveUci : null
-      );
-    }
-
-    var noticeLeft = btnX > vw * 0.45 ? btnX - 276 : btnX + 64;
-    var noticeTop = clamp(btnY - 8, 12, vh - 135);
-    var noticeHtml = '';
-
-    if (scanPhase === 'discovered' && boardMatch) {
-      noticeHtml =
-        '<div class="nb-notice" style="left:' + noticeLeft + 'px;top:' + noticeTop + 'px;">' +
-        '<div style="font-weight:600;color:#fff;line-height:1.35;">Is this the board we\'re going to crush?</div>' +
-        '<div style="color:#94a3b8;font-size:11px;margin-top:4px;">' + boardMatch.label + ' · 64 squares ready</div>' +
-        '<div style="display:flex;gap:8px;margin-top:10px;">' +
-        '<button id="nb-scan-yes" class="nb-primary-btn" type="button" style="flex:1;">Yes, scan it.</button>' +
-        '<button id="nb-scan-no" class="nb-sec-btn" type="button">Not now.</button>' +
-        '</div>' +
-        '</div>';
-    }
-
-    var panelHtml = '';
-    if (currentSettings.panelOpen) {
-      var px = clamp(currentSettings.panelPos ? currentSettings.panelPos.x : vw - 372, 12, vw - 368);
-      var py = clamp(currentSettings.panelPos ? currentSettings.panelPos.y : vh - 430, 12, vh - 360);
-
-      var turnText = parsed
-        ? lastSuggestion && lastSuggestion.fen === parsed.fen && lastSuggestion.bestMoveUci === null
-          ? 'Game Over'
-          : (boardTurn === 'b' ? 'Black' : 'White') + ' to move'
-        : 'No board on page';
-
-      var sideCardHtml =
-        '<div class="nb-card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;">' +
-        '<span style="font-size:12px;font-weight:700;color:#fff;">Choose Your Side</span>' +
-        '<span style="font-family:monospace;font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;border:1px solid ' +
-        (currentSettings.autoPlayStatus === 'running' && currentSettings.sideSelection
-          ? 'rgba(52,211,153,0.5);background:rgba(16,185,129,0.2);color:#a7f3d0;'
-          : currentSettings.autoPlayStatus === 'paused' && currentSettings.sideSelection
-            ? 'rgba(251,191,36,0.5);background:rgba(245,158,11,0.2);color:#fde68a;'
-            : 'rgba(255,255,255,0.15);background:rgba(255,255,255,0.05);color:#cbd5e1;') + '">' +
-        (currentSettings.autoPlayStatus === 'running' && currentSettings.sideSelection
-          ? 'AUTO-PLAY'
-          : currentSettings.autoPlayStatus === 'paused' && currentSettings.sideSelection
-            ? 'PAUSED'
-            : currentSettings.sideSelection
-              ? 'READY'
-              : 'MANUAL') +
-        '</span></div>' +
-        '<div class="nb-side-row">' +
-        '<button class="nb-side-btn' + (currentSettings.sideSelection === 'white' ? ' active' : '') + '" data-side="white" type="button"><span style="width:9px;height:9px;border-radius:999px;background:#f1f5f9;border:1px solid rgba(255,255,255,0.5);"></span>White</button>' +
-        '<button class="nb-side-btn' + (currentSettings.sideSelection === 'black' ? ' active' : '') + '" data-side="black" type="button"><span style="width:9px;height:9px;border-radius:999px;background:#1e293b;border:1px solid rgba(255,255,255,0.4);"></span>Black</button>' +
-        '<button class="nb-side-btn' + (currentSettings.sideSelection === 'both' ? ' active' : '') + '" data-side="both" type="button"><span style="width:9px;height:9px;border-radius:999px;background:linear-gradient(90deg,#f1f5f9,#1e293b);border:1px solid rgba(255,255,255,0.45);"></span>Both</button>' +
-        '</div>' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;gap:6px;">' +
-        '<span style="color:#a5f3fc;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + formatSideSummary(currentSettings.sideSelection) + '</span>' +
-        '<span style="font-family:monospace;font-size:10px;color:#cbd5e1;white-space:nowrap;">' + turnText + '</span>' +
-        '</div>' +
-        (currentSettings.sideSelection
-          ? '<div style="display:flex;gap:6px;">' +
-            '<button id="nb-auto-pause" class="nb-sec-btn" type="button" style="flex:1;">' + (currentSettings.autoPlayStatus === 'running' ? 'Pause' : 'Resume') + '</button>' +
-            '<button id="nb-auto-stop" class="nb-sec-btn" type="button" style="flex:1;border-color:rgba(251,113,133,0.45);color:#fecdd3;">Stop</button>' +
-            '</div>'
-          : '') +
-        (!boardMatch
-          ? '<button id="nb-open-nexus" class="nb-primary-btn" type="button" style="width:100%;">Open NEXUS Chess Void</button>'
-          : '') +
-        '</div>';
-
-      var bodyHtml = '';
-      if (!currentSettings.screenReadingGranted) {
-        bodyHtml =
-          sideCardHtml +
-          '<div style="font-size:12px;font-weight:600;color:#fff;">Screen-Reading Permission Required</div>' +
-          '<div style="font-size:11px;color:#cbd5e1;line-height:1.45;">NEXUS reads visible chessboard squares locally and renders non-blocking purple highlights without altering host websites.</div>' +
-          '<button id="nb-grant-perm" class="nb-primary-btn" type="button" style="width:100%;padding:9px 12px;">Grant Permission &amp; Detect Board</button>' +
-          '<div style="font-size:10px;color:#64748b;text-align:center;">Revoke anytime in Settings or by holding the button for 5s.</div>';
+    } else if (nextPanelKey !== lastPanelKey) {
+      lastPanelKey = nextPanelKey;
+      if (nextPanelKey === 'CLOSED') {
+        panelLayerEl.innerHTML = '';
       } else {
-        var mode = currentSettings.highlightMode || 'none';
-        var statusBanner = fairPlay.isLivePvpLocked
-          ? '<div style="padding:8px 10px;border-radius:10px;border:1px solid rgba(251,191,36,0.4);background:rgba(245,158,11,0.12);font-size:11px;color:#fde68a;">Live PvP match detected. Highlights paused under Fair-Play policy.</div>'
-          : !boardMatch || !parsed
-            ? '<div style="padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:#070a12;font-size:11px;color:#cbd5e1;">No active chessboard on this website. <button id="nb-rescan" class="nb-sec-btn" type="button" style="margin-left:6px;">Re-scan</button></div>'
-            : '';
-
-        var readoutHtml = '';
-        if (boardMatch && parsed && !fairPlay.isLivePvpLocked) {
-          if (analyzing && !lastSuggestion) {
-            readoutHtml = '<div style="font-size:11px;color:#cbd5e1;">Calculating move...</div>';
-          } else if (explicitAnalysisRequested && lastSuggestion && lastSuggestion.bestMoveSan) {
-            var headline =
-              mode === 'which_piece'
-                ? 'Piece on ' + lastSuggestion.bestMoveUci.slice(0, 2)
-                : mode === 'hint'
-                  ? 'Focus square ' + lastSuggestion.bestMoveUci.slice(0, 2)
-                  : lastSuggestion.bestMoveSan + ' (' + lastSuggestion.bestMoveUci.slice(0, 2) + ' → ' + lastSuggestion.bestMoveUci.slice(2, 4) + ')';
-            readoutHtml =
-              '<div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:8px;">' +
-              '<div style="display:flex;justify-content:space-between;align-items:baseline;">' +
-              '<strong style="font-size:13px;color:#fff;">' + headline + '</strong>' +
-              '<span style="font-family:monospace;font-size:12px;color:#67e8f9;">depth ' + (lastSuggestion.depth || 1) + '</span>' +
-              '</div>' +
-              '<div style="font-size:11px;color:#cbd5e1;margin-top:3px;">' + (lastSuggestion.explanation || '') + '</div>' +
-              (mode === 'analysis' && lastSuggestion.pvSan && lastSuggestion.pvSan.length
-                ? '<div style="font-family:monospace;font-size:11px;color:#ddd6fe;margin-top:4px;">Line: ' + lastSuggestion.pvSan.join(' ') + '</div>'
-                : '') +
-              '<div class="nb-meta" style="margin-top:4px;"><span>' + (lastSuggestion.isProvisional ? 'Provisional (time cap)' : 'Complete') + '</span><span>' + (lastSuggestion.computeMs || 0) + 'ms</span></div>' +
-              '</div>';
-          } else if (currentSettings.sideSelection && boardTurn && !isTurnAuthorizedForSide(currentSettings.sideSelection, boardTurn)) {
-            readoutHtml = '<div style="font-size:11px;color:#94a3b8;">Your turn (' + (boardTurn === 'w' ? 'White' : 'Black') + '). Best moves stay hidden unless requested.</div>';
-          }
+        var statusCard = '';
+        if (scanPhase === 'scanning') {
+          statusCard = '<div class="nb-card" style="color:#ddd6fe;font-size:12px;font-weight:600;">Scanning board geometry &amp; pieces...</div>';
+        } else if (scanPhase === 'not_found') {
+          statusCard = '<div class="nb-card" style="text-align:center;"><div style="font-size:13px;font-weight:700;letter-spacing:0.14em;color:#e9d5ff;">BOARD NOT FOUND</div><div style="font-size:11px;color:#94a3b8;margin-top:4px;">Open a supported chessboard on this page.</div></div>';
+        } else if (scanPhase === 'locked_pvp') {
+          statusCard = '<div class="nb-card" style="color:#fde68a;font-size:11px;">Live PvP Fair-Play Lock · Overlays paused.</div>';
+        } else if (!currentSettings.scanningEnabled) {
+          statusCard = '<div class="nb-card" style="color:#94a3b8;font-size:12px;">Auto-scan paused. Overlays cleared.</div>';
+        } else if (analyzing && !lastSuggestion) {
+          statusCard = '<div class="nb-card" style="color:#ddd6fe;font-size:12px;">Evaluating with ' + bot.name + '...</div>';
+        } else if (lastSuggestion && lastSuggestion.bestMoveSan) {
+          var u = lastSuggestion.bestMoveUci || '';
+          statusCard =
+            '<div class="nb-card">' +
+            '<div style="display:flex;justify-content:space-between;align-items:baseline;">' +
+            '<div><strong style="font-size:17px;color:#fff;">' + lastSuggestion.bestMoveSan + '</strong> <span style="font-family:monospace;font-size:12px;color:#d8b4fe;margin-left:6px;">' + u.slice(0, 2) + ' → ' + u.slice(2, 4) + '</span></div>' +
+            '<span style="font-family:monospace;font-size:12px;font-weight:700;color:#a5b4fc;">' + (lastSuggestion.evalLabel || '0.00') + '</span>' +
+            '</div>' +
+            '<div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;margin-top:4px;">' +
+            '<span>' + bot.name + ' · ' + formatRating(bot) + '</span>' +
+            '<span style="font-family:monospace;">d' + (lastSuggestion.depth || 1) + '</span>' +
+            '</div></div>';
+        } else {
+          statusCard = '<div class="nb-card" style="color:#94a3b8;font-size:12px;">Press Scan to start continuous monitoring.</div>';
         }
 
         var drawerHtml = '';
-        if (activeDrawer === 'bot') {
+        if (activeDrawer === 'switch') {
           drawerHtml =
-            '<div class="nb-drawer"><div style="font-size:11px;font-weight:600;color:#fff;">Bot Personality</div><div class="nb-drawer-grid">' +
-            PERSONALITY_CYCLE.map(function (p) {
-              return '<button class="nb-sec-btn nb-pers-btn" data-pers="' + p.id + '" style="' + (currentSettings.personality === p.id ? 'border-color:#a855f7;background:rgba(124,58,237,0.3);color:#fff;' : '') + '">' + p.label + '</button>';
+            '<div class="nb-card" style="max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;">' +
+            officialBots.map(function (b) {
+              var sel = b.id === currentSettings.botId;
+              return '<button class="nb-sec-btn nb-bot-opt" data-bot="' + b.id + '" style="display:flex;justify-content:space-between;text-align:left;padding:7px 9px;' + (sel ? 'border-color:#a855f7;background:rgba(147,51,234,0.28);color:#fff;' : '') + '"><span>' + b.name + '</span><span style="font-family:monospace;color:#d8b4fe;">' + formatRating(b) + '</span></button>';
             }).join('') +
-            '</div></div>';
-        } else if (activeDrawer === 'time') {
+            '</div>';
+        } else if (activeDrawer === 'timeloop') {
           drawerHtml =
-            '<div class="nb-drawer"><div style="font-size:11px;font-weight:600;color:#fff;">Time Control &amp; Response Target</div><div style="display:flex;gap:4px;flex-wrap:wrap;">' +
-            TIME_CLASSES.map(function (t) {
-              return '<button class="nb-sec-btn nb-tc-btn" data-tc="' + t.id + '" style="' + (currentSettings.timeControlClass === t.id ? 'border-color:#a855f7;background:rgba(124,58,237,0.3);color:#fff;' : '') + '">' + t.label + '</button>';
+            '<div class="nb-card"><div class="nb-row3">' +
+            TIME_LOOP_OPTIONS.map(function (opt) {
+              var sel = opt.ms === currentSettings.timeLoopMs;
+              return '<button class="nb-sec-btn nb-loop-opt" data-ms="' + opt.ms + '" style="padding:7px 4px;' + (sel ? 'border-color:#818cf8;background:rgba(99,102,241,0.22);color:#fff;' : '') + '">' + opt.label + '</button>';
             }).join('') +
-            '</div><div style="display:flex;gap:4px;flex-wrap:wrap;">' +
-            BUDGET_PRESETS.map(function (ms) {
-              return '<button class="nb-sec-btn nb-ms-btn" data-ms="' + ms + '" style="' + (currentSettings.responseBudgetMs === ms ? 'border-color:#a855f7;background:rgba(124,58,237,0.3);color:#fff;' : '') + '">' + (ms >= 1000 ? ms / 1000 + 's' : ms + 'ms') + '</button>';
-            }).join('') +
-            '</div></div>';
-        } else if (activeDrawer === 'settings') {
-          drawerHtml =
-            '<div class="nb-drawer">' +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-            '<button id="nb-tog-ov" class="nb-sec-btn" type="button">Highlights: ' + (currentSettings.overlayEnabled ? 'On' : 'Off') + '</button>' +
-            '<button id="nb-tog-arr" class="nb-sec-btn" type="button">Arrow: ' + (currentSettings.overlayArrow ? 'On' : 'Off') + '</button>' +
-            '<button id="nb-revoke" class="nb-sec-btn" type="button" style="border-color:rgba(251,113,133,0.4);color:#fecdd3;">Revoke Permission</button>' +
             '</div></div>';
         }
 
-        bodyHtml =
-          sideCardHtml +
-          statusBanner +
-          '<div class="nb-grid">' +
-          '<button class="nb-feat-btn' + (mode === 'which_piece' && explicitAnalysisRequested ? ' active' : '') + '" data-mode="which_piece" type="button">Which Piece?</button>' +
-          '<button class="nb-feat-btn' + (mode === 'best_move' && explicitAnalysisRequested ? ' active' : '') + '" data-mode="best_move" type="button">Best Move</button>' +
-          '<button class="nb-feat-btn' + (mode === 'hint' && explicitAnalysisRequested ? ' active' : '') + '" data-mode="hint" type="button">Hint</button>' +
-          '<button class="nb-feat-btn' + (mode === 'analysis' && explicitAnalysisRequested ? ' active' : '') + '" data-mode="analysis" type="button">Analysis</button>' +
-          '<button id="nb-btn-bot" class="nb-feat-btn' + (activeDrawer === 'bot' ? ' active' : '') + '" type="button">Bot</button>' +
-          '<button id="nb-btn-switch" class="nb-feat-btn" type="button">Switch Bot</button>' +
-          '<button id="nb-btn-time" class="nb-feat-btn' + (activeDrawer === 'time' ? ' active' : '') + '" type="button">Time</button>' +
-          '<button id="nb-btn-set" class="nb-feat-btn' + (activeDrawer === 'settings' ? ' active' : '') + '" type="button">Settings</button>' +
+        panelLayerEl.innerHTML =
+          '<div id="nb-panel" class="nb-panel" style="left:' + px + 'px;top:' + py + 'px;">' +
+          '<div id="nb-panel-hdr" class="nb-header">' +
+          '<div><span style="font-size:12px;font-weight:700;letter-spacing:0.14em;">BRAWL</span> <span style="font-size:11px;color:#c4b5fd;margin-left:6px;">· ' + (lastParsed && lastParsed.orientation === 'b' ? 'Black POV' : 'White POV') + '</span></div>' +
+          '<span style="font-family:monospace;font-size:10px;font-weight:600;color:' + (currentSettings.scanningEnabled ? '#d8b4fe' : '#64748b') + ';text-transform:uppercase;">' + resolveLifecycleLabel() + '</span>' +
           '</div>' +
-          readoutHtml +
-          drawerHtml;
+          '<div class="nb-body">' +
+          statusCard +
+          '<div>' +
+          '<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:600;color:#cbd5e1;margin-bottom:6px;"><span>Which Play?</span><span style="font-family:monospace;color:#d8b4fe;">' + (currentSettings.whichPlay === 'w' ? 'White' : 'Black') + '</span></div>' +
+          '<div class="nb-row2">' +
+          '<button class="nb-ctrl-btn' + (currentSettings.whichPlay === 'w' ? ' active' : '') + '" data-wp="w" type="button">WHITE</button>' +
+          '<button class="nb-ctrl-btn' + (currentSettings.whichPlay === 'b' ? ' active' : '') + '" data-wp="b" type="button">BLACK</button>' +
+          '</div></div>' +
+          '<div class="nb-row3">' +
+          '<button id="nb-btn-switch" class="nb-ctrl-btn' + (activeDrawer === 'switch' ? ' active' : '') + '" type="button"><div>SWITCH</div><div style="font-size:10px;color:#94a3b8;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + bot.name + '</div></button>' +
+          '<button id="nb-btn-loop" class="nb-ctrl-btn' + (activeDrawer === 'timeloop' ? ' active' : '') + '" type="button"><div>TIME LOOP</div><div style="font-size:10px;color:#a5b4fc;font-family:monospace;margin-top:2px;">' + formatLoopLabel(currentSettings.timeLoopMs) + '</div></button>' +
+          '<button id="nb-btn-scanstop" class="nb-ctrl-btn ' + (currentSettings.scanningEnabled ? 'stop' : 'scan') + '" type="button"><div>' + (currentSettings.scanningEnabled ? 'STOP' : 'SCAN') + '</div><div style="font-size:10px;opacity:0.85;margin-top:2px;">Auto-Scan</div></button>' +
+          '</div>' +
+          drawerHtml +
+          '</div></div>';
+
+        bindPanelEvents();
+      }
+    } else if (currentSettings.panelOpen && !deactivating) {
+      var existingPanel = shadowRoot.getElementById('nb-panel');
+      if (existingPanel) {
+        existingPanel.style.left = px + 'px';
+        existingPanel.style.top = py + 'px';
+      }
+    }
+
+    // 3. Update Floating Button Layer
+    var isScanVisual = !deactivating && (scanPhase === 'scanning' || (currentSettings.scanningEnabled && analyzing));
+    var nextBtnKey = [
+      deactivating,
+      isScanVisual,
+      currentSettings.scanningEnabled,
+      currentSettings.panelOpen,
+      scanPhase,
+      holdProgress > 0 ? Math.round(holdProgress * 100) : 0,
+      miniNotice ? miniNotice.san + ':' + miniNotice.evalLabel : '',
+      btnX > vw * 0.45 ? 'L' : 'R',
+    ].join('|');
+
+    if (dragRef && dragRef.moved) {
+      var liveBtn = shadowRoot.getElementById('nb-float-btn');
+      if (liveBtn) {
+        liveBtn.style.transform = 'translate3d(' + btnX + 'px, ' + btnY + 'px, 0)';
+      }
+    } else if (nextBtnKey !== lastBtnKey) {
+      lastBtnKey = nextBtnKey;
+      var notFoundTip =
+        !deactivating && !currentSettings.panelOpen && currentSettings.scanningEnabled && scanPhase === 'not_found' && holdProgress === 0
+          ? '<div class="nb-notfound-tip" style="left:' + (btnX > vw * 0.45 ? btnX - 152 : btnX + 64) + 'px;top:' + (btnY + 12) + 'px;">BOARD NOT FOUND</div>'
+          : '';
+
+      var miniTipHtml =
+        !deactivating && !currentSettings.panelOpen && miniNotice && scanPhase === 'ready' && holdProgress === 0
+          ? '<div class="nb-mini-tip" style="left:' + (btnX > vw * 0.45 ? btnX - 168 : btnX + 64) + 'px;top:' + (btnY + 10) + 'px;"><strong style="color:#fff;">' + miniNotice.san + '</strong> <span style="font-family:monospace;color:#d8b4fe;margin-left:4px;">' + miniNotice.fromSquare + '→' + miniNotice.toSquare + '</span> <span style="font-family:monospace;color:#a5b4fc;margin-left:4px;">' + miniNotice.evalLabel + '</span></div>'
+          : '';
+
+      var deactivateTip =
+        deactivating
+          ? '<div class="nb-notfound-tip" style="left:' + (btnX > vw * 0.45 ? btnX - 134 : btnX + 64) + 'px;top:' + (btnY + 12) + 'px;">BRAWL Disabled</div>'
+          : '';
+
+      var ringHtml = '';
+      var holdTipHtml = '';
+      if (!deactivating && holdProgress > 0) {
+        var offset = RING_C * (1 - holdProgress);
+        ringHtml =
+          '<svg viewBox="0 0 54 54" style="position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);pointer-events:none;">' +
+          '<circle cx="27" cy="27" r="' + RING_R + '" fill="none" stroke="rgba(251,113,133,0.22)" stroke-width="2.8"/>' +
+          '<circle cx="27" cy="27" r="' + RING_R + '" fill="none" stroke="#FB7185" stroke-width="2.8" stroke-dasharray="' + RING_C + '" stroke-dashoffset="' + offset + '" stroke-linecap="round"/>' +
+          '</svg>';
+        holdTipHtml =
+          '<div class="nb-hold-tip" style="left:' + (btnX > vw * 0.45 ? btnX - 156 : btnX + 64) + 'px;top:' + (btnY + 12) + 'px;">Hold to close (' + Math.max(1, Math.ceil((1 - holdProgress) * 5)) + 's)</div>';
       }
 
-      panelHtml =
-        '<div id="nb-panel" class="nb-panel" style="left:' + px + 'px;top:' + py + 'px;">' +
-        '<div id="nb-panel-hdr" class="nb-header">' +
-        '<span>NEXUS Brawl · ' + (boardMatch ? boardMatch.label : 'Global Overlay') + '</span>' +
-        '<button id="nb-close" class="nb-sec-btn" type="button">Close</button>' +
-        '</div>' +
-        '<div class="nb-body">' + bodyHtml + '</div>' +
-        '</div>';
+      var orbitHtml =
+        isScanVisual && holdProgress === 0
+          ? '<svg class="nb-orbit" viewBox="0 0 54 54" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"><circle cx="27" cy="27" r="24" fill="none" stroke="#D8B4FE" stroke-width="2" stroke-dasharray="34 116" stroke-linecap="round"/></svg>'
+          : '';
+
+      var btnClass = 'nb-btn' + (deactivating ? ' deactivating' : isScanVisual ? ' scanning' : !currentSettings.scanningEnabled ? ' paused' : '');
+      btnLayerEl.innerHTML =
+        notFoundTip +
+        miniTipHtml +
+        deactivateTip +
+        holdTipHtml +
+        '<button id="nb-float-btn" class="' + btnClass + '" style="transform:translate3d(' + btnX + 'px,' + btnY + 'px,0);" title="Click to open BRAWL · Drag to move · Hold 5s to disable">' +
+        orbitHtml +
+        ringHtml +
+        '<svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">' +
+        '<path d="M18 49 V15 L32 33" fill="none" stroke="#818CF8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="M46 15 V49 L32 31" fill="none" stroke="#C084FC" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="M13 39 L51 25" fill="none" stroke="#E9D5FF" stroke-width="2.2" stroke-linecap="round"/>' +
+        '</svg></button>';
+
+      bindButtonEvents(btnX, btnY);
+    } else {
+      var idleBtn = shadowRoot.getElementById('nb-float-btn');
+      if (idleBtn) {
+        idleBtn.style.transform = 'translate3d(' + btnX + 'px,' + btnY + 'px,0)';
+      }
     }
-
-    var ringHtml = '';
-    var holdTipHtml = '';
-    if (holdProgress > 0) {
-      var offset = RING_C * (1 - holdProgress);
-      ringHtml =
-        '<svg viewBox="0 0 52 52" style="position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);pointer-events:none;">' +
-        '<circle cx="26" cy="26" r="' + RING_R + '" fill="none" stroke="rgba(251,113,133,0.25)" stroke-width="3"/>' +
-        '<circle cx="26" cy="26" r="' + RING_R + '" fill="none" stroke="#FB7185" stroke-width="3" stroke-dasharray="' + RING_C + '" stroke-dashoffset="' + offset + '" stroke-linecap="round"/>' +
-        '</svg>';
-      holdTipHtml =
-        '<div class="nb-hold-tip" style="left:' + (btnX > vw * 0.45 ? btnX - 154 : btnX + 62) + 'px;top:' + (btnY + 12) + 'px;">Hold 5s to deactivate (' + Math.max(1, Math.ceil((1 - holdProgress) * 5)) + 's)</div>';
-    }
-
-    shadowRoot.innerHTML =
-      '<style>' + getShadowStyles() + '</style>' +
-      overlayHtml +
-      noticeHtml +
-      panelHtml +
-      holdTipHtml +
-      '<button id="nb-float-btn" class="nb-btn" style="left:' + btnX + 'px;top:' + btnY + 'px;" title="Click to open Brawl · Drag to move · Hold 5s to deactivate">' +
-      ringHtml +
-      '<svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">' +
-      '<path d="M18 49 V15 L32 33" fill="none" stroke="#818CF8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<path d="M46 15 V49 L32 31" fill="none" stroke="#C084FC" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<path d="M13 39 L51 25" fill="none" stroke="#E9D5FF" stroke-width="2.2" stroke-linecap="round"/>' +
-      '</svg>' +
-      '<span class="nb-grip-badge" aria-hidden="true">' +
-      '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round">' +
-      '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>' +
-      '</svg></span>' +
-      '</button>';
-
-    bindShadowEvents(btnX, btnY, boardMatch, parsed);
   }
 
-  function bindShadowEvents(btnX, btnY, boardMatch, parsed) {
+  function bindButtonEvents(btnX, btnY) {
     if (!shadowRoot) return;
     var btn = shadowRoot.getElementById('nb-float-btn');
     if (btn) {
       btn.onpointerdown = function (e) {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || deactivating) return;
         e.preventDefault();
         var startedAt = performance.now();
         dragRef = { sx: e.clientX, sy: e.clientY, ox: btnX, oy: btnY, moved: false, startedAt: startedAt, deactivated: false };
-
         var tickHold = function (now) {
           if (!dragRef || dragRef.moved || dragRef.deactivated) {
             cancelHoldTimer();
@@ -855,8 +1116,7 @@
           if (elapsed >= LONG_PRESS_MS) {
             dragRef.deactivated = true;
             cancelHoldTimer();
-            savePatch({ active: false, panelOpen: false, sideSelection: null, autoPlayStatus: 'idle' });
-            teardownAll();
+            triggerHoldDeactivate();
             return;
           }
           if (elapsed >= RING_DELAY_MS) {
@@ -868,172 +1128,68 @@
         holdRafId = requestAnimationFrame(tickHold);
       };
     }
+  }
 
-    shadowRoot.querySelectorAll('[data-side]').forEach(function (el) {
+  function bindPanelEvents() {
+    if (!shadowRoot) return;
+    shadowRoot.querySelectorAll('[data-wp]').forEach(function (el) {
       el.onclick = function () {
-        var side = el.getAttribute('data-side');
-        savePatch({ sideSelection: side, autoPlayStatus: 'running' });
+        savePatch({ whichPlay: el.getAttribute('data-wp') === 'b' ? 'b' : 'w' });
         render();
       };
     });
 
-    var pauseBtn = shadowRoot.getElementById('nb-auto-pause');
-    if (pauseBtn) {
-      pauseBtn.onclick = function () {
-        savePatch({ autoPlayStatus: currentSettings.autoPlayStatus === 'running' ? 'paused' : 'running' });
-        render();
+    var swBtn = shadowRoot.getElementById('nb-btn-switch');
+    if (swBtn) swBtn.onclick = function () { activeDrawer = activeDrawer === 'switch' ? 'none' : 'switch'; render(); };
+
+    var loopBtn = shadowRoot.getElementById('nb-btn-loop');
+    if (loopBtn) loopBtn.onclick = function () { activeDrawer = activeDrawer === 'timeloop' ? 'none' : 'timeloop'; render(); };
+
+    var ssBtn = shadowRoot.getElementById('nb-btn-scanstop');
+    if (ssBtn) {
+      ssBtn.onclick = function () {
+        if (currentSettings.scanningEnabled) savePatch({ scanningEnabled: false });
+        else savePatch({ scanningEnabled: true });
       };
     }
 
-    var stopBtn = shadowRoot.getElementById('nb-auto-stop');
-    if (stopBtn) {
-      stopBtn.onclick = function () {
-        savePatch({ sideSelection: null, autoPlayStatus: 'stopped' });
-        render();
-      };
-    }
-
-    var openNexusBtn = shadowRoot.getElementById('nb-open-nexus');
-    if (openNexusBtn) {
-      openNexusBtn.onclick = function () {
-        chrome.runtime.sendMessage({ type: 'BRAWL_OPEN_NEXUS' }, function () {});
-      };
-    }
-
-    var yesBtn = shadowRoot.getElementById('nb-scan-yes');
-    if (yesBtn && boardMatch) {
-      yesBtn.onclick = function () {
-        confirmedBoardEl = boardMatch.el;
-        dismissedBoardEl = null;
-        scanPhase = 'scanning';
-        render();
-        if (scanTimerId) clearTimeout(scanTimerId);
-        scanTimerId = setTimeout(function () {
-          scanPhase = 'ready';
-          savePatch({ panelOpen: true });
-          render();
-        }, 700);
-      };
-    }
-
-    var noBtn = shadowRoot.getElementById('nb-scan-no');
-    if (noBtn && boardMatch) {
-      noBtn.onclick = function () {
-        dismissedBoardEl = boardMatch.el;
-        scanPhase = 'idle';
-        render();
-      };
-    }
-
-    var grantBtn = shadowRoot.getElementById('nb-grant-perm');
-    if (grantBtn) {
-      grantBtn.onclick = function () {
-        savePatch({ screenReadingGranted: true, overlayDisplayGranted: true });
-        render();
-      };
-    }
-
-    var rescanBtn = shadowRoot.getElementById('nb-rescan');
-    if (rescanBtn) {
-      rescanBtn.onclick = function () {
-        lastFen = null;
-        render();
-      };
-    }
-
-    var closeBtn = shadowRoot.getElementById('nb-close');
-    if (closeBtn) {
-      closeBtn.onclick = function () {
-        savePatch({ panelOpen: false });
-        render();
-      };
-    }
-
-    var featBtns = shadowRoot.querySelectorAll('[data-mode]');
-    featBtns.forEach(function (el) {
+    shadowRoot.querySelectorAll('.nb-bot-opt').forEach(function (el) {
       el.onclick = function () {
-        var mode = el.getAttribute('data-mode');
-        explicitAnalysisRequested = true;
-        savePatch({ highlightMode: mode });
-        if (boardMatch && !confirmedBoardEl) confirmedBoardEl = boardMatch.el;
-        if (parsed && (!lastSuggestion || lastSuggestion.fen !== parsed.fen)) {
-          requestSuggestionForFen(parsed.fen);
-        } else {
-          render();
-        }
+        activeDrawer = 'none';
+        savePatch({ botId: el.getAttribute('data-bot') });
+        render();
       };
     });
 
-    var botBtn = shadowRoot.getElementById('nb-btn-bot');
-    if (botBtn) botBtn.onclick = function () { activeDrawer = activeDrawer === 'bot' ? 'none' : 'bot'; render(); };
-
-    var timeBtn = shadowRoot.getElementById('nb-btn-time');
-    if (timeBtn) timeBtn.onclick = function () { activeDrawer = activeDrawer === 'time' ? 'none' : 'time'; render(); };
-
-    var setBtn = shadowRoot.getElementById('nb-btn-set');
-    if (setBtn) setBtn.onclick = function () { activeDrawer = activeDrawer === 'settings' ? 'none' : 'settings'; render(); };
-
-    var switchBtn = shadowRoot.getElementById('nb-btn-switch');
-    if (switchBtn) {
-      switchBtn.onclick = function () {
-        var idx = PERSONALITY_CYCLE.findIndex(function (p) { return p.id === currentSettings.personality; });
-        var next = PERSONALITY_CYCLE[(idx + 1) % PERSONALITY_CYCLE.length];
-        savePatch({ personality: next.id });
-        if (parsed && explicitAnalysisRequested) requestSuggestionForFen(parsed.fen);
-        else render();
-      };
-    }
-
-    shadowRoot.querySelectorAll('.nb-pers-btn').forEach(function (el) {
+    shadowRoot.querySelectorAll('.nb-loop-opt').forEach(function (el) {
       el.onclick = function () {
-        savePatch({ personality: el.getAttribute('data-pers') });
-        if (parsed && explicitAnalysisRequested) requestSuggestionForFen(parsed.fen);
-        else render();
-      };
-    });
-
-    shadowRoot.querySelectorAll('.nb-tc-btn').forEach(function (el) {
-      el.onclick = function () {
-        savePatch({ timeControlClass: el.getAttribute('data-tc') });
-        if (parsed && explicitAnalysisRequested) requestSuggestionForFen(parsed.fen);
-        else render();
-      };
-    });
-
-    shadowRoot.querySelectorAll('.nb-ms-btn').forEach(function (el) {
-      el.onclick = function () {
-        savePatch({ responseBudgetMs: Number(el.getAttribute('data-ms')) });
-        if (parsed && explicitAnalysisRequested) requestSuggestionForFen(parsed.fen);
-        else render();
-      };
-    });
-
-    var togOv = shadowRoot.getElementById('nb-tog-ov');
-    if (togOv) togOv.onclick = function () { savePatch({ overlayEnabled: !currentSettings.overlayEnabled }); render(); };
-
-    var togArr = shadowRoot.getElementById('nb-tog-arr');
-    if (togArr) togArr.onclick = function () { savePatch({ overlayArrow: !currentSettings.overlayArrow }); render(); };
-
-    var revokeBtn = shadowRoot.getElementById('nb-revoke');
-    if (revokeBtn) {
-      revokeBtn.onclick = function () {
-        confirmedBoardEl = null;
-        lastSuggestion = null;
-        explicitAnalysisRequested = false;
-        savePatch({ screenReadingGranted: false, overlayDisplayGranted: false });
+        activeDrawer = 'none';
+        savePatch({ timeLoopMs: Number(el.getAttribute('data-ms')) });
         render();
       };
-    }
+    });
 
     var hdr = shadowRoot.getElementById('nb-panel-hdr');
     var pnl = shadowRoot.getElementById('nb-panel');
     if (hdr && pnl) {
       hdr.onpointerdown = function (e) {
-        if (e.target.closest('button')) return;
+        if (e.button !== 0 || e.target.closest('button')) return;
         var rect = pnl.getBoundingClientRect();
-        panelDragRef = { sx: e.clientX, sy: e.clientY, ox: rect.left, oy: rect.top };
+        panelDragRef = { sx: e.clientX, sy: e.clientY, ox: rect.left, oy: rect.top, h: pnl.offsetHeight || 372 };
       };
     }
+  }
+
+  function onOutsidePointerDown(e) {
+    if (!currentSettings.active || !currentSettings.panelOpen || deactivating || !shadowRoot) return;
+    var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    var pnl = shadowRoot.getElementById('nb-panel');
+    var btn = shadowRoot.getElementById('nb-float-btn');
+    if ((pnl && path.indexOf(pnl) !== -1) || (btn && path.indexOf(btn) !== -1)) {
+      return;
+    }
+    savePatch({ panelOpen: false });
+    render();
   }
 
   function onPointerMoveWindow(e) {
@@ -1044,15 +1200,15 @@
       }
       if (dragRef.moved) {
         currentSettings.buttonPos = {
-          x: clamp(dragRef.ox + (e.clientX - dragRef.sx), 12, window.innerWidth - 64),
-          y: clamp(dragRef.oy + (e.clientY - dragRef.sy), 12, window.innerHeight - 64),
+          x: clamp(dragRef.ox + (e.clientX - dragRef.sx), 12, window.innerWidth - 66),
+          y: clamp(dragRef.oy + (e.clientY - dragRef.sy), 12, window.innerHeight - 66),
         };
         scheduleRender();
       }
     } else if (panelDragRef) {
       currentSettings.panelPos = {
-        x: clamp(panelDragRef.ox + (e.clientX - panelDragRef.sx), 12, window.innerWidth - 368),
-        y: clamp(panelDragRef.oy + (e.clientY - panelDragRef.sy), 12, window.innerHeight - 320),
+        x: clamp(panelDragRef.ox + (e.clientX - panelDragRef.sx), 12, window.innerWidth - 352),
+        y: clamp(panelDragRef.oy + (e.clientY - panelDragRef.sy), 12, window.innerHeight - (panelDragRef.h || 372) - 12),
       };
       scheduleRender();
     }
@@ -1065,11 +1221,19 @@
       var pos = currentSettings.buttonPos;
       dragRef = null;
       cancelHoldTimer();
-      if (!deactivated) {
+      if (!deactivated && !deactivating) {
         if (moved) {
           savePatch({ buttonPos: pos });
+        } else if (!currentSettings.panelOpen) {
+          if (currentSettings.scanningEnabled) {
+            savePatch({ panelOpen: true });
+          } else {
+            savePatch({ panelOpen: true, scanningEnabled: true });
+          }
+        } else if (!currentSettings.scanningEnabled) {
+          savePatch({ scanningEnabled: true });
         } else {
-          savePatch({ panelOpen: !currentSettings.panelOpen });
+          savePatch({ panelOpen: false });
         }
         render();
       }
@@ -1080,87 +1244,155 @@
     }
   }
 
-  function onViewportUpdate() {
-    if (currentSettings.active && !detectNexusHost()) scheduleRender();
+  function onViewportChange() {
+    if (!currentSettings.active || deactivating || detectNexusHost()) return;
+    scheduleOverlaySync(180);
+    if (!dragRef && !panelDragRef) {
+      scheduleRender();
+    }
+  }
+
+  function scheduleScanTick() {
+    if (scanTickRafId !== null) return;
+    scanTickRafId = requestAnimationFrame(function () {
+      scanTickRafId = null;
+      if (currentSettings.active && !deactivating && !detectNexusHost()) {
+        if (currentSettings.scanningEnabled && scanPhase !== 'scanning') performScanTick();
+        else syncOverlayPosition();
+      }
+    });
   }
 
   function bindGlobalWindowListeners() {
     if (globalListenersBound) return;
     globalListenersBound = true;
+    window.addEventListener('pointerdown', onOutsidePointerDown, true);
     window.addEventListener('pointermove', onPointerMoveWindow);
     window.addEventListener('pointerup', onPointerUpWindow);
     window.addEventListener('pointercancel', onPointerUpWindow);
-    window.addEventListener('resize', onViewportUpdate, { passive: true });
-    window.addEventListener('scroll', onViewportUpdate, { passive: true, capture: true });
-    window.addEventListener('popstate', onViewportUpdate);
-    window.addEventListener('hashchange', onViewportUpdate);
-    document.addEventListener('fullscreenchange', onViewportUpdate);
+    window.addEventListener('resize', onViewportChange, { passive: true });
+    window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', onViewportChange, { passive: true });
+      window.visualViewport.addEventListener('scroll', onViewportChange, { passive: true });
+    }
   }
 
   function unbindGlobalWindowListeners() {
     if (!globalListenersBound) return;
     globalListenersBound = false;
+    window.removeEventListener('pointerdown', onOutsidePointerDown, true);
     window.removeEventListener('pointermove', onPointerMoveWindow);
     window.removeEventListener('pointerup', onPointerUpWindow);
     window.removeEventListener('pointercancel', onPointerUpWindow);
-    window.removeEventListener('resize', onViewportUpdate);
-    window.removeEventListener('scroll', onViewportUpdate, { capture: true });
-    window.removeEventListener('popstate', onViewportUpdate);
-    window.removeEventListener('hashchange', onViewportUpdate);
-    document.removeEventListener('fullscreenchange', onViewportUpdate);
+    window.removeEventListener('resize', onViewportChange);
+    window.removeEventListener('scroll', onViewportChange, { capture: true });
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', onViewportChange);
+      window.visualViewport.removeEventListener('scroll', onViewportChange);
+    }
+  }
+
+  function isMutationBoardRelevant(mutation) {
+    var target = mutation.target;
+    if (!(target instanceof Element)) return false;
+    if (target.id === HOST_ID || target.closest('[data-brawl-internal="true"]')) return false;
+    if (mutation.type === 'attributes') {
+      if (
+        mutation.attributeName === 'data-fen' ||
+        mutation.attributeName === 'fen' ||
+        mutation.attributeName === 'data-orientation' ||
+        mutation.attributeName === 'data-nexus-board'
+      ) {
+        return true;
+      }
+      return Boolean(target.closest(BOARD_SELECTOR));
+    }
+    if (mutation.type === 'childList') {
+      if (target.closest(BOARD_SELECTOR)) return true;
+      for (var i = 0; i < mutation.addedNodes.length; i++) {
+        var added = mutation.addedNodes[i];
+        if (added instanceof Element && (added.matches(BOARD_SELECTOR) || added.querySelector(BOARD_SELECTOR))) {
+          return true;
+        }
+      }
+      for (var j = 0; j < mutation.removedNodes.length; j++) {
+        var rem = mutation.removedNodes[j];
+        if (rem instanceof Element && (rem.matches(BOARD_SELECTOR) || rem.querySelector(BOARD_SELECTOR))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   function startObserver() {
     if (detectNexusHost()) return;
     if (domObserver) domObserver.disconnect();
-    domObserver = new MutationObserver(function () {
-      if (currentSettings.active && !detectNexusHost()) scheduleRender();
+    domObserver = new MutationObserver(function (mutations) {
+      if (!currentSettings.active || !currentSettings.scanningEnabled || scanPhase === 'scanning' || deactivating || detectNexusHost()) {
+        return;
+      }
+      for (var i = 0; i < mutations.length; i++) {
+        if (isMutationBoardRelevant(mutations[i])) {
+          scheduleScanTick();
+          break;
+        }
+      }
     });
     domObserver.observe(document.documentElement, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['fen', 'data-fen', 'class', 'style'],
+      attributeFilter: ['fen', 'data-fen', 'data-orientation', 'class', 'style'],
     });
-
-    if (typeof ResizeObserver !== 'undefined') {
-      if (resizeObserver) resizeObserver.disconnect();
-      resizeObserver = new ResizeObserver(function () {
-        if (currentSettings.active && !detectNexusHost()) scheduleRender();
-      });
-      if (document.body) resizeObserver.observe(document.body);
-    }
   }
 
   bindNexusWebBridge();
 
-  chrome.storage.onChanged.addListener(function (changes, area) {
-    if (area === 'local' && changes.brawlSettings) {
-      currentSettings = { ...currentSettings, ...(changes.brawlSettings.newValue || {}) };
-      if (detectNexusHost()) {
-        postToNexusHost('NEXUS_BRAWL_EXT_SYNC', { settings: currentSettings });
-        teardownAll();
-        return;
-      }
-      if (currentSettings.active) {
+  chrome.runtime.sendMessage({ type: 'BRAWL_GET_BOTS' }, function (resp) {
+    if (chrome.runtime.lastError) return;
+    if (resp && Array.isArray(resp.bots) && resp.bots.length > 0) {
+      officialBots = resp.bots;
+      lastPanelKey = '';
+      scheduleRender();
+    }
+  });
+
+  chrome.runtime.sendMessage({ type: 'BRAWL_GET_SETTINGS' }, function (resp) {
+    if (chrome.runtime.lastError) return;
+    if (resp && resp.settings) {
+      currentSettings = { ...currentSettings, ...resp.settings };
+      if (currentSettings.active && !detectNexusHost()) {
         startObserver();
-        render();
-      } else {
-        teardownAll();
+        if (currentSettings.scanningEnabled) startVisualScan();
+        else render();
       }
     }
   });
 
-  chrome.runtime.sendMessage({ type: 'BRAWL_GET_SETTINGS' }, function (res) {
-    if (res && res.settings) {
-      currentSettings = res.settings;
-      if (detectNexusHost()) {
-        postToNexusHost('NEXUS_BRAWL_EXT_SYNC', { settings: currentSettings });
-        return;
-      }
-      if (currentSettings.active) {
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area === 'local' && changes.brawlSettings && changes.brawlSettings.newValue) {
+      var next = changes.brawlSettings.newValue;
+      var prevScan = currentSettings.scanningEnabled;
+      currentSettings = { ...currentSettings, ...next };
+      if (!currentSettings.active || detectNexusHost()) {
+        teardownAll();
+      } else {
         startObserver();
-        render();
+        if (currentSettings.scanningEnabled && !prevScan) startVisualScan();
+        else if (!currentSettings.scanningEnabled) {
+          analysisToken += 1;
+          stopLoopAndTimers();
+          scanPhase = 'idle';
+          lastSuggestion = null;
+          lastSignature = '';
+          render();
+        } else {
+          restartTimeLoop();
+          if (scanPhase === 'ready') performScanTick();
+          else render();
+        }
       }
     }
   });

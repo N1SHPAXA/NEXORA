@@ -739,13 +739,10 @@ function NexusChessVoidApp() {
               onClick={() => {
                 arcadeAudio.playClick();
                 const next = toggleBrawlActive();
-                if (next.active) {
-                  updateBrawlSettings({ panelOpen: true });
-                }
                 pushToast(
                   next.active
-                    ? 'Brawl is now ACTIVE. Click the floating NEXUS button anytime.'
-                    : 'Brawl is now INACTIVE.',
+                    ? 'BRAWL is now ACTIVE. Hold the floating logo for 5s anytime to close.'
+                    : 'BRAWL is now INACTIVE.',
                   'info'
                 );
               }}
@@ -863,10 +860,7 @@ function NexusChessVoidApp() {
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
-                const next = toggleBrawlActive();
-                if (next.active) {
-                  updateBrawlSettings({ panelOpen: true });
-                }
+                toggleBrawlActive();
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
                 brawlSettings.active

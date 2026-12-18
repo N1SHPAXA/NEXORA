@@ -38,8 +38,32 @@ export type BrawlScanPhase =
   | 'discovered'
   | 'scanning'
   | 'ready'
+  | 'not_found'
   | 'uncertain'
   | 'locked_pvp';
+
+export type BrawlLifecycleState =
+  | 'DISABLED'
+  | 'PAUSED'
+  | 'SCANNING'
+  | 'ANALYZING'
+  | 'ACTIVE'
+  | 'MINIMIZED';
+
+export function resolveBrawlLifecycleState(params: {
+  active: boolean;
+  panelOpen: boolean;
+  scanningEnabled: boolean;
+  phase: BrawlScanPhase;
+  analyzing: boolean;
+}): BrawlLifecycleState {
+  if (!params.active) return 'DISABLED';
+  if (!params.scanningEnabled) return 'PAUSED';
+  if (params.phase === 'scanning' || params.phase === 'not_found') return 'SCANNING';
+  if (params.analyzing) return 'ANALYZING';
+  if (!params.panelOpen) return 'MINIMIZED';
+  return 'ACTIVE';
+}
 
 export type BrawlPlatformKind =
   | 'nexus'
@@ -48,6 +72,8 @@ export type BrawlPlatformKind =
   | 'facebook'
   | 'universal_screen'
   | 'web';
+
+export type BrawlWhichPlay = 'w' | 'b';
 
 export interface BrawlOverlayConfig {
   enabled: boolean;
@@ -72,6 +98,9 @@ export type BrawlAutoPlayStatus = 'idle' | 'running' | 'paused' | 'stopped';
 export interface BrawlSettings {
   active: boolean;
   panelOpen: boolean;
+  scanningEnabled: boolean;
+  whichPlay: BrawlWhichPlay;
+  timeLoopMs: number;
   buttonPos: { x: number; y: number } | null;
   panelPos: { x: number; y: number } | null;
   selectedBotId: string;
@@ -93,15 +122,18 @@ export interface BrawlSettings {
 export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   active: false,
   panelOpen: false,
+  scanningEnabled: false,
+  whichPlay: 'w',
+  timeLoopMs: 1000,
   buttonPos: null,
   panelPos: null,
   selectedBotId: 'bot_strategist_1800',
   personality: 'balanced',
   difficultyEloOverride: null,
   timeControlClass: 'blitz',
-  responseBudgetMs: 500,
+  responseBudgetMs: 650,
   customBudgetMs: 1200,
-  highlightMode: 'none',
+  highlightMode: 'best_move',
   sideSelection: null,
   autoPlayStatus: 'idle',
   autoDetectBoard: true,
@@ -109,16 +141,16 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   showNotification: true,
   overlay: {
     enabled: true,
-    opacity: 0.9,
+    opacity: 0.92,
     brightness: 1.05,
-    purpleIntensity: 1.0,
+    purpleIntensity: 1.05,
     animationSpeed: 1.0,
     showArrow: true,
   },
   permissions: {
-    screenReadingGranted: false,
+    screenReadingGranted: true,
     screenCaptureGranted: false,
-    overlayDisplayGranted: false,
+    overlayDisplayGranted: true,
     grantedAt: null,
   },
 };
