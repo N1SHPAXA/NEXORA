@@ -98,6 +98,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           }
         }
       } catch (_err) {
+        // try packaged bots.json below
+      }
+      try {
+        const bundledResp = await fetch(chrome.runtime.getURL('bots.json'));
+        if (bundledResp.ok) {
+          const bundled = await bundledResp.json();
+          if (Array.isArray(bundled.bots) && bundled.bots.length > 0) {
+            sendResponse({ ok: true, bots: bundled.bots });
+            return;
+          }
+        }
+      } catch (_err) {
         // fallback below
       }
       sendResponse({ ok: true, bots: OFFICIAL_BOTS_FALLBACK });
@@ -137,6 +149,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse({ ok: false, error: err && err.message ? err.message : 'NEXUS server unreachable' });
       }
     });
+    return true;
+  }
+
+  if (msg.type === 'BRAWL_DESKTOP_SYNC') {
+    const ctrl = new AbortController();
+    const timeoutId = setTimeout(() => ctrl.abort(), 450);
+    fetch('http://127.0.0.1:38425/bridge/board', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify(msg.payload || { clear: true }),
+    })
+      .then(() => {
+        clearTimeout(timeoutId);
+        sendResponse({ ok: true });
+      })
+      .catch(() => {
+        clearTimeout(timeoutId);
+        sendResponse({ ok: false });
+      });
     return true;
   }
 

@@ -11,51 +11,85 @@ enum class WhichPlay {
 
 data class BrawlState(
     val serverUrl: String = "http://10.0.2.2:3000",
+    val serverFallbackEnabled: Boolean = false,
     val active: Boolean = false,
     val scanning: Boolean = false,
     val whichPlay: WhichPlay = WhichPlay.AUTO_SIDE,
-    val botId: String = "nexus-balanced",
+    val botId: String = "bot_strategist_1800",
+    val personality: String = "balanced",
     val timeLoopMs: Long = 1000L,
-    val buttonX: Int = -1,
-    val buttonY: Int = -1
+    val overlayEnabled: Boolean = true,
+    val overlayOpacity: Float = 0.92f,
+    val strictFairPlay: Boolean = false,
+    val fairPlayContext: String = "analysis", // analysis | puzzles | study | bot_game | pvp_live
+    val screenVisionConsentAccepted: Boolean = false,
+    val buttonXPercent: Float = -1f,
+    val buttonYPercent: Float = -1f,
+    val panelWidthDp: Int = 316,
+    val panelHeightDp: Int = 460
 )
 
 class BrawlPrefs(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("nexus_brawl_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences("nexus_brawl_prefs_v2", Context.MODE_PRIVATE)
 
     fun load(): BrawlState {
         val sideName = prefs.getString("whichPlay", WhichPlay.AUTO_SIDE.name) ?: WhichPlay.AUTO_SIDE.name
         val side = runCatching { WhichPlay.valueOf(sideName) }.getOrDefault(WhichPlay.AUTO_SIDE)
         return BrawlState(
             serverUrl = prefs.getString("serverUrl", "http://10.0.2.2:3000") ?: "http://10.0.2.2:3000",
+            serverFallbackEnabled = prefs.getBoolean("serverFallbackEnabled", false),
             active = prefs.getBoolean("active", false),
             scanning = prefs.getBoolean("scanning", false),
             whichPlay = side,
-            botId = prefs.getString("botId", "nexus-balanced") ?: "nexus-balanced",
-            timeLoopMs = prefs.getLong("timeLoopMs", 1000L).coerceIn(400L, 4000L),
-            buttonX = prefs.getInt("buttonX", -1),
-            buttonY = prefs.getInt("buttonY", -1)
+            botId = prefs.getString("botId", "bot_strategist_1800") ?: "bot_strategist_1800",
+            personality = prefs.getString("personality", "balanced") ?: "balanced",
+            timeLoopMs = prefs.getLong("timeLoopMs", 1000L).coerceIn(300L, 5000L),
+            overlayEnabled = prefs.getBoolean("overlayEnabled", true),
+            overlayOpacity = prefs.getFloat("overlayOpacity", 0.92f).coerceIn(0.25f, 1.0f),
+            strictFairPlay = prefs.getBoolean("strictFairPlay", false),
+            fairPlayContext = prefs.getString("fairPlayContext", "analysis") ?: "analysis",
+            screenVisionConsentAccepted = prefs.getBoolean("screenVisionConsentAccepted", false),
+            buttonXPercent = prefs.getFloat("buttonXPercent", -1f),
+            buttonYPercent = prefs.getFloat("buttonYPercent", -1f),
+            panelWidthDp = prefs.getInt("panelWidthDp", 316).coerceIn(280, 480),
+            panelHeightDp = prefs.getInt("panelHeightDp", 460).coerceIn(340, 680)
         )
     }
 
     fun save(state: BrawlState) {
         prefs.edit()
             .putString("serverUrl", state.serverUrl.trim().trimEnd('/'))
+            .putBoolean("serverFallbackEnabled", state.serverFallbackEnabled)
             .putBoolean("active", state.active)
             .putBoolean("scanning", state.scanning)
             .putString("whichPlay", state.whichPlay.name)
             .putString("botId", state.botId)
-            .putLong("timeLoopMs", state.timeLoopMs.coerceIn(400L, 4000L))
-            .putInt("buttonX", state.buttonX)
-            .putInt("buttonY", state.buttonY)
+            .putString("personality", state.personality)
+            .putLong("timeLoopMs", state.timeLoopMs.coerceIn(300L, 5000L))
+            .putBoolean("overlayEnabled", state.overlayEnabled)
+            .putFloat("overlayOpacity", state.overlayOpacity.coerceIn(0.25f, 1.0f))
+            .putBoolean("strictFairPlay", state.strictFairPlay)
+            .putString("fairPlayContext", state.fairPlayContext)
+            .putBoolean("screenVisionConsentAccepted", state.screenVisionConsentAccepted)
+            .putFloat("buttonXPercent", state.buttonXPercent)
+            .putFloat("buttonYPercent", state.buttonYPercent)
+            .putInt("panelWidthDp", state.panelWidthDp.coerceIn(280, 480))
+            .putInt("panelHeightDp", state.panelHeightDp.coerceIn(340, 680))
             .apply()
     }
 
-    fun savePosition(x: Int, y: Int) {
+    fun saveOrbPercent(xp: Float, yp: Float) {
         prefs.edit()
-            .putInt("buttonX", x)
-            .putInt("buttonY", y)
+            .putFloat("buttonXPercent", xp.coerceIn(0f, 1f))
+            .putFloat("buttonYPercent", yp.coerceIn(0f, 1f))
+            .apply()
+    }
+
+    fun savePanelSize(wDp: Int, hDp: Int) {
+        prefs.edit()
+            .putInt("panelWidthDp", wDp.coerceIn(280, 480))
+            .putInt("panelHeightDp", hDp.coerceIn(340, 680))
             .apply()
     }
 }

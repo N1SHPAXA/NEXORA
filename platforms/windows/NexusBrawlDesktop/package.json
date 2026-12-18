@@ -1,12 +1,78 @@
 {
   "name": "nexus-brawl-desktop",
-  "version": "2.2.0",
-  "description": "NEXUS BRAWL — Transparent Always-On-Top Floating Chess Assistant for Windows",
+  "version": "2.3.0",
+  "description": "NEXUS BRAWL — Independent System-Wide Floating Chess Assistant for Windows",
+  "author": "NEXUS",
+  "license": "MIT",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis portable --x64"
   },
   "dependencies": {
-    "electron": "^33.2.0"
+    "stockfish": "17.1.0",
+    "ws": "^8.18.2"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.nexus.brawl.desktop",
+    "productName": "NEXUS BRAWL",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/stockfish/**"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "overlay.html",
+      "renderer.js",
+      "styles.css",
+      "package.json",
+      "core/**",
+      "engine/**",
+      "recognition/**",
+      "build/icon.png",
+      "build/icon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "../../../public/stockfish",
+        "to": "stockfish"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NEXUS BRAWL",
+      "artifactName": "NEXUS-BRAWL-Setup-${version}-x64.${ext}"
+    },
+    "portable": {
+      "artifactName": "NEXUS-BRAWL-Portable-${version}-x64.${ext}"
+    }
   }
 }

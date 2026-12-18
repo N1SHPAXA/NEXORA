@@ -339,19 +339,31 @@
     if (!info || !info.el) return null;
     var el = info.el;
     var orientation = detectBoardOrientation(el);
+    var sharedCore = window.NexusBrawlSharedCore;
+
+    function normalizeAndValidate(rawFen) {
+      if (!rawFen) return null;
+      if (sharedCore && typeof sharedCore.validateChessPosition === 'function') {
+        var check = sharedCore.validateChessPosition(rawFen);
+        if (!check || !check.valid) return null;
+        return check.fen || rawFen;
+      }
+      return rawFen;
+    }
 
     var fenAttr = el.getAttribute('fen') || el.getAttribute('data-fen');
     if (fenAttr && fenAttr.split(' ').length >= 4) {
       var parts = fenAttr.trim().split(/\s+/);
       parts[1] = currentSettings.whichPlay;
-      return { fen: parts.join(' '), orientation: orientation };
+      var checkedAttrFen = normalizeAndValidate(parts.join(' '));
+      if (checkedAttrFen) return { fen: checkedAttrFen, orientation: orientation };
     }
     if (info.platform === 'chesscom') {
-      var ccFen = parseChessComPieceDom(el, currentSettings.whichPlay);
+      var ccFen = normalizeAndValidate(parseChessComPieceDom(el, currentSettings.whichPlay));
       if (ccFen) return { fen: ccFen, orientation: orientation };
     }
     if (info.platform === 'lichess') {
-      var liFen = parseLichessPieceDom(el, currentSettings.whichPlay);
+      var liFen = normalizeAndValidate(parseLichessPieceDom(el, currentSettings.whichPlay));
       if (liFen) return { fen: liFen, orientation: orientation };
     }
     return null;
@@ -728,6 +740,26 @@
     }, 2500);
   }
 
+  var lastDesktopBridgeSentAt = 0;
+
+  function syncDesktopBridge(payload) {
+    var now = Date.now();
+    if (!payload || payload.clear) {
+      lastDesktopBridgeSentAt = 0;
+    } else if (now - lastDesktopBridgeSentAt < 350) {
+      return;
+    } else {
+      lastDesktopBridgeSentAt = now;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'BRAWL_DESKTOP_SYNC', payload: payload || { clear: true } }, function () {
+        void chrome.runtime.lastError;
+      });
+    } catch (_err) {
+      // ignore if extension context invalidated
+    }
+  }
+
   function stopLoopAndTimers() {
     if (scanTimerId) { clearTimeout(scanTimerId); scanTimerId = null; }
     if (loopTimerId) { clearInterval(loopTimerId); loopTimerId = null; }
@@ -863,6 +895,7 @@
         lastSignature = '';
         analyzing = false;
         scanPhase = 'not_found';
+        syncDesktopBridge({ clear: true });
         scheduleRender();
       }
       syncOverlayPosition();
@@ -870,6 +903,17 @@
     }
 
     if (fairPlay.isLivePvpLocked) {
+      syncDesktopBridge({
+        fen: parsed.fen,
+        platform: boardMatch.platform || 'web',
+        context: fairPlay.context || 'pvp_live',
+        label: boardMatch.label || 'Browser Board',
+        orientation: parsed.orientation,
+        isLivePvpLocked: true,
+        fairPlayReason: fairPlay.reason || 'Live competitive PvP match detected.',
+        pageTitle: document.title || '',
+        pageUrl: window.location.href || '',
+      });
       if (scanPhase !== 'locked_pvp') {
         analysisToken += 1;
         lastParsed = parsed;
@@ -891,6 +935,17 @@
 
     lastParsed = parsed;
     scanPhase = 'ready';
+    syncDesktopBridge({
+      fen: parsed.fen,
+      platform: boardMatch.platform || 'web',
+      context: fairPlay.context || 'analysis',
+      label: boardMatch.label || 'Browser Board',
+      orientation: parsed.orientation,
+      isLivePvpLocked: false,
+      fairPlayReason: fairPlay.reason || null,
+      pageTitle: document.title || '',
+      pageUrl: window.location.href || '',
+    });
     analyzeIfNeeded(parsed.fen, false);
     if (boardChanged) {
       scheduleRender();

@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,13 +28,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: BrawlPrefs
     private lateinit var serverInput: EditText
+    private lateinit var consentBox: CheckBox
     private lateinit var statusText: TextView
 
     private val overlayLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
-        updateStatusLabel()
-    }
+    ) { updateStatusLabel() }
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -41,121 +41,149 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             startOverlayService(result.resultCode, result.data)
         } else {
-            statusText.text = "Screen capture permission is required for live board vision."
+            statusText.text = "Screen capture permission denied. You can still use Manual FEN Mode below."
         }
     }
+
+    private var pendingScreenCaptureAfterNotif = false
 
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         updateStatusLabel()
+        if (pendingScreenCaptureAfterNotif) {
+            pendingScreenCaptureAfterNotif = false
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = BrawlPrefs(this)
         val saved = prefs.load()
+        val bots = BrawlChessCore.loadBotsFromAssets(this)
 
         val dp = resources.displayMetrics.density
-        val root = ScrollView(this).apply {
-            setBackgroundColor(Color.rgb(7, 5, 13))
-        }
+        val root = ScrollView(this).apply { setBackgroundColor(Color.rgb(6, 7, 16)) }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * dp).toInt(), (36 * dp).toInt(), (20 * dp).toInt(), (28 * dp).toInt())
+            setPadding((20 * dp).toInt(), (32 * dp).toInt(), (20 * dp).toInt(), (28 * dp).toInt())
         }
 
-        val title = TextView(this).apply {
+        col.addView(TextView(this).apply {
             text = "NEXUS BRAWL"
             textSize = 24f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(Color.WHITE)
-        }
-        val subtitle = TextView(this).apply {
-            text = "Floating Android Assistant · Works over Chrome, Chess.com, and home screen."
-            textSize = 13f
-            setTextColor(Color.rgb(196, 181, 253))
-            setPadding(0, (6 * dp).toInt(), 0, (20 * dp).toInt())
-        }
+        })
+        col.addView(TextView(this).apply {
+            text = "Standalone Android Chess Assistant · ${bots.size} NEXUS Bots · On-Device Stockfish + Kotlin Rules"
+            textSize = 12.5f
+            setTextColor(Color.rgb(125, 211, 252))
+            setPadding(0, (6 * dp).toInt(), 0, (16 * dp).toInt())
+        })
 
         statusText = TextView(this).apply {
             textSize = 12f
             setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
             setTextColor(Color.rgb(216, 180, 254))
-            setPadding(0, 0, 0, (16 * dp).toInt())
-        }
-
-        val serverLabel = TextView(this).apply {
-            text = "NEXUS Engine Server URL"
-            textSize = 12f
-            setTextColor(Color.rgb(161, 161, 170))
-            setPadding(0, 0, 0, (6 * dp).toInt())
-        }
-
-        serverInput = EditText(this).apply {
-            setText(saved.serverUrl)
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 10 * dp
-                setColor(Color.rgb(20, 14, 34))
-                setStroke((1 * dp).toInt(), Color.rgb(126, 34, 206))
+                cornerRadius = 12 * dp
+                setColor(Color.rgb(14, 15, 32))
+                setStroke((1 * dp).toInt(), Color.argb(110, 148, 163, 255))
             }
         }
+        col.addView(statusText)
 
-        val grantOverlayBtn = styledButton("1. Allow Display Over Other Apps", Color.rgb(39, 24, 69)) {
-            if (!Settings.canDrawOverlays(this)) {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                overlayLauncher.launch(intent)
-            } else {
+        // Fair-Play Consent Checkbox
+        consentBox = CheckBox(this).apply {
+            text = "I consent to local Screen Vision capture and agree to use BRAWL only in permitted analysis boards, puzzles, studies, and bot games (no live competitive PvP)."
+            isChecked = saved.screenVisionConsentAccepted
+            setTextColor(Color.rgb(226, 232, 240))
+            textSize = 12f
+            setPadding((4 * dp).toInt(), (14 * dp).toInt(), 0, (10 * dp).toInt())
+            setOnCheckedChangeListener { _, checked ->
+                prefs.save(prefs.load().copy(screenVisionConsentAccepted = checked))
                 updateStatusLabel()
             }
         }
+        col.addView(consentBox)
 
-        val activateBtn = styledButton("2. Activate Floating BRAWL", Color.rgb(126, 34, 206)) {
-            persistServerUrl()
+        col.addView(styledButton("1. Allow Display Over Other Apps", Color.rgb(30, 41, 59)) {
             if (!Settings.canDrawOverlays(this)) {
-                statusText.text = "Grant Display Over Other Apps first."
+                startActivityOrLaunchOverlay()
+            } else {
+                updateStatusLabel()
+            }
+        })
+
+        col.addView(styledButton("2. Activate BRAWL + Screen Vision", Color.rgb(109, 40, 217)) {
+            persistInputs()
+            if (!Settings.canDrawOverlays(this)) {
+                statusText.text = "Step 1 required: Grant 'Display over other apps' first."
+                return@styledButton
+            }
+            if (!consentBox.isChecked) {
+                statusText.text = "Please accept the Screen Vision & Fair-Play disclosure checkbox above."
                 return@styledButton
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                pendingScreenCaptureAfterNotif = true
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return@styledButton
             }
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projectionLauncher.launch(mgr.createScreenCaptureIntent())
-        }
+        })
 
-        val disableBtn = styledButton("Disable Floating BRAWL", Color.rgb(30, 20, 42)) {
+        col.addView(styledButton("Launch Floating Orb (Manual FEN Only)", Color.rgb(20, 24, 52)) {
+            persistInputs()
+            if (!Settings.canDrawOverlays(this)) {
+                statusText.text = "Step 1 required: Grant 'Display over other apps' first."
+                return@styledButton
+            }
+            startOverlayService(Activity.RESULT_CANCELED, null)
+        })
+
+        col.addView(styledButton("Disable Floating BRAWL", Color.rgb(65, 18, 36)) {
             val stopIntent = Intent(this, BrawlOverlayService::class.java).apply {
                 action = BrawlOverlayService.ACTION_DISABLE
             }
             startService(stopIntent)
-            statusText.text = "BRAWL deactivated."
-        }
+            statusText.text = "BRAWL service stopped cleanly."
+        })
 
-        val disclosure = TextView(this).apply {
-            text = "Android background rules: A persistent foreground notification keeps BRAWL active across apps and automatically pauses capture when the screen turns off."
+        col.addView(TextView(this).apply {
+            text = "Optional Remote NEXUS Engine Server URL (fallback only)"
+            textSize = 11.5f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, (18 * dp).toInt(), 0, (6 * dp).toInt())
+        })
+
+        serverInput = EditText(this).apply {
+            setText(saved.serverUrl)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(Color.rgb(14, 15, 32))
+                setStroke((1 * dp).toInt(), Color.rgb(99, 102, 241))
+            }
+        }
+        col.addView(serverInput)
+
+        col.addView(TextView(this).apply {
+            text = "Battery & Privacy: Frames are analyzed locally on-device with Stockfish 17.1 WASM & Kotlin chess rules, and scanning automatically suspends whenever your screen turns off."
             textSize = 11f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, (14 * dp).toInt(), 0, 0)
-        }
-
-        col.addView(title)
-        col.addView(subtitle)
-        col.addView(statusText)
-        col.addView(serverLabel)
-        col.addView(serverInput)
-        col.addView(grantOverlayBtn)
-        col.addView(activateBtn)
-        col.addView(disableBtn)
-        col.addView(disclosure)
+        })
 
         root.addView(col)
         setContentView(root)
@@ -167,18 +195,32 @@ class MainActivity : AppCompatActivity() {
         updateStatusLabel()
     }
 
-    private fun persistServerUrl() {
+    private fun startActivityOrLaunchOverlay() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        overlayLauncher.launch(intent)
+    }
+
+    private fun persistInputs() {
         val url = serverInput.text.toString().trim().trimEnd('/')
-        if (url.isNotEmpty()) {
-            prefs.save(prefs.load().copy(serverUrl = url))
-        }
+        val cur = prefs.load()
+        prefs.save(
+            cur.copy(
+                serverUrl = url.ifEmpty { cur.serverUrl },
+                screenVisionConsentAccepted = consentBox.isChecked
+            )
+        )
     }
 
     private fun startOverlayService(resultCode: Int, data: Intent?) {
         val intent = Intent(this, BrawlOverlayService::class.java).apply {
             action = BrawlOverlayService.ACTION_START
-            putExtra(BrawlOverlayService.EXTRA_RESULT_CODE, resultCode)
-            putExtra(BrawlOverlayService.EXTRA_RESULT_DATA, data)
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                putExtra(BrawlOverlayService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(BrawlOverlayService.EXTRA_RESULT_DATA, data)
+            }
         }
         ContextCompat.startForegroundService(this, intent)
         updateStatusLabel()
@@ -187,10 +229,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatusLabel() {
         val hasOverlay = Settings.canDrawOverlays(this)
-        statusText.text = if (hasOverlay) {
-            "Overlay permission: GRANTED · Ready for Chess.com & Chrome"
-        } else {
-            "Overlay permission: REQUIRED · Tap step 1 below"
+        val hasConsent = consentBox.isChecked
+        statusText.text = buildString {
+            append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
+            append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}\n")
+            append("Offline Engine:     Stockfish WASM + Kotlin Core")
         }
     }
 
@@ -202,19 +245,18 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             minimumHeight = (48 * dp).toInt()
             setTextColor(Color.WHITE)
-            textSize = 14f
+            textSize = 13.5f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            val lp = LinearLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = (12 * dp).toInt()
+                topMargin = (10 * dp).toInt()
             }
-            layoutParams = lp
             background = GradientDrawable().apply {
                 cornerRadius = 12 * dp
                 setColor(bgColor)
-                setStroke((1 * dp).toInt(), Color.argb(140, 192, 132, 252))
+                setStroke((1 * dp).toInt(), Color.argb(140, 168, 85, 247))
             }
             setOnClickListener { onClick() }
         }

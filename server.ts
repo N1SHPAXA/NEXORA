@@ -2876,13 +2876,23 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 
 function collectDirectoryFilesForZip(
   baseDir: string,
-  zipRoot: string
+  zipRoot: string,
+  options?: { skipBuildDir?: boolean }
 ): Array<{ name: string; data: Buffer }> {
+  const skipBuildDir = options?.skipBuildDir !== false;
   const out: Array<{ name: string; data: Buffer }> = [];
   const walk = (dir: string, relPrefix: string) => {
     const entries = fs.readdirSync(dir).sort();
     for (const entry of entries) {
-      if (entry === 'node_modules' || entry === '.git' || entry === 'build' || entry === '.gradle') continue;
+      if (
+        entry === 'node_modules' ||
+        entry === '.git' ||
+        entry === '.gradle' ||
+        entry === 'dist' ||
+        (skipBuildDir && entry === 'build')
+      ) {
+        continue;
+      }
       const fullPath = path.join(dir, entry);
       const stat = fs.statSync(fullPath);
       const relPath = relPrefix ? `${relPrefix}/${entry}` : entry;
@@ -2902,9 +2912,86 @@ function collectDirectoryFilesForZip(
   return out;
 }
 
+const WINDOWS_DOWNLOAD_FILES = {
+  installer: 'NEXUS-BRAWL-Setup-2.3.0-x64.exe',
+  portable: 'NEXUS-BRAWL-Portable-2.3.0-x64.exe',
+} as const;
+
+function getWindowsExecutableMeta(kind: keyof typeof WINDOWS_DOWNLOAD_FILES) {
+  const filename = WINDOWS_DOWNLOAD_FILES[kind];
+  const filePath = path.resolve(ROOT_DIR, 'downloads/windows', filename);
+  if (!fs.existsSync(filePath)) {
+    return { available: false, filename, filePath, sizeBytes: 0 };
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size <= 0) {
+      return { available: false, filename, filePath, sizeBytes: 0 };
+    }
+    return { available: true, filename, filePath, sizeBytes: stat.size };
+  } catch {
+    return { available: false, filename, filePath, sizeBytes: 0 };
+  }
+}
+
+function streamWindowsExecutable(
+  res: express.Response,
+  kind: keyof typeof WINDOWS_DOWNLOAD_FILES
+) {
+  const meta = getWindowsExecutableMeta(kind);
+  if (!meta.available) {
+    res.status(404).json({
+      error: `${meta.filename} has not been built on the server yet.`,
+    });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+  res.setHeader('Content-Disposition', `attachment; filename="${meta.filename}"`);
+  res.setHeader('Content-Length', String(meta.sizeBytes));
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  const stream = fs.createReadStream(meta.filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: `Failed to stream ${meta.filename}.` });
+    } else {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
+}
+
+app.get('/api/brawl/download/windows-installer.exe', (_req, res) => {
+  streamWindowsExecutable(res, 'installer');
+});
+
+app.get('/api/brawl/download/windows-portable.exe', (_req, res) => {
+  streamWindowsExecutable(res, 'portable');
+});
+
 app.get('/api/brawl/platforms', (_req, res) => {
+  const installer = getWindowsExecutableMeta('installer');
+  const portable = getWindowsExecutableMeta('portable');
   res.json({
-    version: '2.2.0',
+    version: '2.3.0',
+    downloads: {
+      windowsInstaller: {
+        available: installer.available,
+        filename: installer.filename,
+        sizeBytes: installer.sizeBytes,
+        url: '/api/brawl/download/windows-installer.exe',
+      },
+      windowsPortable: {
+        available: portable.available,
+        filename: portable.filename,
+        sizeBytes: portable.sizeBytes,
+        url: '/api/brawl/download/windows-portable.exe',
+      },
+      androidApk: {
+        available: false,
+        sourceZipUrl: '/api/brawl/android-bundle.zip',
+        reason: 'Android SDK / JDK / Gradle are not installed in this Linux server container; build APK via Android Studio.',
+      },
+    },
     platforms: [
       {
         id: 'web',
@@ -2920,7 +3007,7 @@ app.get('/api/brawl/platforms', (_req, res) => {
       },
       {
         id: 'android',
-        name: 'Android Overlay App (Kotlin)',
+        name: 'Android Overlay App (Kotlin Source)',
         capability: 'SYSTEM_ALERT_WINDOW floating orb & MediaProjection over home screen, Chrome, and Chess.com app',
         bundleUrl: '/api/brawl/android-bundle.zip',
       },
@@ -2932,9 +3019,13 @@ app.get('/api/brawl/platforms', (_req, res) => {
       },
       {
         id: 'windows',
-        name: 'Windows Desktop Overlay',
-        capability: 'Always-on-top click-through transparent window with desktop screen vision',
+        name: 'Windows Desktop Standalone (.exe Installer & Portable)',
+        capability: 'Always-on-top click-through transparent window with local Stockfish 17.1 & desktop screen vision',
         bundleUrl: '/api/brawl/windows-bundle.zip',
+        installerUrl: installer.available ? '/api/brawl/download/windows-installer.exe' : null,
+        installerSizeBytes: installer.sizeBytes,
+        portableUrl: portable.available ? '/api/brawl/download/windows-portable.exe' : null,
+        portableSizeBytes: portable.sizeBytes,
       },
     ],
   });
@@ -2961,6 +3052,16 @@ app.get('/api/brawl/android-bundle.zip', (_req, res) => {
     return;
   }
   const files = collectDirectoryFilesForZip(androidDir, 'nexus-brawl-android');
+  const stockfishDir = path.resolve(ROOT_DIR, 'public/stockfish');
+  for (const sfFile of ['stockfish-17.1-lite-single-03e3232.js', 'stockfish-17.1-lite-single-03e3232.wasm']) {
+    const sfPath = path.join(stockfishDir, sfFile);
+    if (fs.existsSync(sfPath)) {
+      files.push({
+        name: `nexus-brawl-android/app/src/main/assets/brawl/${sfFile}`,
+        data: fs.readFileSync(sfPath),
+      });
+    }
+  }
   const zipBuf = buildZipBuffer(files);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-android.zip"');
@@ -2976,7 +3077,7 @@ app.get('/api/brawl/ios-bundle.zip', (_req, res) => {
   }
   const files = collectDirectoryFilesForZip(iosDir, 'NexusBrawl-iOS');
   const extDir = path.resolve(ROOT_DIR, 'extension/nexus-brawl');
-  for (const webAsset of ['content.js', 'content.css', 'background.js', 'popup.html', 'popup.js']) {
+  for (const webAsset of ['fairPlayGuard.js', 'content.js', 'content.css', 'background.js', 'popup.html', 'popup.js']) {
     const p = path.join(extDir, webAsset);
     if (fs.existsSync(p)) {
       files.push({
@@ -2998,7 +3099,7 @@ app.get('/api/brawl/windows-bundle.zip', (_req, res) => {
     res.status(404).json({ error: 'Windows BRAWL source folder not found.' });
     return;
   }
-  const files = collectDirectoryFilesForZip(winDir, 'NexusBrawlDesktop');
+  const files = collectDirectoryFilesForZip(winDir, 'NexusBrawlDesktop', { skipBuildDir: false });
   const zipBuf = buildZipBuffer(files);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-windows.zip"');
@@ -4005,22 +4106,47 @@ async function start() {
     });
   };
 
+  let viteMiddlewareHandler: express.RequestHandler | null = null;
+  let frontendReadyPromise: Promise<void> = Promise.resolve();
+
   if (!shouldServeBuiltDist) {
-    try {
-      const { createServer: createViteServer } = await import('vite');
-      const vite = await createViteServer({
-        server: { middlewareMode: true },
-        appType: 'spa',
-      });
-      app.use(vite.middlewares);
-    } catch (err) {
-      if (fs.existsSync(distIndex)) {
-        console.warn('Vite dev middleware unavailable; serving production dist/ bundle instead.');
-        mountProductionStatic();
-      } else {
-        throw err;
+    frontendReadyPromise = (async () => {
+      try {
+        const { createServer: createViteServer } = await import('vite');
+        const vite = await createViteServer({
+          server: { middlewareMode: true },
+          appType: 'spa',
+        });
+        viteMiddlewareHandler = vite.middlewares as unknown as express.RequestHandler;
+      } catch (err) {
+        if (fs.existsSync(distIndex)) {
+          console.warn('Vite dev middleware unavailable; serving production dist/ bundle instead.');
+          mountProductionStatic();
+        } else {
+          console.error('Vite dev middleware initialization failed:', err);
+        }
       }
-    }
+    })();
+
+    app.use((req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path === '/api' || req.path.startsWith('/ws/')) {
+        next();
+        return;
+      }
+      if (viteMiddlewareHandler) {
+        viteMiddlewareHandler(req, res, next);
+        return;
+      }
+      frontendReadyPromise
+        .then(() => {
+          if (viteMiddlewareHandler) {
+            viteMiddlewareHandler(req, res, next);
+          } else {
+            next();
+          }
+        })
+        .catch(next);
+    });
   } else {
     mountProductionStatic();
   }

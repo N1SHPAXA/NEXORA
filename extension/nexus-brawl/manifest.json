@@ -26,6 +26,7 @@
       ],
       "all_frames": false,
       "js": [
+        "sharedCore.js",
         "fairPlayGuard.js",
         "content.js"
       ],

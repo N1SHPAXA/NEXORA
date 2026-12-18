@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>NEXUS BRAWL On-Device Engine</title>
+</head>
+<body>
+  <script src="./sharedCore.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      var core = window.NexusBrawlSharedCore || {};
+      var bridge = window.NexusBrawlBridge || null;
+
+      var sfWorker = null;
+      var sfReady = false;
+      var uciSent = false;
+      var configuredMultiPv = -1;
+      var configuredSkill = 20;
+      var configuredLimitElo = null;
+      var currentJob = null;
+
+      function emitResult(requestId, payload) {
+        if (bridge && typeof bridge.onAnalysisResult === 'function') {
+          bridge.onAnalysisResult(String(requestId), JSON.stringify(payload));
+        }
+      }
+
+      function formatEvalShort(scoreCp, mateIn) {
+        if (typeof mateIn === 'number' && mateIn !== 0) {
+          return (mateIn > 0 ? '+' : '-') + 'M' + Math.abs(mateIn);
+        }
+        if (typeof scoreCp !== 'number' || !isFinite(scoreCp)) return '0.00';
+        var pawns = scoreCp / 100;
+        return (pawns >= 0 ? '+' : '') + pawns.toFixed(2);
+      }
+
+      function ensureWorker(onReady) {
+        if (sfWorker && sfReady) {
+          onReady(true);
+          return;
+        }
+        if (!sfWorker) {
+          try {
+            sfWorker = new Worker('./stockfish-17.1-lite-single-03e3232.js');
+          } catch (_err) {
+            onReady(false);
+            return;
+          }
+          sfWorker.onmessage = function (ev) {
+            var line = typeof ev.data === 'string' ? ev.data.trim() : '';
+            if (!line) return;
+            if (line === 'uciok') {
+              sfWorker.postMessage('setoption name Hash value 16');
+              sfWorker.postMessage('setoption name UCI_ShowWDL value true');
+              sfWorker.postMessage('isready');
+              return;
+            }
+            if (line === 'readyok') {
+              sfReady = true;
+              if (currentJob && currentJob.waitingReady) {
+                var fn = currentJob.waitingReady;
+                currentJob.waitingReady = null;
+                fn();
+              }
+              return;
+            }
+            handleEngineLine(line);
+          };
+          sfWorker.onerror = function () {
+            if (currentJob) {
+              var reqId = currentJob.requestId;
+              currentJob = null;
+              emitResult(reqId, { valid: false, error: 'Stockfish WASM worker error' });
+            }
+            suspend();
+          };
+        }
+
+        if (!uciSent) {
+          uciSent = true;
+          sfWorker.postMessage('uci');
+        }
+
+        var checkCount = 0;
+        var poll = setInterval(function () {
+          checkCount++;
+          if (sfReady) {
+            clearInterval(poll);
+            onReady(true);
+          } else if (checkCount > 120) {
+            clearInterval(poll);
+            onReady(false);
+          }
+        }, 40);
+      }
+
+      function handleEngineLine(line) {
+        var job = currentJob;
+        if (!job) return;
+        if (line.indexOf('info ') === 0 && line.indexOf(' score ') !== -1 && line.indexOf(' pv ') !== -1) {
+          if (/\b(lowerbound|upperbound)\b/.test(line)) return;
+          var depthMatch = line.match(/\bdepth (\d+)\b/);
+          var multiPvMatch = line.match(/\bmultipv (\d+)\b/);
+          var scoreMatch = line.match(/\bscore (cp|mate) (-?\d+)\b/);
+          var wdlMatch = line.match(/\bwdl (\d+) (\d+) (\d+)\b/);
+          var pvIdx = line.indexOf(' pv ');
+          if (!scoreMatch || pvIdx === -1) return;
+
+          var depth = depthMatch ? parseInt(depthMatch[1], 10) : 1;
+          var multipv = multiPvMatch ? parseInt(multiPvMatch[1], 10) : 1;
+          var scoreType = scoreMatch[1];
+          var scoreVal = parseInt(scoreMatch[2], 10);
+          var pv = line
+            .slice(pvIdx + 4)
+            .trim()
+            .split(/\s+/)
+            .filter(function (t) {
+              return /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(t);
+            });
+          if (!pv.length) return;
+
+          job.maxDepth = Math.max(job.maxDepth, depth);
+          var prev = job.lines[multipv];
+          if (!prev || depth >= prev.depth) {
+            job.lines[multipv] = {
+              multipv: multipv,
+              depth: depth,
+              scoreCp: scoreType === 'cp' ? scoreVal * job.turnSign : null,
+              mateIn: scoreType === 'mate' ? scoreVal * job.turnSign : null,
+              wdlRaw: wdlMatch
+                ? [parseInt(wdlMatch[1], 10), parseInt(wdlMatch[2], 10), parseInt(wdlMatch[3], 10)]
+                : null,
+              pv: pv,
+            };
+          }
+          return;
+        }
+
+        if (line.indexOf('bestmove ') === 0) {
+          var parts = line.split(/\s+/);
+          var bm = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
+          clearTimeout(job.timerId);
+          currentJob = null;
+          finalizeJob(job, bm);
+        }
+      }
+
+      function finalizeJob(job, bestMoveRaw) {
+        var keys = Object.keys(job.lines).map(Number).sort(function (a, b) { return a - b; });
+        var candidates = keys.map(function (k) {
+          var line = job.lines[k];
+          var pvSan = [];
+          var cursor = job.state;
+          for (var i = 0; i < Math.min(6, line.pv.length); i++) {
+            var mv = core.parseUciMove(cursor, line.pv[i]);
+            if (!mv) break;
+            var next = core.applyMove(cursor, mv);
+            pvSan.push(core.toAlgebraic(cursor, mv, next));
+            cursor = next;
+          }
+          var wdl = null;
+          if (line.wdlRaw) {
+            var w = Math.round(line.wdlRaw[0] / 10);
+            var d = Math.round(line.wdlRaw[1] / 10);
+            var l = Math.round(line.wdlRaw[2] / 10);
+            wdl = job.turnSign === 1 ? { white: w, draw: d, black: l } : { white: l, draw: d, black: w };
+          }
+          var u = line.pv[0] || '';
+          return {
+            uci: u,
+            san: pvSan[0] || u,
+            from: u.slice(0, 2),
+            to: u.slice(2, 4),
+            scoreCp: line.scoreCp,
+            mateIn: line.mateIn,
+            evalLabel: formatEvalShort(line.scoreCp, line.mateIn),
+            wdl: wdl,
+            depth: line.depth,
+            pvSan: pvSan,
+          };
+        });
+
+        var chosen = candidates[0] || null;
+        if (job.botSpec.blunderRate > 0.08 && candidates.length > 1 && Math.random() < job.botSpec.blunderRate) {
+          chosen = candidates[Math.min(candidates.length - 1, Math.random() < 0.6 ? 1 : 2)];
+        }
+        var uci = (chosen && chosen.uci) || bestMoveRaw || '';
+        var mv = uci ? core.parseUciMove(job.state, uci) : null;
+        if (!mv) {
+          emitResult(job.requestId, { valid: false, fallbackNeeded: true });
+          return;
+        }
+        var nextState = core.applyMove(job.state, mv);
+        var san = (chosen && chosen.san) || core.toAlgebraic(job.state, mv, nextState);
+        var pvSan = (chosen && chosen.pvSan && chosen.pvSan.length) ? chosen.pvSan : [san];
+        var evalLabel = chosen ? chosen.evalLabel : '0.00';
+
+        emitResult(job.requestId, {
+          valid: true,
+          fen: job.fen,
+          bestMoveUci: uci,
+          bestMoveSan: san,
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          evalLabel: evalLabel,
+          scoreCp: chosen ? chosen.scoreCp : 0,
+          mateIn: chosen ? chosen.mateIn : null,
+          wdl: chosen ? chosen.wdl : null,
+          depth: job.maxDepth || (chosen && chosen.depth) || 1,
+          pvSan: pvSan,
+          topMoves: candidates.slice(0, 3),
+          computeMs: Math.max(1, Date.now() - job.startedAt),
+          botId: job.botSpec.id,
+          botName: job.botSpec.name,
+          rating: job.botSpec.rating,
+          personality: job.personality,
+          legalMovesCount: job.legalCount,
+          engineSource: 'android-stockfish-wasm',
+          explanation: pvSan.length > 1 ? san + ' · Line: ' + pvSan.slice(0, 3).join(' ') : san + ' (Stockfish 17.1 WASM).',
+        });
+      }
+
+      window.startAnalysis = function (requestId, jsonParams) {
+        var params = JSON.parse(jsonParams || '{}');
+        var v = core.validateChessPosition ? core.validateChessPosition(params.fen || '') : { valid: false };
+        if (!v.valid || !v.state) {
+          emitResult(requestId, { valid: false, error: v.reason || 'Invalid FEN' });
+          return;
+        }
+
+        var legal = core.generateLegalMoves(v.state);
+        if (!legal.length) {
+          emitResult(requestId, { valid: true, gameOver: true, legalMovesCount: 0, evalLabel: '0.00' });
+          return;
+        }
+
+        var botSpec = core.getOfficialBotSpecById(params.botId);
+        var personality = params.personality || core.mapBotStyleToPersonality(botSpec.style);
+        var multiPv = Math.max(1, Math.min(3, params.multiPv || 3, legal.length));
+        var budgetMs = Math.max(240, Math.min(3000, params.movetimeMs || botSpec.moveTimeMs || 650));
+
+        ensureWorker(function (ok) {
+          if (!ok || !sfWorker) {
+            emitResult(requestId, { valid: false, fallbackNeeded: true });
+            return;
+          }
+
+          if (currentJob) {
+            clearTimeout(currentJob.timerId);
+            sfWorker.postMessage('stop');
+            currentJob = null;
+          }
+
+          var isFull = Boolean(botSpec.isInfinit || botSpec.rating >= 3000);
+          var skill = Math.max(0, Math.min(20, botSpec.skillLevel));
+          var limitElo = !isFull && botSpec.rating >= 1320 && botSpec.rating <= 2950 ? botSpec.limitStrengthElo : null;
+
+          if (multiPv !== configuredMultiPv) {
+            sfWorker.postMessage('setoption name MultiPV value ' + multiPv);
+            configuredMultiPv = multiPv;
+          }
+          if (skill !== configuredSkill) {
+            sfWorker.postMessage('setoption name Skill Level value ' + skill);
+            configuredSkill = skill;
+          }
+          if (limitElo !== configuredLimitElo) {
+            if (limitElo !== null) {
+              sfWorker.postMessage('setoption name UCI_LimitStrength value true');
+              sfWorker.postMessage('setoption name UCI_Elo value ' + limitElo);
+            } else {
+              sfWorker.postMessage('setoption name UCI_LimitStrength value false');
+            }
+            configuredLimitElo = limitElo;
+          }
+
+          var job = {
+            requestId: requestId,
+            fen: v.fen,
+            state: v.state,
+            turnSign: v.state.turn === 'b' ? -1 : 1,
+            legalCount: legal.length,
+            botSpec: botSpec,
+            personality: personality,
+            startedAt: Date.now(),
+            maxDepth: 0,
+            lines: {},
+            timerId: null,
+            waitingReady: null,
+          };
+
+          job.timerId = setTimeout(function () {
+            if (currentJob === job) {
+              sfWorker.postMessage('stop');
+              setTimeout(function () {
+                if (currentJob === job) {
+                  currentJob = null;
+                  finalizeJob(job, null);
+                }
+              }, 300);
+            }
+          }, budgetMs + 400);
+
+          job.waitingReady = function () {
+            var depthCap = isFull || botSpec.maxDepth === 0 ? 12 : Math.max(1, Math.min(botSpec.maxDepth, 12));
+            sfWorker.postMessage('position fen ' + v.fen);
+            sfWorker.postMessage('go depth ' + depthCap + ' movetime ' + Math.max(180, budgetMs - 40));
+          };
+
+          currentJob = job;
+          sfWorker.postMessage('isready');
+        });
+      };
+
+      window.stopAnalysis = function () {
+        if (currentJob) {
+          clearTimeout(currentJob.timerId);
+          currentJob = null;
+        }
+        if (sfWorker) {
+          try { sfWorker.postMessage('stop'); } catch (_e) {}
+        }
+      };
+
+      window.suspendEngine = function () {
+        window.stopAnalysis();
+        if (sfWorker) {
+          try {
+            sfWorker.postMessage('quit');
+            sfWorker.terminate();
+          } catch (_e) {}
+        }
+        sfWorker = null;
+        sfReady = false;
+        uciSent = false;
+      };
+    })();
+  </script>
+</body>
+</html>

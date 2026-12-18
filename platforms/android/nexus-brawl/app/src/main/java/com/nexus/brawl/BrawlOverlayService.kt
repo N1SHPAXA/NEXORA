@@ -6,11 +6,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -30,26 +35,32 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.LinearLayout
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-class BrawlOverlayService : Service() {
+class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
     companion object {
         const val ACTION_START = "com.nexus.brawl.START"
+        const val ACTION_OPEN_PANEL = "com.nexus.brawl.OPEN_PANEL"
+        const val ACTION_TOGGLE_SCAN = "com.nexus.brawl.TOGGLE_SCAN"
         const val ACTION_DISABLE = "com.nexus.brawl.DISABLE"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
@@ -61,13 +72,15 @@ class BrawlOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var prefs: BrawlPrefs
     private lateinit var state: BrawlState
+    private lateinit var stockfishBridge: BrawlStockfishBridge
     private val apiClient = BrawlApiClient()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
 
     private var orbView: BrawlOrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
-    private var panelView: LinearLayout? = null
+    private var toastView: TextView? = null
+    private var panelContainer: FrameLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var outsideDismissView: View? = null
     private var moveOverlayView: PurpleMoveOverlayView? = null
@@ -75,19 +88,71 @@ class BrawlOverlayService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var lastProjCode: Int = Activity.RESULT_CANCELED
+    private var lastProjData: Intent? = null
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            mainHandler.post {
+                virtualDisplay?.release()
+                virtualDisplay = null
+                imageReader?.close()
+                imageReader = null
+                mediaProjection = null
+                if (state.scanning) {
+                    stopAutoScanLoop()
+                    statusMessage = "Screen capture stopped by system."
+                    if (panelOpen) rebuildPanelControls()
+                }
+            }
+        }
+    }
 
-    private var bots: List<BrawlBotInfo> = listOf(
-        BrawlBotInfo("nexus-tactician", "Tactician", 2150, "Aggressive"),
-        BrawlBotInfo("nexus-balanced", "Balanced", 1850, "Universal"),
-        BrawlBotInfo("nexus-gm", "Grandmaster", 2500, "Deep Positional")
-    )
+    private var bots: List<BrawlBotInfo> = BrawlChessCore.DEFAULT_BOTS
 
     private var panelOpen = false
+    private var activeTab = "analysis"
+    private var expandedDrawer = "none"
     private var lastPositionSig: String? = null
     private var lastBoardStatus = "STANDBY"
+    private var statusMessage = "Tap SCAN SCREEN or enter a FEN below."
+    private var recognitionSource = "On-Device Core"
+    private var currentFen = ""
+    private var currentOrientation = 'w'
+    private var currentTurn = 'w'
+    private var currentConfidence = 0
+    private var currentLegalMoves = 0
+    private var fenError: String? = null
     private var activeSuggestion: BrawlSuggestion? = null
     private var activeBoard: DetectedBoard? = null
     private var scanTimerRunning = false
+    private var lastToastSig = ""
+
+    // Panel drag & resize tracking
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragOrigX = 0
+    private var dragOrigY = 0
+    private var resizeStartX = 0f
+    private var resizeStartY = 0f
+    private var resizeOrigW = 0
+    private var resizeOrigH = 0
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    scanTimerRunning = false
+                    mainHandler.removeCallbacks(scanRunnable)
+                    stockfishBridge.suspend()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    if (state.active && state.scanning && !scanTimerRunning) {
+                        startAutoScanLoop()
+                    }
+                }
+            }
+        }
+    }
 
     private val scanRunnable = object : Runnable {
         override fun run() {
@@ -97,9 +162,9 @@ class BrawlOverlayService : Service() {
             }
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (pm.isInteractive) {
-                captureAndAnalyzeOnce()
+                captureAndAnalyzeOnce(forceRescan = false)
             }
-            mainHandler.postDelayed(this, state.timeLoopMs.coerceIn(400L, 4000L))
+            mainHandler.postDelayed(this, state.timeLoopMs.coerceIn(300L, 5000L))
         }
     }
 
@@ -111,20 +176,72 @@ class BrawlOverlayService : Service() {
         prefs = BrawlPrefs(this)
         state = prefs.load().copy(active = true)
         prefs.save(state)
+
+        bots = BrawlChessCore.loadBotsFromAssets(this)
+        stockfishBridge = BrawlStockfishBridge(this)
+
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification())
+        startForegroundCompat()
+
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         attachPurpleMoveOverlay()
         attachFloatingOrb()
-        worker.execute {
-            bots = apiClient.fetchBots(state.serverUrl)
-            mainHandler.post { if (panelOpen) rebuildPanelControls() }
+
+        if (state.serverFallbackEnabled) {
+            worker.execute {
+                val remote = apiClient.fetchBots(state.serverUrl)
+                if (remote.size >= 10) {
+                    bots = remote
+                    mainHandler.post { if (panelOpen) rebuildPanelControls() }
+                }
+            }
+        }
+    }
+
+    private fun startForegroundCompat() {
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val fgType = if (lastProjData != null) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            startForeground(NOTIF_ID, notif, fgType)
+        } else {
+            startForeground(NOTIF_ID, notif)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DISABLE) {
-            deactivateCompletely()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_DISABLE -> {
+                deactivateCompletely()
+                return START_NOT_STICKY
+            }
+            ACTION_OPEN_PANEL -> {
+                openCompactPanel()
+                return START_STICKY
+            }
+            ACTION_TOGGLE_SCAN -> {
+                onToggleScan()
+                updateNotification()
+                return START_STICKY
+            }
         }
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -132,54 +249,114 @@ class BrawlOverlayService : Service() {
         @Suppress("DEPRECATION")
         val resultData: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         if (resultCode == Activity.RESULT_OK && resultData != null) {
+            lastProjCode = resultCode
+            lastProjData = resultData
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    startForeground(
+                        NOTIF_ID,
+                        buildNotification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    )
+                }
+            }
             setupMediaProjection(resultCode, resultData)
         }
+
         if (state.scanning && !scanTimerRunning) {
             startAutoScanLoop()
         }
         return START_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        repositionOrbForCurrentScreen()
+        if (panelOpen) {
+            clampPanelLayout()
+            rebuildPanelControls()
+        }
+        if (mediaProjection != null && virtualDisplay != null) {
+            recreateOrResizeVirtualDisplay()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            stockfishBridge.suspend()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { unregisterReceiver(screenReceiver) }
         stopAutoScanLoop()
         teardownMediaProjection()
         detachAllOverlays()
+        stockfishBridge.destroy()
         worker.shutdownNow()
+    }
+
+    private fun getRealMetrics(): DisplayMetrics {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        return metrics
     }
 
     private fun setupMediaProjection(resultCode: Int, data: Intent) {
         teardownMediaProjection()
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = mgr.getMediaProjection(resultCode, data) ?: return
+        projection.registerCallback(projectionCallback, mainHandler)
         mediaProjection = projection
+        recreateOrResizeVirtualDisplay()
+    }
 
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
-        val w = (metrics.widthPixels / 2).coerceAtLeast(360)
-        val h = (metrics.heightPixels / 2).coerceAtLeast(640)
+    private fun recreateOrResizeVirtualDisplay() {
+        val projection = mediaProjection ?: return
+        val metrics = getRealMetrics()
+        val maxDim = max(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
+        val scale = min(1f, 960f / maxDim.toFloat())
+        val w = max(240, (metrics.widthPixels * scale).toInt())
+        val h = max(240, (metrics.heightPixels * scale).toInt())
         val dpi = metrics.densityDpi
 
-        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        val nextReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        val existingDisplay = virtualDisplay
+        if (existingDisplay != null) {
+            runCatching {
+                existingDisplay.resize(w, h, dpi)
+                existingDisplay.surface = nextReader.surface
+                imageReader?.close()
+                imageReader = nextReader
+                return
+            }
+        }
+
+        runCatching { virtualDisplay?.release() }
+        imageReader?.close()
+        imageReader = nextReader
         virtualDisplay = projection.createVirtualDisplay(
             "NexusBrawlVision",
             w,
             h,
             dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader!!.surface,
+            nextReader.surface,
             null,
             null
         )
     }
 
     private fun teardownMediaProjection() {
-        virtualDisplay?.release()
+        runCatching { virtualDisplay?.release() }
         virtualDisplay = null
-        imageReader?.close()
+        runCatching { imageReader?.close() }
         imageReader = null
-        mediaProjection?.stop()
+        runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
+        runCatching { mediaProjection?.stop() }
         mediaProjection = null
     }
 
@@ -199,13 +376,22 @@ class BrawlOverlayService : Service() {
     }
 
     private fun attachFloatingOrb() {
-        val dp = resources.displayMetrics.density
+        val metrics = getRealMetrics()
+        val dp = metrics.density
         val sizePx = (56 * dp).toInt()
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val screenW = metrics.widthPixels
+        val screenH = metrics.heightPixels
 
-        val initialX = if (state.buttonX >= 0) state.buttonX else screenW - sizePx - (18 * dp).toInt()
-        val initialY = if (state.buttonY >= 0) state.buttonY else (screenH * 0.62f).toInt()
+        val initialX = if (state.buttonXPercent >= 0f) {
+            (state.buttonXPercent * (screenW - sizePx)).toInt()
+        } else {
+            screenW - sizePx - (16 * dp).toInt()
+        }
+        val initialY = if (state.buttonYPercent >= 0f) {
+            (state.buttonYPercent * (screenH - sizePx)).toInt()
+        } else {
+            (screenH * 0.56f).toInt()
+        }
 
         val lp = WindowManager.LayoutParams(
             sizePx,
@@ -215,18 +401,16 @@ class BrawlOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = initialX.coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
-            y = initialY.coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
+            x = initialX.coerceIn(0, max(0, screenW - sizePx))
+            y = initialY.coerceIn(0, max(0, screenH - sizePx))
         }
 
         val orb = BrawlOrbView(this)
         orb.setScanning(state.scanning)
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-        var downRawX = 0f
-        var downRawY = 0f
-        var startX = 0
-        var startY = 0
+        var downRawX = 0f; var downRawY = 0f
+        var startX = 0; var startY = 0
         var moved = false
         var holdStart = 0L
 
@@ -246,18 +430,19 @@ class BrawlOverlayService : Service() {
         }
 
         orb.setOnTouchListener { _, event ->
+            val curMetrics = getRealMetrics()
+            val curW = max(0, curMetrics.widthPixels - sizePx)
+            val curH = max(0, curMetrics.heightPixels - sizePx)
+
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    startX = lp.x
-                    startY = lp.y
+                    downRawX = event.rawX; downRawY = event.rawY
+                    startX = lp.x; startY = lp.y
                     moved = false
                     holdStart = System.currentTimeMillis()
-                    mainHandler.postDelayed(holdRunnable, 220L)
+                    mainHandler.postDelayed(holdRunnable, 240L)
                     true
                 }
-
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
@@ -268,28 +453,26 @@ class BrawlOverlayService : Service() {
                         mainHandler.removeCallbacks(holdRunnable)
                     }
                     if (moved) {
-                        val maxW = (resources.displayMetrics.widthPixels - sizePx).coerceAtLeast(0)
-                        val maxH = (resources.displayMetrics.heightPixels - sizePx).coerceAtLeast(0)
-                        lp.x = (startX + dx.toInt()).coerceIn(0, maxW)
-                        lp.y = (startY + dy.toInt()).coerceIn(0, maxH)
+                        lp.x = (startX + dx.toInt()).coerceIn(0, curW)
+                        lp.y = (startY + dy.toInt()).coerceIn(0, curH)
                         windowManager.updateViewLayout(orb, lp)
                     }
                     true
                 }
-
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(holdRunnable)
                     orb.setHoldProgress(0f)
                     holdStart = 0L
                     if (moved) {
-                        state = state.copy(buttonX = lp.x, buttonY = lp.y)
-                        prefs.savePosition(lp.x, lp.y)
+                        val xp = if (curW > 0) lp.x.toFloat() / curW.toFloat() else 0.9f
+                        val yp = if (curH > 0) lp.y.toFloat() / curH.toFloat() else 0.56f
+                        state = state.copy(buttonXPercent = xp, buttonYPercent = yp)
+                        prefs.saveOrbPercent(xp, yp)
                     } else if (event.actionMasked == MotionEvent.ACTION_UP) {
                         toggleCompactPanel()
                     }
                     true
                 }
-
                 else -> false
             }
         }
@@ -299,19 +482,78 @@ class BrawlOverlayService : Service() {
         windowManager.addView(orb, lp)
     }
 
-    private fun toggleCompactPanel() {
-        if (panelOpen) {
-            minimizePanel()
+    private fun repositionOrbForCurrentScreen() {
+        val orb = orbView ?: return
+        val lp = orbParams ?: return
+        val metrics = getRealMetrics()
+        val sizePx = (56 * metrics.density).toInt()
+        val maxW = max(0, metrics.widthPixels - sizePx)
+        val maxH = max(0, metrics.heightPixels - sizePx)
+        if (state.buttonXPercent >= 0f && state.buttonYPercent >= 0f) {
+            lp.x = (state.buttonXPercent * maxW).toInt().coerceIn(0, maxW)
+            lp.y = (state.buttonYPercent * maxH).toInt().coerceIn(0, maxH)
         } else {
-            openCompactPanel()
+            lp.x = lp.x.coerceIn(0, maxW)
+            lp.y = lp.y.coerceIn(0, maxH)
         }
+        runCatching { windowManager.updateViewLayout(orb, lp) }
+    }
+
+    private fun showMiniToast(text: String) {
+        if (panelOpen || text.isEmpty()) return
+        dismissMiniToast()
+        val metrics = getRealMetrics()
+        val dp = metrics.density
+        val orbLp = orbParams ?: return
+
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 11.5f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 11 * dp
+                setColor(Color.argb(242, 6, 7, 16))
+                setStroke((1.2f * dp).toInt(), Color.argb(180, 168, 85, 247))
+            }
+            setOnClickListener {
+                dismissMiniToast()
+                openCompactPanel()
+            }
+        }
+
+        val onLeft = orbLp.x > metrics.widthPixels * 0.48f
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = if (onLeft) max(12, orbLp.x - (168 * dp).toInt()) else orbLp.x + (62 * dp).toInt()
+            y = (orbLp.y + (10 * dp).toInt()).coerceIn(12, max(12, metrics.heightPixels - (48 * dp).toInt()))
+        }
+        toastView = tv
+        runCatching { windowManager.addView(tv, lp) }
+        mainHandler.postDelayed({ dismissMiniToast() }, 2700L)
+    }
+
+    private fun dismissMiniToast() {
+        toastView?.let { runCatching { windowManager.removeView(it) } }
+        toastView = null
+    }
+
+    private fun toggleCompactPanel() {
+        if (panelOpen) minimizePanel() else openCompactPanel()
     }
 
     private fun openCompactPanel() {
         if (panelOpen) return
         panelOpen = true
+        dismissMiniToast()
 
-        // Outside-tap backdrop minimizes panel while preserving auto-scan
         val backdrop = View(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener { minimizePanel() }
@@ -326,190 +568,248 @@ class BrawlOverlayService : Service() {
         outsideDismissView = backdrop
         windowManager.addView(backdrop, backdropLp)
 
-        val dp = resources.displayMetrics.density
-        val panelWidth = (288 * dp).toInt().coerceAtMost((resources.displayMetrics.widthPixels * 0.92f).toInt())
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 18 * dp
-                setColor(Color.argb(242, 11, 8, 18))
-                setStroke((1.5f * dp).toInt(), Color.argb(170, 168, 85, 247))
-            }
-        }
+        val metrics = getRealMetrics()
+        val dp = metrics.density
+        val widthPx = min((state.panelWidthDp * dp).toInt(), (metrics.widthPixels * 0.94f).toInt())
+        val heightPx = min((state.panelHeightDp * dp).toInt(), (metrics.heightPixels * 0.78f).toInt())
 
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val container = FrameLayout(this)
         val lp = WindowManager.LayoutParams(
-            panelWidth,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            widthPx,
+            heightPx,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((screenW - panelWidth) / 2).coerceAtLeast((10 * dp).toInt())
-            y = (screenH * 0.56f).toInt().coerceAtLeast((40 * dp).toInt())
+            x = ((metrics.widthPixels - widthPx) / 2).coerceAtLeast(8)
+            y = ((metrics.heightPixels - heightPx) / 2).coerceAtLeast(16)
         }
 
-        panelView = container
+        panelContainer = container
         panelParams = lp
         windowManager.addView(container, lp)
         rebuildPanelControls()
     }
 
+    private fun clampPanelLayout() {
+        val lp = panelParams ?: return
+        val container = panelContainer ?: return
+        val metrics = getRealMetrics()
+        val dp = metrics.density
+        val minW = (280 * dp).toInt()
+        val minH = (340 * dp).toInt()
+        val maxW = (metrics.widthPixels * 0.95f).toInt()
+        val maxH = (metrics.heightPixels * 0.85f).toInt()
+        lp.width = lp.width.coerceIn(minW, max(minW, maxW))
+        lp.height = lp.height.coerceIn(minH, max(minH, maxH))
+        lp.x = lp.x.coerceIn(8, max(8, metrics.widthPixels - lp.width - 8))
+        lp.y = lp.y.coerceIn(8, max(8, metrics.heightPixels - lp.height - 8))
+        runCatching { windowManager.updateViewLayout(container, lp) }
+    }
+
     private fun minimizePanel() {
         if (!panelOpen) return
         panelOpen = false
-        panelView?.let { runCatching { windowManager.removeView(it) } }
+        panelContainer?.let { runCatching { windowManager.removeView(it) } }
         outsideDismissView?.let { runCatching { windowManager.removeView(it) } }
-        panelView = null
+        panelContainer = null
         outsideDismissView = null
         panelParams = null
     }
 
     private fun rebuildPanelControls() {
-        val root = panelView ?: return
-        root.removeAllViews()
-        val dp = resources.displayMetrics.density
-
-        // Header status only (NO minimize / delete / extra buttons)
-        val header = TextView(this).apply {
-            text = "BRAWL · $lastBoardStatus"
-            textSize = 11f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(Color.rgb(216, 180, 254))
-            setPadding(0, 0, 0, (10 * dp).toInt())
+        val container = panelContainer ?: return
+        val fpEval = BrawlFairPlayGuard.evaluate(
+            state = state,
+            hasMediaProjection = mediaProjection != null,
+            isManualFen = currentFen.isNotEmpty()
+        )
+        val badgeColor = when {
+            fpEval.locked -> Color.rgb(253, 230, 138)
+            state.scanning -> Color.rgb(216, 180, 254)
+            activeSuggestion != null -> Color.rgb(125, 211, 252)
+            else -> Color.rgb(148, 163, 184)
         }
-        root.addView(header)
-
-        // 1. WHICH PLAY?
-        root.addView(
-            makeControlButton(
-                label = "WHICH PLAY?",
-                value = when (state.whichPlay) {
-                    WhichPlay.WHICH_WHITE -> "WHITE"
-                    WhichPlay.WHICH_BLACK -> "BLACK"
-                    WhichPlay.AUTO_SIDE -> "AUTO"
-                }
-            ) {
-                val next = when (state.whichPlay) {
-                    WhichPlay.AUTO_SIDE -> WhichPlay.WHICH_WHITE
-                    WhichPlay.WHICH_WHITE -> WhichPlay.WHICH_BLACK
-                    WhichPlay.WHICH_BLACK -> WhichPlay.AUTO_SIDE
-                }
-                state = state.copy(whichPlay = next)
-                prefs.save(state)
-                lastPositionSig = null
-                rebuildPanelControls()
-            }
+        val ui = BrawlPanelViewHelper.PanelUiState(
+            state = state,
+            bots = bots,
+            activeTab = activeTab,
+            expandedDrawer = expandedDrawer,
+            statusBadge = if (fpEval.locked) "FAIR-PLAY LOCK" else lastBoardStatus,
+            statusColor = badgeColor,
+            statusMessage = statusMessage,
+            recognitionSource = recognitionSource,
+            currentFen = currentFen,
+            orientation = currentOrientation,
+            turn = currentTurn,
+            confidence = currentConfidence,
+            legalMovesCount = currentLegalMoves,
+            fenError = fenError,
+            suggestion = activeSuggestion,
+            fairPlay = fpEval
         )
-
-        // 2. SWITCH (Engine / Bot)
-        val activeBot = bots.firstOrNull { it.id == state.botId } ?: bots.first()
-        root.addView(
-            makeControlButton(
-                label = "SWITCH",
-                value = "${activeBot.name.uppercase()} (${activeBot.elo})"
-            ) {
-                val idx = bots.indexOfFirst { it.id == state.botId }
-                val nextBot = bots[(idx + 1).coerceAtLeast(0) % bots.size]
-                state = state.copy(botId = nextBot.id)
-                prefs.save(state)
-                lastPositionSig = null
-                rebuildPanelControls()
-            }
-        )
-
-        // 3. TIME LOOP
-        root.addView(
-            makeControlButton(
-                label = "TIME LOOP",
-                value = String.format("%.1fs", state.timeLoopMs / 1000f)
-            ) {
-                val intervals = longArrayOf(500L, 1000L, 1800L, 3000L)
-                val idx = intervals.indexOfFirst { it >= state.timeLoopMs }
-                val nextMs = intervals[(idx + 1).coerceAtLeast(0) % intervals.size]
-                state = state.copy(timeLoopMs = nextMs)
-                prefs.save(state)
-                rebuildPanelControls()
-            }
-        )
-
-        // 4. SCAN / STOP
-        root.addView(
-            makeControlButton(
-                label = if (state.scanning) "STOP" else "SCAN",
-                value = if (state.scanning) "ACTIVE" else "READY",
-                highlight = state.scanning
-            ) {
-                if (state.scanning) {
-                    stopAutoScanLoop()
-                } else {
-                    startAutoScanLoop()
-                }
-                orbView?.setScanning(state.scanning)
-                rebuildPanelControls()
-            }
-        )
+        BrawlPanelViewHelper.buildPanelContent(this, container, ui, this)
     }
 
-    private fun makeControlButton(
-        label: String,
-        value: String,
-        highlight: Boolean = false,
-        onClick: () -> Unit
-    ): LinearLayout {
-        val dp = resources.displayMetrics.density
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = (46 * dp).toInt()
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = (8 * dp).toInt()
+    // --- BrawlPanelViewHelper.Callbacks ---
+    override fun onMinimize() = minimizePanel()
+    override fun onDisableService() = deactivateCompletely()
+    override fun onSelectTab(tab: String) {
+        activeTab = tab
+        rebuildPanelControls()
+    }
+    override fun onToggleDrawer(drawer: String) {
+        expandedDrawer = drawer
+        rebuildPanelControls()
+    }
+    override fun onSelectWhichPlay(wp: WhichPlay) {
+        state = state.copy(whichPlay = wp)
+        prefs.save(state)
+        lastPositionSig = null
+        if (currentFen.isNotEmpty()) {
+            val parts = currentFen.split(Regex("\\s+")).toMutableList()
+            if (parts.size >= 4 && wp != WhichPlay.AUTO_SIDE) {
+                parts[1] = if (wp == WhichPlay.WHICH_BLACK) "b" else "w"
+                runManualAnalysis(parts.joinToString(" "))
+                return
             }
-            layoutParams = lp
-            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 11 * dp
-                setColor(
-                    if (highlight) Color.argb(235, 88, 28, 135)
-                    else Color.argb(225, 24, 16, 40)
-                )
-                setStroke(
-                    (1 * dp).toInt(),
-                    if (highlight) Color.rgb(192, 132, 252) else Color.argb(115, 139, 92, 246)
-                )
-            }
-
-            val leftText = TextView(this@BrawlOverlayService).apply {
-                text = label
-                textSize = 12f
-                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val rightText = TextView(this@BrawlOverlayService).apply {
-                text = value
-                textSize = 11f
-                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(Color.rgb(216, 180, 254))
-            }
-            addView(leftText)
-            addView(rightText)
-            setOnClickListener { onClick() }
         }
+        rebuildPanelControls()
+    }
+    override fun onToggleScan() {
+        if (state.scanning) stopAutoScanLoop() else startAutoScanLoop()
+        orbView?.setScanning(state.scanning)
+        updateNotification()
+        rebuildPanelControls()
+    }
+    override fun onAnalyzeOnce() {
+        captureAndAnalyzeOnce(forceRescan = true)
+    }
+    override fun onRunManualFen(fen: String) {
+        fenError = null
+        runManualAnalysis(fen)
+    }
+    override fun onRequestFenFocus(editText: EditText, focused: Boolean) {
+        val lp = panelParams ?: return
+        val container = panelContainer ?: return
+        lp.flags = if (focused) {
+            lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        runCatching { windowManager.updateViewLayout(container, lp) }
+        if (focused) editText.requestFocus()
+    }
+    override fun onSelectBot(botId: String) {
+        state = state.copy(botId = botId)
+        expandedDrawer = "none"
+        prefs.save(state)
+        lastPositionSig = null
+        if (currentFen.isNotEmpty()) analyzeValidFenAsync(currentFen, null)
+        else rebuildPanelControls()
+    }
+    override fun onSelectPersonality(personality: String) {
+        state = state.copy(personality = personality)
+        prefs.save(state)
+        lastPositionSig = null
+        if (currentFen.isNotEmpty()) analyzeValidFenAsync(currentFen, null)
+        else rebuildPanelControls()
+    }
+    override fun onSelectTimeLoop(ms: Long) {
+        state = state.copy(timeLoopMs = ms)
+        prefs.save(state)
+        rebuildPanelControls()
+    }
+    override fun onSelectFairPlayContext(ctx: String) {
+        state = state.copy(fairPlayContext = ctx)
+        prefs.save(state)
+        if (ctx == "pvp_live") {
+            activeSuggestion = null
+            lastBoardStatus = "FAIR-PLAY LOCK"
+            moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+        } else if (currentFen.isNotEmpty()) {
+            analyzeValidFenAsync(currentFen, activeBoard)
+        }
+        rebuildPanelControls()
+    }
+    override fun onToggleOverlayEnabled(enabled: Boolean) {
+        state = state.copy(overlayEnabled = enabled)
+        prefs.save(state)
+        moveOverlayView?.updateOverlay(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
+    }
+    override fun onChangeOverlayOpacity(opacity: Float) {
+        state = state.copy(overlayOpacity = opacity)
+        prefs.save(state)
+        moveOverlayView?.updateOverlay(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
+    }
+    override fun onToggleStrictFairPlay(strict: Boolean) {
+        state = state.copy(strictFairPlay = strict)
+        prefs.save(state)
+        rebuildPanelControls()
+    }
+    override fun onToggleServerFallback(enabled: Boolean) {
+        state = state.copy(serverFallbackEnabled = enabled)
+        prefs.save(state)
+        rebuildPanelControls()
+    }
+    override fun onPanelDrag(action: Int, rawX: Float, rawY: Float): Boolean {
+        val lp = panelParams ?: return false
+        val container = panelContainer ?: return false
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                dragStartX = rawX; dragStartY = rawY
+                dragOrigX = lp.x; dragOrigY = lp.y
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                lp.x = dragOrigX + (rawX - dragStartX).toInt()
+                lp.y = dragOrigY + (rawY - dragStartY).toInt()
+                clampPanelLayout()
+                return true
+            }
+        }
+        return false
+    }
+    override fun onPanelResize(action: Int, rawX: Float, rawY: Float): Boolean {
+        val lp = panelParams ?: return false
+        val metrics = getRealMetrics()
+        val dp = metrics.density
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                resizeStartX = rawX; resizeStartY = rawY
+                resizeOrigW = lp.width; resizeOrigH = lp.height
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                lp.width = resizeOrigW + (rawX - resizeStartX).toInt()
+                lp.height = resizeOrigH + (rawY - resizeStartY).toInt()
+                clampPanelLayout()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val wDp = (lp.width / dp).toInt()
+                val hDp = (lp.height / dp).toInt()
+                state = state.copy(panelWidthDp = wDp, panelHeightDp = hDp)
+                prefs.savePanelSize(wDp, hDp)
+                return true
+            }
+        }
+        return false
     }
 
     private fun startAutoScanLoop() {
+        val fp = BrawlFairPlayGuard.evaluate(state, mediaProjection != null, isManualFen = false)
+        if (fp.needsConsent) {
+            state = state.copy(scanning = false)
+            prefs.save(state)
+            lastBoardStatus = "CONSENT REQUIRED"
+            statusMessage = fp.reason ?: "Open NEXUS BRAWL app to grant Screen Capture permission."
+            return
+        }
         state = state.copy(scanning = true)
         prefs.save(state)
-        lastBoardStatus = if (mediaProjection == null) "GRANT CAPTURE" else "SCANNING"
+        lastBoardStatus = if (fp.locked) "FAIR-PLAY LOCK" else "SCANNING"
         if (!scanTimerRunning) {
             scanTimerRunning = true
             mainHandler.post(scanRunnable)
@@ -521,18 +821,108 @@ class BrawlOverlayService : Service() {
         prefs.save(state)
         scanTimerRunning = false
         mainHandler.removeCallbacks(scanRunnable)
+        stockfishBridge.stop()
+        stockfishBridge.suspend()
         activeSuggestion = null
         activeBoard = null
         lastPositionSig = null
         lastBoardStatus = "STANDBY"
-        moveOverlayView?.updateOverlay(null, null)
+        moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
     }
 
-    private fun captureAndAnalyzeOnce() {
-        val reader = imageReader ?: run {
-            lastBoardStatus = "CAPTURE REQUIRED"
+    private fun runManualAnalysis(rawFen: String) {
+        val v = BrawlChessCore.validateFen(rawFen)
+        if (!v.valid || v.fen == null) {
+            fenError = v.reason ?: "Invalid FEN string."
+            rebuildPanelControls()
             return
         }
+        fenError = null
+        currentFen = v.fen
+        currentTurn = v.turn
+        currentLegalMoves = v.legalMovesCount
+        currentConfidence = 100
+        recognitionSource = "Manual FEN"
+        activeBoard = null
+        moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+        analyzeValidFenAsync(v.fen, null)
+    }
+
+    private fun analyzeValidFenAsync(fen: String, board: DetectedBoard?) {
+        val fp = BrawlFairPlayGuard.evaluate(
+            state = state,
+            hasMediaProjection = mediaProjection != null,
+            isManualFen = board == null
+        )
+        if (fp.locked) {
+            activeSuggestion = null
+            lastBoardStatus = "FAIR-PLAY LOCK"
+            statusMessage = fp.reason ?: "Paused under Fair-Play."
+            moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+            if (panelOpen) rebuildPanelControls()
+            return
+        }
+
+        val bot = bots.firstOrNull { it.id == state.botId } ?: bots.first()
+        val sig = "$fen|${bot.id}|${state.personality}"
+        lastPositionSig = sig
+        lastBoardStatus = "ANALYZING"
+        if (panelOpen) rebuildPanelControls()
+
+        worker.execute {
+            var suggestion = stockfishBridge.analyzeBlocking(
+                fen = fen,
+                bot = bot,
+                personality = state.personality,
+                movetimeMs = (state.timeLoopMs - 140L).coerceIn(300L, 2500L)
+            )
+            if (suggestion == null && state.serverFallbackEnabled) {
+                val sideHint = when (state.whichPlay) {
+                    WhichPlay.WHICH_WHITE -> "white"
+                    WhichPlay.WHICH_BLACK -> "black"
+                    WhichPlay.AUTO_SIDE -> "auto"
+                }
+                suggestion = apiClient.requestSuggestion(
+                    baseUrl = state.serverUrl,
+                    fen = fen,
+                    botId = bot.id,
+                    personality = state.personality,
+                    sideHint = sideHint
+                )
+            }
+
+            mainHandler.post {
+                activeBoard = board
+                activeSuggestion = suggestion
+                lastBoardStatus = if (suggestion != null) {
+                    "LOCKED · ${suggestion.san}"
+                } else {
+                    "NO MOVE"
+                }
+                if (suggestion != null) {
+                    statusMessage = suggestion.explanation
+                    val toastKey = "$fen|${suggestion.uci}|${bot.id}"
+                    if (!panelOpen && toastKey != lastToastSig) {
+                        lastToastSig = toastKey
+                        showMiniToast("${suggestion.san}  ${suggestion.from}→${suggestion.to}  ${suggestion.evaluationText}")
+                    }
+                }
+                moveOverlayView?.updateOverlay(board, suggestion, state.overlayEnabled, state.overlayOpacity)
+                if (panelOpen) rebuildPanelControls()
+            }
+        }
+    }
+
+    private fun captureAndAnalyzeOnce(forceRescan: Boolean) {
+        val fp = BrawlFairPlayGuard.evaluate(state, mediaProjection != null, isManualFen = false)
+        if (!fp.allowed) {
+            lastBoardStatus = if (fp.locked) "FAIR-PLAY LOCK" else "CONSENT REQUIRED"
+            statusMessage = fp.reason ?: "Capture paused."
+            moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+            if (panelOpen) rebuildPanelControls()
+            return
+        }
+        val reader = imageReader ?: return
         val image = reader.acquireLatestImage() ?: return
         try {
             val plane = image.planes[0]
@@ -549,21 +939,22 @@ class BrawlOverlayService : Service() {
             val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
             rawBitmap.recycle()
 
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
+            val metrics = getRealMetrics()
             val scaleX = metrics.widthPixels.toFloat() / cropped.width.toFloat()
             val scaleY = metrics.heightPixels.toFloat() / cropped.height.toFloat()
 
             worker.execute {
-                val detected = BrawlBoardVision.detectBoard(cropped, state.whichPlay)
+                val res = BrawlBoardVision.detectBoard(cropped, state.whichPlay)
                 cropped.recycle()
-                if (detected == null) {
+                val detected = res.board
+                if (!res.found || detected == null) {
                     mainHandler.post {
-                        lastBoardStatus = "BOARD NOT FOUND"
+                        lastBoardStatus = if (res.found) "UNCERTAIN" else "NO BOARD"
+                        statusMessage = res.reason ?: "No chessboard detected on screen."
+                        currentConfidence = res.confidence
                         activeSuggestion = null
                         activeBoard = null
-                        moveOverlayView?.updateOverlay(null, null)
+                        moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
                         if (panelOpen) rebuildPanelControls()
                     }
                     return@execute
@@ -576,50 +967,37 @@ class BrawlOverlayService : Service() {
                     detected.bounds.bottom * scaleY
                 )
                 val scaledBoard = detected.copy(bounds = screenBounds)
-
-                if (scaledBoard.positionSignature == lastPositionSig && activeSuggestion != null) {
+                val fullSig = "${scaledBoard.positionSignature}|${state.botId}|${state.personality}"
+                if (!forceRescan && fullSig == lastPositionSig && activeSuggestion != null) {
                     mainHandler.post {
                         activeBoard = scaledBoard
-                        moveOverlayView?.updateOverlay(scaledBoard, activeSuggestion)
+                        moveOverlayView?.updateOverlay(scaledBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
                     }
                     return@execute
                 }
 
-                lastPositionSig = scaledBoard.positionSignature
-                val sideHint = when (state.whichPlay) {
-                    WhichPlay.WHICH_WHITE -> "white"
-                    WhichPlay.WHICH_BLACK -> "black"
-                    WhichPlay.AUTO_SIDE -> "auto"
-                }
-                val suggestion = apiClient.requestSuggestion(
-                    baseUrl = state.serverUrl,
-                    fen = scaledBoard.fen,
-                    botId = state.botId,
-                    sideHint = sideHint
-                )
                 mainHandler.post {
-                    activeBoard = scaledBoard
-                    activeSuggestion = suggestion
-                    lastBoardStatus = if (suggestion != null) {
-                        "LOCKED · ${suggestion.san.ifEmpty { suggestion.uci }}"
-                    } else {
-                        "BOARD LOCKED"
-                    }
-                    moveOverlayView?.updateOverlay(scaledBoard, suggestion)
-                    if (panelOpen) rebuildPanelControls()
+                    recognitionSource = "On-Device Screen Vision"
+                    currentFen = scaledBoard.fen
+                    currentOrientation = scaledBoard.orientation
+                    currentTurn = scaledBoard.turn
+                    currentConfidence = scaledBoard.confidence
+                    currentLegalMoves = scaledBoard.legalMovesCount
+                    analyzeValidFenAsync(scaledBoard.fen, scaledBoard)
                 }
             }
         } catch (_: Exception) {
+            // ignore transient frame read errors
+        } finally {
             image.close()
-            return
         }
-        image.close()
     }
 
     private fun deactivateCompletely() {
         stopAutoScanLoop()
         state = state.copy(active = false, scanning = false)
         prefs.save(state)
+        dismissMiniToast()
         detachAllOverlays()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -654,22 +1032,32 @@ class BrawlOverlayService : Service() {
         }
     }
 
+    private fun updateNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIF_ID, buildNotification())
+    }
+
     private fun buildNotification(): Notification {
-        val disableIntent = Intent(this, BrawlOverlayService::class.java).apply {
-            action = ACTION_DISABLE
-        }
+        val openIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_OPEN_PANEL }
+        val openPi = PendingIntent.getService(
+            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val scanIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_TOGGLE_SCAN }
+        val scanPi = PendingIntent.getService(
+            this, 1, scanIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val disableIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_DISABLE }
         val disablePi = PendingIntent.getService(
-            this,
-            1,
-            disableIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this, 2, disableIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle("NEXUS BRAWL Active")
-            .setContentText("Floating assistant ready over Chrome & Chess.com")
+            .setContentText(if (state.scanning) "Auto-scan active · Tap to open panel" else "Floating orb ready over apps")
+            .setContentIntent(openPi)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable BRAWL", disablePi)
+            .addAction(android.R.drawable.ic_media_play, if (state.scanning) "Pause" else "Scan", scanPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable", disablePi)
             .build()
     }
 }
@@ -677,35 +1065,71 @@ class BrawlOverlayService : Service() {
 private class BrawlOrbView(context: Context) : View(context) {
     private var scanning = false
     private var holdProgress = 0f
+    private var orbitDeg = 0f
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3f
-        color = Color.rgb(168, 85, 247)
+        strokeWidth = 3.5f
     }
-    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5.5f
+        strokeWidth = 4f
+        strokeCap = Paint.Cap.ROUND
+        color = Color.rgb(56, 189, 248)
+    }
+    private val glyphBluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        color = Color.rgb(245, 243, 255)
+        color = Color.rgb(125, 211, 252)
+    }
+    private val glyphVioletPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.rgb(192, 132, 252)
+    }
+    private val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.6f
+        strokeCap = Paint.Cap.ROUND
+        color = Color.rgb(248, 250, 252)
     }
     private val holdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 5f
         strokeCap = Paint.Cap.ROUND
-        color = Color.rgb(239, 68, 68)
+        color = Color.rgb(251, 113, 133)
+    }
+
+    private val animTick = object : Runnable {
+        override fun run() {
+            if (!scanning) return
+            orbitDeg = (orbitDeg + 10f) % 360f
+            invalidate()
+            postDelayed(this, 32L)
+        }
     }
 
     fun setScanning(value: Boolean) {
+        if (scanning == value) return
         scanning = value
+        removeCallbacks(animTick)
+        if (scanning) post(animTick)
         invalidate()
     }
 
     fun setHoldProgress(progress: Float) {
         holdProgress = progress.coerceIn(0f, 1f)
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        removeCallbacks(animTick)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -716,29 +1140,40 @@ private class BrawlOrbView(context: Context) : View(context) {
 
         bgPaint.shader = RadialGradient(
             cx - r * 0.25f,
-            cy - r * 0.3f,
+            cy - r * 0.28f,
             r * 1.15f,
             intArrayOf(
-                if (scanning) Color.rgb(109, 40, 217) else Color.rgb(46, 16, 101),
-                Color.rgb(12, 8, 22),
-                Color.rgb(4, 3, 9)
+                if (scanning) Color.rgb(76, 29, 149) else Color.rgb(28, 20, 62),
+                Color.rgb(9, 10, 22),
+                Color.rgb(4, 4, 10)
             ),
-            floatArrayOf(0f, 0.58f, 1f),
+            floatArrayOf(0f, 0.56f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, bgPaint)
 
-        ringPaint.color = if (scanning) Color.rgb(216, 180, 254) else Color.rgb(147, 51, 234)
+        ringPaint.color = if (scanning) Color.rgb(216, 180, 254) else Color.rgb(124, 58, 237)
         canvas.drawCircle(cx, cy, r - 1.5f, ringPaint)
 
-        val d = r * 0.42f
-        val path = Path().apply {
-            moveTo(cx - d * 0.72f, cy + d * 0.75f)
-            lineTo(cx - d * 0.72f, cy - d * 0.75f)
-            lineTo(cx + d * 0.72f, cy + d * 0.75f)
-            lineTo(cx + d * 0.72f, cy - d * 0.75f)
+        val d = r * 0.44f
+        val leftPath = Path().apply {
+            moveTo(cx - d * 0.72f, cy + d * 0.78f)
+            lineTo(cx - d * 0.72f, cy - d * 0.78f)
+            lineTo(cx, cy + d * 0.1f)
         }
-        canvas.drawPath(path, glyphPaint)
+        val rightPath = Path().apply {
+            moveTo(cx + d * 0.72f, cy - d * 0.78f)
+            lineTo(cx + d * 0.72f, cy + d * 0.78f)
+            lineTo(cx, cy - d * 0.1f)
+        }
+        canvas.drawPath(leftPath, glyphBluePaint)
+        canvas.drawPath(rightPath, glyphVioletPaint)
+        canvas.drawLine(cx - d * 0.9f, cy + d * 0.28f, cx + d * 0.9f, cy - d * 0.28f, slashPaint)
+
+        if (scanning && holdProgress <= 0.01f) {
+            val arcRect = RectF(3f, 3f, width - 3f, height - 3f)
+            canvas.drawArc(arcRect, orbitDeg, 72f, false, orbitPaint)
+        }
 
         if (holdProgress > 0.01f) {
             val arcRect = RectF(4f, 4f, width - 4f, height - 4f)
@@ -750,73 +1185,104 @@ private class BrawlOrbView(context: Context) : View(context) {
 private class PurpleMoveOverlayView(context: Context) : View(context) {
     private var board: DetectedBoard? = null
     private var suggestion: BrawlSuggestion? = null
+    private var enabledFlag = true
+    private var opacity = 0.92f
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 4f
-        color = Color.argb(145, 168, 85, 247)
     }
-    private val squarePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.argb(95, 168, 85, 247)
-    }
-    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val originFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val originStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 11f
+        strokeWidth = 4.5f
+    }
+    private val destFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val destStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f
+    }
+    private val reticlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(230, 192, 132, 252)
     }
-    private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.rgb(216, 180, 254)
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 10f
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(18f, 12f), 0f)
     }
+    private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    fun updateOverlay(detectedBoard: DetectedBoard?, move: BrawlSuggestion?) {
+    fun updateOverlay(
+        detectedBoard: DetectedBoard?,
+        move: BrawlSuggestion?,
+        enabled: Boolean,
+        overlayOpacity: Float
+    ) {
         board = detectedBoard
         suggestion = move
+        enabledFlag = enabled
+        opacity = overlayOpacity.coerceIn(0.25f, 1.0f)
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (!enabledFlag) return
         val b = board ?: return
+        val a = (opacity * 255).toInt().coerceIn(40, 255)
+
+        borderPaint.color = Color.argb((a * 0.55f).toInt(), 168, 85, 247)
         canvas.drawRect(b.bounds, borderPaint)
 
         val move = suggestion ?: return
-        val fromCenter = squareRect(b, move.from) ?: return
-        val toCenter = squareRect(b, move.to) ?: return
+        val fromRect = squareRect(b, move.from) ?: return
+        val toRect = squareRect(b, move.to) ?: return
 
-        canvas.drawRect(fromCenter, squarePaint)
-        canvas.drawRect(toCenter, squarePaint)
-
-        val x1 = fromCenter.centerX()
-        val y1 = fromCenter.centerY()
-        val x2 = toCenter.centerX()
-        val y2 = toCenter.centerY()
-
-        arrowPaint.shader = LinearGradient(
+        // Layer 1: Light purple travel arrow
+        val x1 = fromRect.centerX()
+        val y1 = fromRect.centerY()
+        val x2 = toRect.centerX()
+        val y2 = toRect.centerY()
+        trailPaint.shader = LinearGradient(
             x1, y1, x2, y2,
-            Color.argb(215, 139, 92, 246),
-            Color.argb(245, 216, 180, 254),
+            Color.argb((a * 0.78f).toInt(), 192, 132, 252),
+            Color.argb(a, 243, 232, 255),
             Shader.TileMode.CLAMP
         )
-        canvas.drawLine(x1, y1, x2, y2, arrowPaint)
+        canvas.drawLine(x1, y1, x2, y2, trailPaint)
 
         val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
-        val headLen = b.bounds.width() / 22f
+        val headLen = b.bounds.width() / 20f
+        headPaint.color = Color.argb(a, 243, 232, 255)
         val headPath = Path().apply {
             moveTo(x2, y2)
-            lineTo(
-                (x2 - headLen * cos(angle - Math.PI / 6)).toFloat(),
-                (y2 - headLen * sin(angle - Math.PI / 6)).toFloat()
-            )
-            lineTo(
-                (x2 - headLen * cos(angle + Math.PI / 6)).toFloat(),
-                (y2 - headLen * sin(angle + Math.PI / 6)).toFloat()
-            )
+            lineTo((x2 - headLen * cos(angle - Math.PI / 6)).toFloat(), (y2 - headLen * sin(angle - Math.PI / 6)).toFloat())
+            lineTo((x2 - headLen * cos(angle + Math.PI / 6)).toFloat(), (y2 - headLen * sin(angle + Math.PI / 6)).toFloat())
             close()
         }
         canvas.drawPath(headPath, headPaint)
+
+        // Layer 2: Dark purple exact origin square + electric blue corner reticles
+        originFillPaint.color = Color.argb((a * 0.56f).toInt(), 88, 28, 135)
+        originStrokePaint.color = Color.argb(a, 147, 51, 234)
+        canvas.drawRoundRect(fromRect, 10f, 10f, originFillPaint)
+        canvas.drawRoundRect(fromRect, 10f, 10f, originStrokePaint)
+
+        reticlePaint.color = Color.argb(a, 56, 189, 248)
+        val cl = fromRect.width() * 0.24f
+        canvas.drawLine(fromRect.left, fromRect.top + cl, fromRect.left, fromRect.top, reticlePaint)
+        canvas.drawLine(fromRect.left, fromRect.top, fromRect.left + cl, fromRect.top, reticlePaint)
+        canvas.drawLine(fromRect.right - cl, fromRect.top, fromRect.right, fromRect.top, reticlePaint)
+        canvas.drawLine(fromRect.right, fromRect.top, fromRect.right, fromRect.top + cl, reticlePaint)
+
+        // Layer 3: Luminous purple destination square
+        destFillPaint.color = Color.argb((a * 0.52f).toInt(), 192, 132, 252)
+        destStrokePaint.color = Color.argb(a, 233, 213, 255)
+        canvas.drawRoundRect(toRect, 12f, 12f, destFillPaint)
+        canvas.drawRoundRect(toRect, 12f, 12f, destStrokePaint)
     }
 
     private fun squareRect(b: DetectedBoard, sq: String): RectF? {

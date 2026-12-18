@@ -1,0 +1,70 @@
+name: NexusBrawl
+options:
+  bundleIdPrefix: com.nexus.brawl
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  NexusBrawl:
+    type: application
+    platform: iOS
+    sources:
+      - NexusBrawlApp.swift
+      - ContentView.swift
+      - PiPMoveCoordinator.swift
+      - BrawlChessCore.swift
+    resources:
+      - path: SafariWebExtension
+        type: folder
+    info:
+      path: Info.plist
+    entitlements:
+      path: NexusBrawl.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.nexus.brawl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nexus.brawl
+        MARKETING_VERSION: "2.2.0"
+    dependencies:
+      - target: NexusBrawlSafariExtension
+      - target: NexusBrawlBroadcastUpload
+
+  NexusBrawlSafariExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - SafariWebExtensionHandler.swift
+    resources:
+      - path: SafariWebExtension
+        type: folder
+    entitlements:
+      path: SafariExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.nexus.brawl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nexus.brawl.SafariExtension
+        INFOPLIST_KEY_NSExtensionPointIdentifier: com.apple.Safari.web-extension
+        INFOPLIST_KEY_NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+
+  NexusBrawlBroadcastUpload:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ReplayKitBroadcastHandler.swift
+      - BrawlBoardVisionIOS.swift
+      - BrawlChessCore.swift
+    resources:
+      - path: SafariWebExtension/bots.json
+    entitlements:
+      path: BroadcastUpload.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.nexus.brawl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nexus.brawl.BroadcastUpload
+        INFOPLIST_KEY_NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+        INFOPLIST_KEY_NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ReplayKitBroadcastHandler

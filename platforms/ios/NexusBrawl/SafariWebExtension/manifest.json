@@ -23,7 +23,7 @@
         "https://lichess.org/*",
         "http://localhost:3000/*"
       ],
-      "js": ["content.js"],
+      "js": ["sharedCore.js", "fairPlayGuard.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
     }

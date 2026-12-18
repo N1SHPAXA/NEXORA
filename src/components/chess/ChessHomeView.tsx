@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Bot,
@@ -51,6 +51,40 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
   const finalBoss = useMemo(() => getFinalBossBot(), []);
   const heroRef = useRef<HTMLElement | null>(null);
   const heroRafRef = useRef<number | null>(null);
+  const [downloadMeta, setDownloadMeta] = useState<{
+    installerSizeBytes: number;
+    portableSizeBytes: number;
+    installerAvailable: boolean;
+    portableAvailable: boolean;
+  }>({
+    installerSizeBytes: 120641790,
+    portableSizeBytes: 120595837,
+    installerAvailable: true,
+    portableAvailable: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/brawl/platforms')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.downloads) return;
+        setDownloadMeta({
+          installerSizeBytes: Number(data.downloads.windowsInstaller?.sizeBytes) || 0,
+          portableSizeBytes: Number(data.downloads.windowsPortable?.sizeBytes) || 0,
+          installerAvailable: Boolean(data.downloads.windowsInstaller?.available),
+          portableAvailable: Boolean(data.downloads.windowsPortable?.available),
+        });
+      })
+      .catch(() => {
+        // retain static verified fallback metadata
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
   function handleHeroPointerMove(e: React.PointerEvent<HTMLElement>) {
     if (e.pointerType !== 'mouse' || !heroRef.current) return;
@@ -455,20 +489,20 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
         })}
       </section>
 
-      {/* BRAWL Universal Cross-Platform Companion Packs */}
-      <section className="rounded-3xl border border-violet-500/25 bg-[#090712] p-5 sm:p-6 space-y-4">
+      {/* BRAWL Standalone Downloads Section */}
+      <section id="brawl-downloads" className="rounded-3xl border border-violet-500/25 bg-[#090712] p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-wider text-violet-300">
-              <span>BRAWL UNIVERSAL</span>
+              <span>DOWNLOADS</span>
               <span className="text-slate-600">·</span>
-              <span>CROSS-APPLICATION ENGINE</span>
+              <span>STANDALONE BRAWL APPS</span>
             </div>
             <h2 className="mt-1 font-display text-lg sm:text-xl font-bold text-white">
-              Deploy BRAWL Across Android, iPhone &amp; iPad, Windows, and Browsers
+              Download NEXUS BRAWL for Windows, Android, iOS &amp; Browsers
             </h2>
             <p className="mt-1 text-xs text-slate-400 max-w-3xl">
-              Drag the circular 3D BRAWL logo anywhere on screen. Android uses system overlay + foreground capture over Chess.com and Chrome; Windows uses an always-on-top click-through overlay; iPhone &amp; iPad operate within iOS limits via Safari Web Extension, built-in browser, and ReplayKit PiP.
+              Windows builds bundle the local Stockfish 17.1 WASM engine, 25 NEXUS bot profiles, and shared chess core—running completely independently without Node.js or an open browser.
             </p>
           </div>
           <button
@@ -488,29 +522,79 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
           </button>
         </div>
 
+        {/* Primary Finished Windows Executables */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <a
+            href="/api/brawl/download/windows-installer.exe"
+            download="NEXUS-BRAWL-Setup-2.3.0-x64.exe"
+            className="group min-h-[68px] rounded-2xl border border-violet-400/40 bg-gradient-to-r from-violet-600/20 via-[#120E24] to-sky-500/15 hover:border-violet-300 px-4 py-4 flex items-center justify-between gap-3 transition-colors"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-violet-500/20 border border-violet-400/30 flex items-center justify-center shrink-0">
+                <Laptop className="h-5 w-5 text-violet-200" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-white truncate">
+                  Download for Windows (.exe Installer)
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEXUS-BRAWL-Setup-2.3.0-x64.exe ·{' '}
+                  {downloadMeta.installerAvailable ? formatMb(downloadMeta.installerSizeBytes) : 'Unavailable'}{' '}
+                  · Start Menu &amp; Uninstaller
+                </div>
+              </div>
+            </div>
+            <Download className="h-5 w-5 text-violet-200 group-hover:text-white shrink-0" />
+          </a>
+
+          <a
+            href="/api/brawl/download/windows-portable.exe"
+            download="NEXUS-BRAWL-Portable-2.3.0-x64.exe"
+            className="group min-h-[68px] rounded-2xl border border-cyan-400/30 bg-[#100D1D] hover:border-cyan-300/60 px-4 py-4 flex items-center justify-between gap-3 transition-colors"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-cyan-500/15 border border-cyan-400/25 flex items-center justify-center shrink-0">
+                <Laptop className="h-5 w-5 text-cyan-200" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-white truncate">
+                  Windows Portable (.exe)
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  NEXUS-BRAWL-Portable-2.3.0-x64.exe ·{' '}
+                  {downloadMeta.portableAvailable ? formatMb(downloadMeta.portableSizeBytes) : 'Unavailable'}{' '}
+                  · Standalone No-Install Launch
+                </div>
+              </div>
+            </div>
+            <Download className="h-5 w-5 text-cyan-200 group-hover:text-white shrink-0" />
+          </a>
+        </div>
+
+        {/* Source Kits & Browser Extension */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             {
-              title: 'Browser Extension',
+              title: 'Browser Extension (.zip)',
               meta: 'Chrome · Edge · Chess.com',
               href: '/api/brawl/extension-bundle.zip',
               icon: Globe,
             },
             {
-              title: 'Android Overlay App',
-              meta: 'Kotlin · SYSTEM_ALERT_WINDOW',
+              title: 'Android Studio Project (.zip)',
+              meta: 'Kotlin Source · Build APK with SDK 34',
               href: '/api/brawl/android-bundle.zip',
               icon: Smartphone,
             },
             {
-              title: 'iPhone & iPad Kit',
-              meta: 'Safari Extension · ReplayKit PiP',
+              title: 'iPhone & iPad Kit (.zip)',
+              meta: 'XcodeGen Source · Safari & PiP',
               href: '/api/brawl/ios-bundle.zip',
               icon: Smartphone,
             },
             {
-              title: 'Windows Desktop',
-              meta: 'Transparent Click-Through App',
+              title: 'Windows Source Kit (.zip)',
+              meta: 'Electron Source · Developers',
               href: '/api/brawl/windows-bundle.zip',
               icon: Laptop,
             },
@@ -535,6 +619,10 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
             );
           })}
         </div>
+
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Note: Android APK and iOS IPA packages require Android Studio (JDK 17 + Android SDK API 34) or macOS Xcode respectively, as mobile SDK compilers are not available on this Linux server. Both Windows x64 executables above are pre-built and ready to run directly.
+        </p>
       </section>
     </div>
   );
