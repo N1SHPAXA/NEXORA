@@ -1051,7 +1051,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             this, 2, disableIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setSmallIcon(R.drawable.ic_stat_nexus_brawl)
             .setContentTitle("NEXUS BRAWL Active")
             .setContentText(if (state.scanning) "Auto-scan active · Tap to open panel" else "Floating orb ready over apps")
             .setContentIntent(openPi)

@@ -2605,91 +2605,7 @@ app.get('/api/chess/openings/stats', (req, res) => {
   });
 });
 
-// ---------------- NEXUS BRAWL ASSISTANT & EXTENSION BUNDLE ----------------
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32Buf(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, 'utf8');
-    const crc = crc32Buf(entry.data);
-    const size = entry.data.length;
-
-    const localHdr = Buffer.alloc(30 + nameBuf.length);
-    localHdr.writeUInt32LE(0x04034b50, 0);
-    localHdr.writeUInt16LE(20, 4);
-    localHdr.writeUInt16LE(0, 6);
-    localHdr.writeUInt16LE(0, 8);
-    localHdr.writeUInt16LE(0, 10);
-    localHdr.writeUInt16LE(0x5421, 12);
-    localHdr.writeUInt32LE(crc, 14);
-    localHdr.writeUInt32LE(size, 18);
-    localHdr.writeUInt32LE(size, 22);
-    localHdr.writeUInt16LE(nameBuf.length, 26);
-    localHdr.writeUInt16LE(0, 28);
-    nameBuf.copy(localHdr, 30);
-
-    localParts.push(localHdr, entry.data);
-
-    const centralHdr = Buffer.alloc(46 + nameBuf.length);
-    centralHdr.writeUInt32LE(0x02014b50, 0);
-    centralHdr.writeUInt16LE(20, 4);
-    centralHdr.writeUInt16LE(20, 6);
-    centralHdr.writeUInt16LE(0, 8);
-    centralHdr.writeUInt16LE(0, 10);
-    centralHdr.writeUInt16LE(0, 12);
-    centralHdr.writeUInt16LE(0x5421, 14);
-    centralHdr.writeUInt32LE(crc, 16);
-    centralHdr.writeUInt32LE(size, 20);
-    centralHdr.writeUInt32LE(size, 24);
-    centralHdr.writeUInt16LE(nameBuf.length, 28);
-    centralHdr.writeUInt16LE(0, 30);
-    centralHdr.writeUInt16LE(0, 32);
-    centralHdr.writeUInt16LE(0, 34);
-    centralHdr.writeUInt16LE(0, 36);
-    centralHdr.writeUInt32LE(0, 38);
-    centralHdr.writeUInt32LE(offset, 42);
-    nameBuf.copy(centralHdr, 46);
-
-    centralParts.push(centralHdr);
-    offset += localHdr.length + size;
-  }
-
-  const centralDir = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralDir.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, centralDir, eocd]);
-}
+// ---------------- NEXUS BRAWL ASSISTANT & ANDROID APK RELEASE ----------------
 
 app.get('/api/chess/brawl/bots', (_req, res) => {
   res.json({ bots: OFFICIAL_NEXUS_BOT_SPECS });
@@ -2874,237 +2790,340 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
   }
 });
 
-function collectDirectoryFilesForZip(
-  baseDir: string,
-  zipRoot: string,
-  options?: { skipBuildDir?: boolean }
-): Array<{ name: string; data: Buffer }> {
-  const skipBuildDir = options?.skipBuildDir !== false;
-  const out: Array<{ name: string; data: Buffer }> = [];
-  const walk = (dir: string, relPrefix: string) => {
-    const entries = fs.readdirSync(dir).sort();
-    for (const entry of entries) {
-      if (
-        entry === 'node_modules' ||
-        entry === '.git' ||
-        entry === '.gradle' ||
-        entry === 'dist' ||
-        (skipBuildDir && entry === 'build')
-      ) {
-        continue;
-      }
-      const fullPath = path.join(dir, entry);
-      const stat = fs.statSync(fullPath);
-      const relPath = relPrefix ? `${relPrefix}/${entry}` : entry;
-      if (stat.isDirectory()) {
-        walk(fullPath, relPath);
-      } else if (stat.isFile()) {
-        out.push({
-          name: `${zipRoot}/${relPath}`.replace(/\\/g, '/'),
-          data: fs.readFileSync(fullPath),
-        });
-      }
-    }
-  };
-  if (fs.existsSync(baseDir)) {
-    walk(baseDir, '');
-  }
-  return out;
+const ANDROID_APP_ID = 'com.nexus.brawl';
+const ANDROID_DEFAULT_VERSION = '2.3.0';
+const ANDROID_DEFAULT_VERSION_CODE = 230;
+const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
+const ANDROID_APK_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface AndroidApkReleaseInfo {
+  available: boolean;
+  source: 'local' | 'github-release' | 'configured-url' | 'none';
+  appName: string;
+  packageId: string;
+  version: string;
+  versionCode: number;
+  filename: string;
+  sizeBytes: number;
+  sha256: string | null;
+  certSha256: string | null;
+  minSdk: number;
+  minAndroid: string;
+  publishedAt: string | null;
+  downloadUrl: string | null;
+  directAssetUrl: string | null;
+  releaseUrl: string | null;
+  workflowUrl: string;
+  githubRepo: string;
+  localFilePath: string | null;
+  reason: string | null;
 }
 
-const WINDOWS_DOWNLOAD_FILES = {
-  installer: 'NEXUS-BRAWL-Setup-2.3.0-x64.exe',
-  portable: 'NEXUS-BRAWL-Portable-2.3.0-x64.exe',
-} as const;
+const localApkShaCache = new Map<string, { sig: string; sha256: string }>();
+let remoteApkCache: { key: string; fetchedAt: number; info: AndroidApkReleaseInfo } | null = null;
 
-function getWindowsExecutableMeta(kind: keyof typeof WINDOWS_DOWNLOAD_FILES) {
-  const filename = WINDOWS_DOWNLOAD_FILES[kind];
-  const filePath = path.resolve(ROOT_DIR, 'downloads/windows', filename);
-  if (!fs.existsSync(filePath)) {
-    return { available: false, filename, filePath, sizeBytes: 0 };
+function sanitizeGithubRepo(raw: string): string {
+  const cleaned = raw.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleaned) ? cleaned : ANDROID_DEFAULT_GITHUB_REPO;
+}
+
+function getSafeConfiguredApkUrl(): string | null {
+  const raw = String(process.env.NEXUS_BRAWL_APK_URL || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return null;
+    if (!parsed.pathname.toLowerCase().endsWith('.apk')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
   }
+}
+
+function getLocalAndroidApkInfo(githubRepo: string): AndroidApkReleaseInfo | null {
+  const androidDownloadsDir = path.resolve(ROOT_DIR, 'downloads/android');
+  if (!fs.existsSync(androidDownloadsDir)) return null;
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(androidDownloadsDir).filter((f) => f.toLowerCase().endsWith('.apk'));
+  } catch {
+    return null;
+  }
+  if (!entries.length) return null;
+  entries.sort((a, b) => {
+    const sa = fs.statSync(path.join(androidDownloadsDir, a)).mtimeMs;
+    const sb = fs.statSync(path.join(androidDownloadsDir, b)).mtimeMs;
+    return sb - sa;
+  });
+  const filename = entries[0];
+  const filePath = path.join(androidDownloadsDir, filename);
   try {
     const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size <= 0) {
-      return { available: false, filename, filePath, sizeBytes: 0 };
+    if (!stat.isFile() || stat.size < 1024) return null;
+    const sig = `${stat.size}:${stat.mtimeMs}`;
+    let sha256 = localApkShaCache.get(filePath)?.sig === sig ? localApkShaCache.get(filePath)!.sha256 : '';
+    if (!sha256) {
+      const hash = crypto.createHash('sha256');
+      hash.update(fs.readFileSync(filePath));
+      sha256 = hash.digest('hex');
+      localApkShaCache.set(filePath, { sig, sha256 });
     }
-    return { available: true, filename, filePath, sizeBytes: stat.size };
+    let meta: Partial<{ version: string; versionCode: number; certSha256: string; builtAt: string }> = {};
+    const metaPath = path.join(androidDownloadsDir, 'release-metadata.json');
+    if (fs.existsSync(metaPath)) {
+      try {
+        meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as typeof meta;
+      } catch {
+        // ignore invalid metadata file
+      }
+    }
+    const verMatch = filename.match(/(\d+\.\d+\.\d+)/);
+    return {
+      available: true,
+      source: 'local',
+      appName: 'NEXUS',
+      packageId: ANDROID_APP_ID,
+      version: meta.version || verMatch?.[1] || ANDROID_DEFAULT_VERSION,
+      versionCode: Number(meta.versionCode) || ANDROID_DEFAULT_VERSION_CODE,
+      filename,
+      sizeBytes: stat.size,
+      sha256,
+      certSha256: meta.certSha256 || null,
+      minSdk: 26,
+      minAndroid: 'Android 8.0+',
+      publishedAt: meta.builtAt || new Date(stat.mtimeMs).toISOString(),
+      downloadUrl: '/api/brawl/download/nexus-brawl.apk',
+      directAssetUrl: null,
+      releaseUrl: `https://github.com/${githubRepo}/releases`,
+      workflowUrl: `https://github.com/${githubRepo}/actions/workflows/build-nexus-brawl-android.yml`,
+      githubRepo,
+      localFilePath: filePath,
+      reason: null,
+    };
   } catch {
-    return { available: false, filename, filePath, sizeBytes: 0 };
+    return null;
   }
 }
 
-function streamWindowsExecutable(
-  res: express.Response,
-  kind: keyof typeof WINDOWS_DOWNLOAD_FILES
-) {
-  const meta = getWindowsExecutableMeta(kind);
-  if (!meta.available) {
+async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidApkReleaseInfo> {
+  const githubRepo = sanitizeGithubRepo(String(process.env.NEXUS_BRAWL_GITHUB_REPO || ANDROID_DEFAULT_GITHUB_REPO));
+  const workflowUrl = `https://github.com/${githubRepo}/actions/workflows/build-nexus-brawl-android.yml`;
+  const releasesPageUrl = `https://github.com/${githubRepo}/releases`;
+
+  const local = getLocalAndroidApkInfo(githubRepo);
+  if (local) return local;
+
+  const configuredUrl = getSafeConfiguredApkUrl();
+  if (configuredUrl) {
+    const filename = path.basename(new URL(configuredUrl).pathname) || `NEXUS-${ANDROID_DEFAULT_VERSION}.apk`;
+    return {
+      available: true,
+      source: 'configured-url',
+      appName: 'NEXUS',
+      packageId: ANDROID_APP_ID,
+      version: filename.match(/(\d+\.\d+\.\d+)/)?.[1] || ANDROID_DEFAULT_VERSION,
+      versionCode: ANDROID_DEFAULT_VERSION_CODE,
+      filename,
+      sizeBytes: 0,
+      sha256: null,
+      certSha256: null,
+      minSdk: 26,
+      minAndroid: 'Android 8.0+',
+      publishedAt: null,
+      downloadUrl: '/api/brawl/download/nexus-brawl.apk',
+      directAssetUrl: configuredUrl,
+      releaseUrl: releasesPageUrl,
+      workflowUrl,
+      githubRepo,
+      localFilePath: null,
+      reason: null,
+    };
+  }
+
+  const cacheKey = githubRepo;
+  if (!forceRefresh && remoteApkCache && remoteApkCache.key === cacheKey && Date.now() - remoteApkCache.fetchedAt < ANDROID_APK_CACHE_TTL_MS) {
+    return remoteApkCache.info;
+  }
+
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'nexus-brawl-server',
+    };
+    const ghToken = String(process.env.GITHUB_TOKEN || '').trim();
+    if (ghToken) {
+      headers.Authorization = `Bearer ${ghToken}`;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(`https://api.github.com/repos/${githubRepo}/releases?per_page=10`, {
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (resp.ok) {
+      const releases = (await resp.json()) as Array<{
+        draft?: boolean;
+        tag_name?: string;
+        html_url?: string;
+        published_at?: string;
+        assets?: Array<{
+          name?: string;
+          size?: number;
+          browser_download_url?: string;
+          digest?: string;
+        }>;
+      }>;
+      for (const rel of releases) {
+        if (rel.draft || !Array.isArray(rel.assets)) continue;
+        const apkAsset = rel.assets.find(
+          (a) =>
+            typeof a.name === 'string' &&
+            a.name.toLowerCase().endsWith('.apk') &&
+            typeof a.browser_download_url === 'string' &&
+            a.browser_download_url.startsWith('https://')
+        );
+        if (!apkAsset) continue;
+
+        let sha256: string | null = null;
+        if (typeof apkAsset.digest === 'string' && apkAsset.digest.startsWith('sha256:')) {
+          sha256 = apkAsset.digest.slice(7);
+        }
+        let certSha256: string | null = null;
+        let version = apkAsset.name!.match(/(\d+\.\d+\.\d+)/)?.[1] || rel.tag_name?.match(/(\d+\.\d+\.\d+)/)?.[1] || ANDROID_DEFAULT_VERSION;
+        let versionCode = ANDROID_DEFAULT_VERSION_CODE;
+
+        const metaAsset = rel.assets.find(
+          (a) => a.name === 'release-metadata.json' && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://')
+        );
+        if (metaAsset?.browser_download_url) {
+          try {
+            const mc = new AbortController();
+            const mt = setTimeout(() => mc.abort(), 3500);
+            const mr = await fetch(metaAsset.browser_download_url, { headers: { 'User-Agent': 'nexus-brawl-server' }, signal: mc.signal });
+            clearTimeout(mt);
+            if (mr.ok) {
+              const md = (await mr.json()) as Partial<{ version: string; versionCode: number; sha256: string; certSha256: string }>;
+              if (md.version) version = md.version;
+              if (md.versionCode) versionCode = Number(md.versionCode);
+              if (md.sha256) sha256 = md.sha256;
+              if (md.certSha256) certSha256 = md.certSha256;
+            }
+          } catch {
+            // keep release asset metadata
+          }
+        }
+
+        const info: AndroidApkReleaseInfo = {
+          available: true,
+          source: 'github-release',
+          appName: 'NEXUS',
+          packageId: ANDROID_APP_ID,
+          version,
+          versionCode,
+          filename: apkAsset.name!,
+          sizeBytes: Number(apkAsset.size) || 0,
+          sha256,
+          certSha256,
+          minSdk: 26,
+          minAndroid: 'Android 8.0+',
+          publishedAt: rel.published_at || null,
+          downloadUrl: '/api/brawl/download/nexus-brawl.apk',
+          directAssetUrl: apkAsset.browser_download_url!,
+          releaseUrl: rel.html_url || releasesPageUrl,
+          workflowUrl,
+          githubRepo,
+          localFilePath: null,
+          reason: null,
+        };
+        remoteApkCache = { key: cacheKey, fetchedAt: Date.now(), info };
+        return info;
+      }
+    }
+  } catch {
+    // GitHub API unreachable or rate-limited; report unavailable honestly
+  }
+
+  const unavailable: AndroidApkReleaseInfo = {
+    available: false,
+    source: 'none',
+    appName: 'NEXUS',
+    packageId: ANDROID_APP_ID,
+    version: ANDROID_DEFAULT_VERSION,
+    versionCode: ANDROID_DEFAULT_VERSION_CODE,
+    filename: `NEXUS-${ANDROID_DEFAULT_VERSION}.apk`,
+    sizeBytes: 0,
+    sha256: null,
+    certSha256: null,
+    minSdk: 26,
+    minAndroid: 'Android 8.0+',
+    publishedAt: null,
+    downloadUrl: null,
+    directAssetUrl: null,
+    releaseUrl: releasesPageUrl,
+    workflowUrl,
+    githubRepo,
+    localFilePath: null,
+    reason: 'The signed NEXUS Android release APK has not been published to GitHub Releases yet. Sync this repository to GitHub, add the 4 release signing secrets, and run the Build NEXUS Android Release APK workflow.',
+  };
+  remoteApkCache = { key: cacheKey, fetchedAt: Date.now(), info: unavailable };
+  return unavailable;
+}
+
+function toPublicAndroidRelease(info: AndroidApkReleaseInfo) {
+  const { localFilePath: _local, ...publicInfo } = info;
+  return publicInfo;
+}
+
+app.get('/api/brawl/android/release', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1';
+  const info = await resolveAndroidApkRelease(forceRefresh);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(toPublicAndroidRelease(info));
+});
+
+app.get('/api/brawl/download/nexus-brawl.apk', async (_req, res) => {
+  const info = await resolveAndroidApkRelease(false);
+  if (!info.available) {
     res.status(404).json({
-      error: `${meta.filename} has not been built on the server yet.`,
+      available: false,
+      error: info.reason || 'The signed NEXUS Android APK is not published yet.',
+      workflowUrl: info.workflowUrl,
+      releaseUrl: info.releaseUrl,
     });
     return;
   }
-  res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
-  res.setHeader('Content-Disposition', `attachment; filename="${meta.filename}"`);
-  res.setHeader('Content-Length', String(meta.sizeBytes));
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  const stream = fs.createReadStream(meta.filePath);
-  stream.on('error', () => {
-    if (!res.headersSent) {
-      res.status(500).json({ error: `Failed to stream ${meta.filename}.` });
-    } else {
-      res.destroy();
-    }
+
+  if (info.source === 'local' && info.localFilePath && fs.existsSync(info.localFilePath)) {
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', `attachment; filename="${info.filename}"`);
+    res.setHeader('Content-Length', String(info.sizeBytes));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const stream = fs.createReadStream(info.localFilePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: `Failed to stream ${info.filename}.` });
+      } else {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
+    return;
+  }
+
+  if (info.directAssetUrl && info.directAssetUrl.startsWith('https://')) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.redirect(302, info.directAssetUrl);
+    return;
+  }
+
+  res.status(404).json({
+    available: false,
+    error: 'Signed Android APK asset URL is unavailable.',
   });
-  stream.pipe(res);
-}
-
-app.get('/api/brawl/download/windows-installer.exe', (_req, res) => {
-  streamWindowsExecutable(res, 'installer');
-});
-
-app.get('/api/brawl/download/windows-portable.exe', (_req, res) => {
-  streamWindowsExecutable(res, 'portable');
-});
-
-app.get('/api/brawl/platforms', (_req, res) => {
-  const installer = getWindowsExecutableMeta('installer');
-  const portable = getWindowsExecutableMeta('portable');
-  res.json({
-    version: '2.3.0',
-    downloads: {
-      windowsInstaller: {
-        available: installer.available,
-        filename: installer.filename,
-        sizeBytes: installer.sizeBytes,
-        url: '/api/brawl/download/windows-installer.exe',
-      },
-      windowsPortable: {
-        available: portable.available,
-        filename: portable.filename,
-        sizeBytes: portable.sizeBytes,
-        url: '/api/brawl/download/windows-portable.exe',
-      },
-      androidApk: {
-        available: false,
-        sourceZipUrl: '/api/brawl/android-bundle.zip',
-        reason: 'Android SDK / JDK / Gradle are not installed in this Linux server container; build APK via Android Studio.',
-      },
-    },
-    platforms: [
-      {
-        id: 'web',
-        name: 'NEXUS Web & Mobile Browser',
-        capability: 'In-page draggable circular 3D orb + touch drag + Stockfish vision',
-        bundleUrl: null,
-      },
-      {
-        id: 'extension',
-        name: 'Chrome / Edge / Firefox Extension',
-        capability: 'Floating BRAWL across Chess.com, Lichess, and external browser tabs',
-        bundleUrl: '/api/brawl/extension-bundle.zip',
-      },
-      {
-        id: 'android',
-        name: 'Android Overlay App (Kotlin Source)',
-        capability: 'SYSTEM_ALERT_WINDOW floating orb & MediaProjection over home screen, Chrome, and Chess.com app',
-        bundleUrl: '/api/brawl/android-bundle.zip',
-      },
-      {
-        id: 'ios',
-        name: 'iPhone & iPad Companion (SwiftUI + Safari Extension)',
-        capability: 'Safari Web Extension + WKWebView Chess Browser + ReplayKit PiP (respects iOS app-overlay restrictions)',
-        bundleUrl: '/api/brawl/ios-bundle.zip',
-      },
-      {
-        id: 'windows',
-        name: 'Windows Desktop Standalone (.exe Installer & Portable)',
-        capability: 'Always-on-top click-through transparent window with local Stockfish 17.1 & desktop screen vision',
-        bundleUrl: '/api/brawl/windows-bundle.zip',
-        installerUrl: installer.available ? '/api/brawl/download/windows-installer.exe' : null,
-        installerSizeBytes: installer.sizeBytes,
-        portableUrl: portable.available ? '/api/brawl/download/windows-portable.exe' : null,
-        portableSizeBytes: portable.sizeBytes,
-      },
-    ],
-  });
-});
-
-app.get('/api/brawl/extension-bundle.zip', (_req, res) => {
-  const extDir = path.resolve(ROOT_DIR, 'extension/nexus-brawl');
-  if (!fs.existsSync(extDir)) {
-    res.status(404).json({ error: 'BRAWL extension source folder not found.' });
-    return;
-  }
-  const files = collectDirectoryFilesForZip(extDir, 'nexus-brawl');
-  const zipBuf = buildZipBuffer(files);
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-extension.zip"');
-  res.setHeader('Content-Length', String(zipBuf.length));
-  res.send(zipBuf);
-});
-
-app.get('/api/brawl/android-bundle.zip', (_req, res) => {
-  const androidDir = path.resolve(ROOT_DIR, 'platforms/android/nexus-brawl');
-  if (!fs.existsSync(androidDir)) {
-    res.status(404).json({ error: 'Android BRAWL source folder not found.' });
-    return;
-  }
-  const files = collectDirectoryFilesForZip(androidDir, 'nexus-brawl-android');
-  const stockfishDir = path.resolve(ROOT_DIR, 'public/stockfish');
-  for (const sfFile of ['stockfish-17.1-lite-single-03e3232.js', 'stockfish-17.1-lite-single-03e3232.wasm']) {
-    const sfPath = path.join(stockfishDir, sfFile);
-    if (fs.existsSync(sfPath)) {
-      files.push({
-        name: `nexus-brawl-android/app/src/main/assets/brawl/${sfFile}`,
-        data: fs.readFileSync(sfPath),
-      });
-    }
-  }
-  const zipBuf = buildZipBuffer(files);
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-android.zip"');
-  res.setHeader('Content-Length', String(zipBuf.length));
-  res.send(zipBuf);
-});
-
-app.get('/api/brawl/ios-bundle.zip', (_req, res) => {
-  const iosDir = path.resolve(ROOT_DIR, 'platforms/ios/NexusBrawl');
-  if (!fs.existsSync(iosDir)) {
-    res.status(404).json({ error: 'iOS BRAWL source folder not found.' });
-    return;
-  }
-  const files = collectDirectoryFilesForZip(iosDir, 'NexusBrawl-iOS');
-  const extDir = path.resolve(ROOT_DIR, 'extension/nexus-brawl');
-  for (const webAsset of ['fairPlayGuard.js', 'content.js', 'content.css', 'background.js', 'popup.html', 'popup.js']) {
-    const p = path.join(extDir, webAsset);
-    if (fs.existsSync(p)) {
-      files.push({
-        name: `NexusBrawl-iOS/SafariWebExtension/${webAsset}`,
-        data: fs.readFileSync(p),
-      });
-    }
-  }
-  const zipBuf = buildZipBuffer(files);
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-ios.zip"');
-  res.setHeader('Content-Length', String(zipBuf.length));
-  res.send(zipBuf);
-});
-
-app.get('/api/brawl/windows-bundle.zip', (_req, res) => {
-  const winDir = path.resolve(ROOT_DIR, 'platforms/windows/NexusBrawlDesktop');
-  if (!fs.existsSync(winDir)) {
-    res.status(404).json({ error: 'Windows BRAWL source folder not found.' });
-    return;
-  }
-  const files = collectDirectoryFilesForZip(winDir, 'NexusBrawlDesktop', { skipBuildDir: false });
-  const zipBuf = buildZipBuffer(files);
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', 'attachment; filename="nexus-brawl-windows.zip"');
-  res.setHeader('Content-Length', String(zipBuf.length));
-  res.send(zipBuf);
 });
 
 app.all('/api/creator/*', (_req, res) => {

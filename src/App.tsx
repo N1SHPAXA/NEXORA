@@ -5,6 +5,7 @@ import {
   Bot,
   Coins,
   Crown,
+  Download,
   FlaskConical,
   History,
   Home,
@@ -202,6 +203,7 @@ function NexusChessVoidApp() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [downloadingBrawlApk, setDownloadingBrawlApk] = useState(false);
   const brawlSettings = useBrawlSettings();
 
   const inChessWorld = CHESS_WORLD_VIEWS.has(view);
@@ -474,6 +476,47 @@ function NexusChessVoidApp() {
     setUser((prev) => (prev ? { ...prev, credits: nextCredits } : null));
   }
 
+  async function handleDownloadBrawlApk() {
+    if (downloadingBrawlApk) return;
+    arcadeAudio.playClick();
+    setDownloadingBrawlApk(true);
+    try {
+      const res = await fetch('/api/brawl/android/release', { cache: 'no-store' });
+      const data = (await res.json().catch(() => null)) as {
+        available?: boolean;
+        downloadUrl?: string | null;
+        filename?: string | null;
+        reason?: string | null;
+      } | null;
+
+      if (
+        res.ok &&
+        data?.available &&
+        typeof data.downloadUrl === 'string' &&
+        (data.downloadUrl.startsWith('/api/brawl/download/') || data.downloadUrl.startsWith('https://'))
+      ) {
+        const anchor = document.createElement('a');
+        anchor.href = data.downloadUrl;
+        anchor.download = data.filename || 'NEXUS-2.3.0.apk';
+        anchor.rel = 'noopener';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        pushToast('Downloading NEXUS Android APK...', 'success');
+      } else {
+        pushToast(
+          data?.reason ||
+            'The signed NEXUS Android APK is not published yet. Trigger the GitHub Actions release build to enable direct download.',
+          'info'
+        );
+      }
+    } catch {
+      pushToast('Could not check NEXUS Android APK release right now. Please try again.', 'error');
+    } finally {
+      setDownloadingBrawlApk(false);
+    }
+  }
+
   function syncUrlForPlay(slug: string, mode?: 'solo' | 'multiplayer', roomCode?: string | null) {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
@@ -663,15 +706,15 @@ function NexusChessVoidApp() {
     <div className="min-h-screen flex flex-col">
       {/* Adaptive Sticky Navigation: NEXUS Landing vs CHESS WORLD */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070910]/92 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6">
           {/* Left: Brand or Exit to NEXUS */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {inChessWorld && (
               <button
                 type="button"
                 onClick={() => navigate('home')}
                 title="Exit Chess World back to NEXUS"
-                className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#101320] hover:border-white/25 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white"
+                className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#101320] hover:border-white/25 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">NEXUS</span>
@@ -682,9 +725,14 @@ function NexusChessVoidApp() {
               onClick={() => navigate(inChessWorld ? 'chess-home' : 'home')}
               onMouseEnter={() => arcadeAudio.playHover()}
               aria-label={inChessWorld ? 'CHESS WORLD Home' : 'NEXUS Home'}
-              className="flex items-center gap-2.5 text-left focus-visible:outline-none rounded-xl"
+              className="flex items-center gap-2 text-left focus-visible:outline-none rounded-xl"
             >
-              <NexusLogo size="md" animated />
+              <span className="sm:hidden">
+                <NexusLogo size="sm" showWordmark={false} animated />
+              </span>
+              <span className="hidden sm:inline-flex">
+                <NexusLogo size="md" animated />
+              </span>
               {inChessWorld && (
                 <>
                   <span className="hidden xl:inline-block h-4 w-px bg-white/15" />
@@ -732,8 +780,25 @@ function NexusChessVoidApp() {
             })}
           </nav>
 
-          {/* Right: Brawl + Sound + AI Modal (in Chess World) + Wallet + Account */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Right: Download NEXUS (Android only) + Brawl + Sound + AI Modal (in Chess World) + Wallet + Account */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleDownloadBrawlApk()}
+                onMouseEnter={() => arcadeAudio.playHover()}
+                disabled={downloadingBrawlApk}
+                title="Download NEXUS for Android (APK)"
+                aria-label="Download NEXUS (Android only)"
+                className="inline-flex items-center gap-1 rounded-xl border border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 disabled:opacity-70 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>{downloadingBrawlApk ? 'Checking...' : 'Download NEXUS'}</span>
+              </button>
+              <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap leading-none">
+                Android only
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -748,7 +813,7 @@ function NexusChessVoidApp() {
               }}
               onMouseEnter={() => arcadeAudio.playHover()}
               title="Toggle Brawl floating chess assistant"
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+              className={`hidden md:inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
                 brawlSettings.active
                   ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
                   : 'border-white/15 bg-[#101320] text-slate-300 hover:border-violet-400/45 hover:text-white'
@@ -768,20 +833,23 @@ function NexusChessVoidApp() {
                 <span>∞ INFINIT</span>
               </button>
             )}
-            <SoundMixerPopover />
+            <div className="hidden sm:flex">
+              <SoundMixerPopover />
+            </div>
 
             <button
               type="button"
               onClick={() => navigate('wallet')}
               onMouseEnter={() => arcadeAudio.playHover()}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 ${
+              aria-label="NEX Wallet"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-bold whitespace-nowrap shrink-0 ${
                 view === 'wallet'
                   ? 'border-amber-400 bg-amber-400 text-slate-950'
                   : 'border-amber-400/35 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20'
               }`}
             >
-              <Coins className="h-4 w-4" />
-              <span className="font-mono tabular-nums">
+              <Coins className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline font-mono tabular-nums">
                 {user ? `${user.credits.toLocaleString()} NEX` : 'NEX Wallet'}
               </span>
             </button>
@@ -791,13 +859,14 @@ function NexusChessVoidApp() {
                 type="button"
                 onClick={() => navigate('profile')}
                 onMouseEnter={() => arcadeAudio.playHover()}
-                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                aria-label="Profile"
+                className={`inline-flex items-center gap-2 rounded-xl border px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
                   view === 'profile'
                     ? 'border-violet-400 bg-violet-500/20 text-white'
                     : 'border-white/10 bg-[#101320] text-slate-200 hover:border-white/25 hover:bg-white/10'
                 }`}
               >
-                <UserIcon className="h-4 w-4 text-indigo-400" />
+                <UserIcon className="h-4 w-4 text-indigo-400 shrink-0" />
                 <span className="hidden sm:inline max-w-[110px] truncate">{user.username}</span>
               </button>
             ) : (
@@ -805,10 +874,11 @@ function NexusChessVoidApp() {
                 type="button"
                 onClick={() => openAuth('login')}
                 onMouseEnter={() => arcadeAudio.playHover()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0"
+                aria-label="Sign In"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-white whitespace-nowrap shrink-0"
               >
-                <UserIcon className="h-4 w-4" />
-                <span>Sign In</span>
+                <UserIcon className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">Sign In</span>
               </button>
             )}
 

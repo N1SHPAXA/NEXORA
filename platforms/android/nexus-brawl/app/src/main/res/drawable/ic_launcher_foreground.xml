@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer orbital halo -->
+    <path
+        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z"
+        android:strokeWidth="2.8"
+        android:fillColor="#110F29">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="22"
+                android:startY="22"
+                android:endX="86"
+                android:endY="86"
+                android:type="linear">
+                <item android:color="#38BDF8" android:offset="0.0" />
+                <item android:color="#6366F1" android:offset="0.48" />
+                <item android:color="#A855F7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle inner energy ring -->
+    <path
+        android:pathData="M54,29 A25,25 0 1,1 53.99,29 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#55C4B5FD"
+        android:fillColor="#00000000" />
+
+    <!-- Stylized NEXUS "N" prism glyph -->
+    <path
+        android:pathData="M40,68 L40,40 L47.5,40 L60.5,58.5 L60.5,40 L68,40 L68,68 L60.5,68 L47.5,49.5 L47.5,68 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="40"
+                android:startY="40"
+                android:endX="68"
+                android:endY="68"
+                android:type="linear">
+                <item android:color="#E0F2FE" android:offset="0.0" />
+                <item android:color="#93C5FD" android:offset="0.45" />
+                <item android:color="#C084FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Orbital accent nodes -->
+    <path
+        android:pathData="M76.5,31.5 m-2.8,0 a2.8,2.8 0 1,1 5.6,0 a2.8,2.8 0 1,1 -5.6,0"
+        android:fillColor="#38BDF8" />
+    <path
+        android:pathData="M31.5,76.5 m-2.2,0 a2.2,2.2 0 1,1 4.4,0 a2.2,2.2 0 1,1 -4.4,0"
+        android:fillColor="#C084FC" />
+</vector>

@@ -10,7 +10,7 @@ enum class WhichPlay {
 }
 
 data class BrawlState(
-    val serverUrl: String = "http://10.0.2.2:3000",
+    val serverUrl: String = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app",
     val serverFallbackEnabled: Boolean = false,
     val active: Boolean = false,
     val scanning: Boolean = false,
@@ -37,7 +37,7 @@ class BrawlPrefs(context: Context) {
         val sideName = prefs.getString("whichPlay", WhichPlay.AUTO_SIDE.name) ?: WhichPlay.AUTO_SIDE.name
         val side = runCatching { WhichPlay.valueOf(sideName) }.getOrDefault(WhichPlay.AUTO_SIDE)
         return BrawlState(
-            serverUrl = prefs.getString("serverUrl", "http://10.0.2.2:3000") ?: "http://10.0.2.2:3000",
+            serverUrl = prefs.getString("serverUrl", "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app") ?: "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app",
             serverFallbackEnabled = prefs.getBoolean("serverFallbackEnabled", false),
             active = prefs.getBoolean("active", false),
             scanning = prefs.getBoolean("scanning", false),

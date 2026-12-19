@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NexusBrawl" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/nexus_void_bg</item>
+        <item name="android:statusBarColor">@color/nexus_void_bg</item>
+        <item name="android:navigationBarColor">@color/nexus_void_bg</item>
+        <item name="colorPrimary">@color/nexus_violet</item>
+        <item name="colorSecondary">@color/nexus_cyan</item>
+        <item name="android:colorBackground">@color/nexus_void_bg</item>
+    </style>
+
+    <style name="Theme.NexusBrawl.Launch" parent="Theme.NexusBrawl">
+        <item name="android:windowBackground">@drawable/launch_screen</item>
+        <item name="android:statusBarColor">@color/nexus_void_bg</item>
+        <item name="android:navigationBarColor">@color/nexus_void_bg</item>
+    </style>
+</resources>

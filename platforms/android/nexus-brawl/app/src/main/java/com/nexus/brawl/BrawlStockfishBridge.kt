@@ -49,7 +49,11 @@ class BrawlStockfishBridge(private val context: Context) {
                         view: WebView,
                         request: WebResourceRequest
                     ): WebResourceResponse? {
-                        return assetLoader.shouldInterceptRequest(request.url)
+                        val resp = assetLoader.shouldInterceptRequest(request.url)
+                        if (resp != null && request.url.path?.endsWith(".wasm") == true) {
+                            resp.mimeType = "application/wasm"
+                        }
+                        return resp
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
