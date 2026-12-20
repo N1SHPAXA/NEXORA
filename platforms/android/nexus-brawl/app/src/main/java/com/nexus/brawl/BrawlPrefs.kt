@@ -28,7 +28,8 @@ data class BrawlState(
     val panelWidthDp: Int = 316,
     val panelHeightDp: Int = 460,
     val floatingLogoEnabled: Boolean = false,
-    val floatingLogoTempHidden: Boolean = false
+    val floatingLogoTempHidden: Boolean = false,
+    val dualLaunchEnabled: Boolean = true
 )
 
 class BrawlPrefs(context: Context) {
@@ -84,7 +85,8 @@ class BrawlPrefs(context: Context) {
             panelWidthDp = prefs.getInt("panelWidthDp", 316).coerceIn(280, 480),
             panelHeightDp = prefs.getInt("panelHeightDp", 460).coerceIn(340, 680),
             floatingLogoEnabled = prefs.getBoolean("floatingLogoEnabled", false),
-            floatingLogoTempHidden = prefs.getBoolean("floatingLogoTempHidden", false)
+            floatingLogoTempHidden = prefs.getBoolean("floatingLogoTempHidden", false),
+            dualLaunchEnabled = prefs.getBoolean("dualLaunchEnabled", true)
         )
     }
 
@@ -109,6 +111,7 @@ class BrawlPrefs(context: Context) {
             .putInt("panelHeightDp", state.panelHeightDp.coerceIn(340, 680))
             .putBoolean("floatingLogoEnabled", state.floatingLogoEnabled)
             .putBoolean("floatingLogoTempHidden", state.floatingLogoTempHidden)
+            .putBoolean("dualLaunchEnabled", state.dualLaunchEnabled)
             .apply()
     }
 
@@ -117,6 +120,12 @@ class BrawlPrefs(context: Context) {
             .putBoolean("floatingLogoEnabled", enabled)
             .putBoolean("floatingLogoTempHidden", tempHidden)
             .putBoolean("active", enabled)
+            .apply()
+    }
+
+    fun setDualLaunchEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean("dualLaunchEnabled", enabled)
             .apply()
     }
 

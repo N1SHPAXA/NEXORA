@@ -77,6 +77,8 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         private const val HOLD_TO_DEACTIVATE_MS = 5000L
         @Volatile
         var isServiceRunning: Boolean = false
+        @Volatile
+        var isBubbleVisible: Boolean = false
     }
 
     private lateinit var windowManager: WindowManager
@@ -264,7 +266,8 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             }
             ACTION_OPEN_NEXUS -> {
                 dismissQuickMenu(animate = false)
-                launchMainNexusApp()
+                val targetRoute = intent.getStringExtra(MainActivity.EXTRA_START_ROUTE) ?: "/"
+                launchMainNexusApp(targetRoute)
                 return START_STICKY
             }
             ACTION_OPEN_PANEL -> {
@@ -333,6 +336,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
     override fun onDestroy() {
         isServiceRunning = false
+        isBubbleVisible = false
         edgeSnapAnimator?.cancel()
         edgeSnapAnimator = null
         super.onDestroy()
@@ -581,6 +585,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         orbParams = lp
         runCatching {
             windowManager.addView(orb, lp)
+            isBubbleVisible = true
             orb.animate()
                 .alpha(1f)
                 .scaleX(1f)
@@ -588,6 +593,10 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 .setDuration(180L)
                 .setInterpolator(DecelerateInterpolator())
                 .start()
+        }.onFailure {
+            orbView = null
+            orbParams = null
+            isBubbleVisible = false
         }
     }
 
@@ -624,7 +633,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         val orbLp = orbParams
 
         val backdrop = View(this).apply {
-            setBackgroundColor(Color.argb(65, 2, 4, 12))
+            setBackgroundColor(Color.argb(72, 2, 4, 12))
             setOnClickListener { dismissQuickMenu(animate = true) }
         }
         val backdropLp = WindowManager.LayoutParams(
@@ -637,22 +646,22 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         quickMenuBackdrop = backdrop
         runCatching { windowManager.addView(backdrop, backdropLp) }
 
-        val cardWidth = min((252 * dp).toInt(), (metrics.widthPixels * 0.86f).toInt())
+        val cardWidth = min((276 * dp).toInt(), (metrics.widthPixels * 0.9f).toInt())
         val container = FrameLayout(this)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
+            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
             background = GradientDrawable().apply {
-                cornerRadius = 20 * dp
-                setColor(Color.argb(244, 8, 10, 20))
-                setStroke((1.5f * dp).toInt(), Color.argb(175, 139, 92, 246))
+                cornerRadius = 22 * dp
+                setColor(Color.argb(246, 8, 10, 20))
+                setStroke((1.5f * dp).toInt(), Color.argb(185, 139, 92, 246))
             }
             alpha = 0f
             scaleX = 0.86f
             scaleY = 0.86f
         }
 
-        // Header row with official NEXUS logo
+        // Header: Official NEXUS logo + live status + minimize + close
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -660,7 +669,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         }
         val logo = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt()).apply {
+            layoutParams = LinearLayout.LayoutParams((34 * dp).toInt(), (34 * dp).toInt()).apply {
                 rightMargin = (10 * dp).toInt()
             }
         }
@@ -669,58 +678,178 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "NEXUS"
-            textSize = 15f
+            text = "NEXUS BRAWL"
+            textSize = 14.5f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (state.scanning) "BRAWL Scanning Active" else "Quick Launcher"
-            textSize = 10.5f
-            setTextColor(Color.rgb(125, 211, 252))
+            text = if (state.scanning) "SCANNING · Live Vision" else "READY · Mini Control"
+            textSize = 10f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(if (state.scanning) Color.rgb(110, 231, 183) else Color.rgb(125, 211, 252))
         })
+        val minBtn = TextView(this).apply {
+            text = "−"
+            textSize = 18f
+            setTextColor(Color.rgb(203, 213, 225))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt()).apply {
+                rightMargin = (4 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(Color.argb(40, 148, 163, 184))
+            }
+            setOnClickListener { dismissQuickMenu(animate = true) }
+        }
         val closeX = TextView(this).apply {
             text = "✕"
-            textSize = 15f
+            textSize = 13.5f
             setTextColor(Color.rgb(148, 163, 184))
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams((30 * dp).toInt(), (30 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(Color.argb(40, 148, 163, 184))
+            }
             setOnClickListener { dismissQuickMenu(animate = true) }
         }
         header.addView(logo)
         header.addView(titleCol)
+        header.addView(minBtn)
         header.addView(closeX)
         card.addView(header)
 
-        card.addView(quickMenuButton("Open NEXUS BRAWL", Color.rgb(109, 40, 217), Color.rgb(167, 139, 250)) {
+        // Divider
+        card.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (1 * dp).toInt().coerceAtLeast(1)
+            ).apply {
+                bottomMargin = (10 * dp).toInt()
+            }
+            setBackgroundColor(Color.argb(55, 148, 163, 255))
+        })
+
+        // 2x2 Quick Actions Grid (Chess VOID, 25 Bots, Analysis / FEN, Profile / Wallet)
+        val gridRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        gridRow1.addView(
+            quickTileButton("Chess VOID", "Live Play", Color.rgb(32, 20, 68), Color.rgb(167, 139, 250)) {
+                dismissQuickMenu(animate = false)
+                launchMainNexusApp("/chess-void")
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = (5 * dp).toInt()
+            }
+        )
+        gridRow1.addView(
+            quickTileButton("25 Bots", "AI Arena", Color.rgb(16, 30, 56), Color.rgb(56, 189, 248)) {
+                dismissQuickMenu(animate = false)
+                launchMainNexusApp("/bots")
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = (5 * dp).toInt()
+            }
+        )
+        card.addView(gridRow1)
+
+        val gridRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
+        }
+        gridRow2.addView(
+            quickTileButton("Analysis / FEN", "Stockfish 17.1", Color.rgb(20, 26, 48), Color.rgb(129, 140, 248)) {
+                dismissQuickMenu(animate = false)
+                openCompactPanel()
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = (5 * dp).toInt()
+            }
+        )
+        gridRow2.addView(
+            quickTileButton("Profile / Wallet", "Same Account", Color.rgb(18, 36, 42), Color.rgb(52, 211, 153)) {
+                dismissQuickMenu(animate = false)
+                launchMainNexusApp("/profile")
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = (5 * dp).toInt()
+            }
+        )
+        card.addView(gridRow2)
+
+        // Live Pause / Scan toggle (only shown when Screen Vision projection is active)
+        if (mediaProjection != null) {
+            val scanLabel = if (state.scanning) "Pause Live Screen Scan" else "Resume Live Screen Scan"
+            val scanBg = if (state.scanning) Color.rgb(22, 62, 52) else Color.rgb(28, 38, 68)
+            val scanStroke = if (state.scanning) Color.rgb(52, 211, 153) else Color.rgb(125, 211, 252)
+            card.addView(quickMenuButton(scanLabel, scanBg, scanStroke) {
+                onToggleScan()
+                updateNotification()
+                dismissQuickMenu(animate = false)
+                openQuickMenu()
+            })
+        }
+
+        // Primary CTA: Expand Full NEXUS BRAWL
+        card.addView(quickMenuButton("Expand Full NEXUS BRAWL", Color.rgb(109, 40, 217), Color.rgb(196, 181, 253)) {
             dismissQuickMenu(animate = false)
-            launchMainNexusApp()
+            launchMainNexusApp("/")
         })
-        card.addView(quickMenuButton("BRAWL Analysis Panel", Color.rgb(20, 24, 52), Color.rgb(56, 189, 248)) {
-            dismissQuickMenu(animate = false)
-            openCompactPanel()
-        })
-        card.addView(quickMenuButton("Hide Temporarily", Color.rgb(26, 32, 54), Color.argb(120, 148, 163, 255)) {
-            hideTemporarily()
-        })
-        card.addView(quickMenuButton("Minimize", Color.rgb(16, 20, 34), Color.argb(90, 148, 163, 255)) {
-            dismissQuickMenu(animate = true)
-        })
-        card.addView(quickMenuButton("Disable Floating Logo", Color.rgb(65, 18, 36), Color.argb(140, 244, 63, 94)) {
-            dismissQuickMenu(animate = false)
-            deactivateCompletely()
-        })
+
+        // Footer row: Hide Bubble & Disable
+        val footerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
+        }
+        footerRow.addView(
+            compactFooterButton("Hide Bubble", Color.rgb(24, 30, 48), Color.argb(110, 148, 163, 255)) {
+                hideTemporarily()
+            },
+            LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
+                rightMargin = (5 * dp).toInt()
+            }
+        )
+        footerRow.addView(
+            compactFooterButton("Disable", Color.rgb(65, 18, 36), Color.argb(145, 244, 63, 94)) {
+                dismissQuickMenu(animate = false)
+                deactivateCompletely()
+            },
+            LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
+                leftMargin = (5 * dp).toInt()
+            }
+        )
+        card.addView(footerRow)
 
         container.addView(card, FrameLayout.LayoutParams(cardWidth, FrameLayout.LayoutParams.WRAP_CONTENT))
 
-        val estHeight = (300 * dp).toInt()
+        val estHeight = if (mediaProjection != null) (348 * dp).toInt() else (302 * dp).toInt()
         val posX = if (orbLp != null && orbLp.x < metrics.widthPixels / 2) {
-            (orbLp.x + (12 * dp).toInt()).coerceIn(12, max(12, metrics.widthPixels - cardWidth - 12))
+            (orbLp.x + (10 * dp).toInt()).coerceIn(12, max(12, metrics.widthPixels - cardWidth - 12))
         } else {
-            (metrics.widthPixels - cardWidth - (16 * dp).toInt()).coerceAtLeast(12)
+            (metrics.widthPixels - cardWidth - (14 * dp).toInt()).coerceAtLeast(12)
         }
         val posY = if (orbLp != null) {
-            (orbLp.y - estHeight / 3).coerceIn((40 * dp).toInt(), max((40 * dp).toInt(), metrics.heightPixels - estHeight - (56 * dp).toInt()))
+            (orbLp.y - estHeight / 3).coerceIn(
+                (40 * dp).toInt(),
+                max((40 * dp).toInt(), metrics.heightPixels - estHeight - (56 * dp).toInt())
+            )
         } else {
             (metrics.heightPixels - estHeight) / 2
         }
@@ -773,21 +902,80 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         }
     }
 
+    private fun quickTileButton(
+        title: String,
+        subtitle: String,
+        bgColor: Int,
+        strokeColor: Int,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val dp = resources.displayMetrics.density
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 13 * dp
+                setColor(bgColor)
+                setStroke((1 * dp).toInt(), strokeColor)
+            }
+            addView(TextView(context).apply {
+                text = title
+                textSize = 11.5f
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                maxLines = 1
+            })
+            addView(TextView(context).apply {
+                text = subtitle
+                textSize = 9.5f
+                setTextColor(Color.rgb(203, 213, 225))
+                maxLines = 1
+            })
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun compactFooterButton(
+        label: String,
+        bgColor: Int,
+        strokeColor: Int,
+        onClick: () -> Unit
+    ): Button {
+        val dp = resources.displayMetrics.density
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            gravity = Gravity.CENTER
+            textSize = 11f
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, 0)
+            minimumHeight = (34 * dp).toInt()
+            background = GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(bgColor)
+                setStroke((1 * dp).toInt(), strokeColor)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun quickMenuButton(label: String, bgColor: Int, strokeColor: Int, onClick: () -> Unit): Button {
         val dp = resources.displayMetrics.density
         return Button(this).apply {
             text = label
             isAllCaps = false
             gravity = Gravity.CENTER
-            textSize = 12.5f
+            textSize = 12f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            minimumHeight = (40 * dp).toInt()
+            minimumHeight = (38 * dp).toInt()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (40 * dp).toInt()
+                (38 * dp).toInt()
             ).apply {
-                topMargin = (7 * dp).toInt()
+                topMargin = (9 * dp).toInt()
             }
             background = GradientDrawable().apply {
                 cornerRadius = 11 * dp
@@ -798,11 +986,12 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         }
     }
 
-    private fun launchMainNexusApp() {
+    private fun launchMainNexusApp(route: String = "/") {
         val launch = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            putExtra(MainActivity.EXTRA_START_ROUTE, route)
         }
         runCatching { startActivity(launch) }
     }
@@ -817,6 +1006,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         orbView?.let { runCatching { windowManager.removeView(it) } }
         orbView = null
         orbParams = null
+        isBubbleVisible = false
         updateNotification()
     }
 
@@ -1330,6 +1520,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         dismissQuickMenu(animate = false)
         dismissMiniToast()
         detachAllOverlays()
+        isBubbleVisible = false
         isServiceRunning = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -1344,6 +1535,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         detachMoveOverlay()
         orbView = null
         orbParams = null
+        isBubbleVisible = false
     }
 
     private fun overlayWindowType(): Int {

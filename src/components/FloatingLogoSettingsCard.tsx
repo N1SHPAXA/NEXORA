@@ -18,6 +18,7 @@ interface NexusAndroidBridge {
   disableFloatingLogo?: () => void;
   hideFloatingLogoTemporarily?: () => void;
   restoreFloatingLogo?: () => void;
+  setDualLaunchEnabled?: (enabled: boolean) => void;
   openOverlayPermissionSettings?: () => void;
   openBatteryOptimizationSettings?: () => void;
   getFloatingLogoStatus?: () => string;
@@ -28,6 +29,7 @@ interface NexusAndroidBridge {
 interface FloatingLogoStatus {
   enabled: boolean;
   tempHidden: boolean;
+  dualLaunchEnabled?: boolean;
   hasOverlayPermission: boolean;
   hasNotificationPermission: boolean;
   batteryUnrestricted: boolean;
@@ -74,6 +76,7 @@ export function FloatingLogoSettingsCard() {
 
   const isEnabled = Boolean(status?.enabled);
   const isTempHidden = Boolean(status?.tempHidden);
+  const dualLaunchOn = status?.dualLaunchEnabled !== false;
   const hasOverlay = Boolean(status?.hasOverlayPermission);
   const hasNotif = Boolean(status?.hasNotificationPermission);
   const batteryOk = Boolean(status?.batteryUnrestricted);
@@ -99,7 +102,7 @@ export function FloatingLogoSettingsCard() {
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <span>NEXUS Floating Logo</span>
               <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
-                v{status?.version || '2.4.0'}
+                v{status?.version || '2.5.0'}
               </span>
             </h2>
             <p className="text-xs text-slate-400">
@@ -186,6 +189,32 @@ export function FloatingLogoSettingsCard() {
         >
           <Eye className="h-4 w-4" />
           <span>Restore Logo</span>
+        </button>
+      </div>
+
+      {/* Dual-Launch Icon Mode */}
+      <div className="rounded-xl border border-white/10 bg-[#080B14] p-4 flex items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="text-xs font-bold text-white">Dual-Launch App Icon</div>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            1st tap activates Floating BRAWL on your home screen &middot; 2nd tap opens the full app. Long-press the icon anytime for direct shortcuts.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={dualLaunchOn}
+          onClick={() => {
+            bridge.setDualLaunchEnabled?.(!dualLaunchOn);
+            window.setTimeout(refresh, 150);
+          }}
+          className={`shrink-0 rounded-xl border px-3.5 py-2 text-[11px] font-extrabold transition-colors whitespace-nowrap ${
+            dualLaunchOn
+              ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+              : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+          }`}
+        >
+          {dualLaunchOn ? 'ON' : 'OFF'}
         </button>
       </div>
 

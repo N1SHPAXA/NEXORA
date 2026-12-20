@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_full_nexus"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_open_full_short"
+        android:shortcutLongLabel="@string/shortcut_open_full_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nexus.brawl"
+            android:targetClass="com.nexus.brawl.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="start_floating_brawl"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_floating_short"
+        android:shortcutLongLabel="@string/shortcut_floating_long">
+        <intent
+            android:action="com.nexus.brawl.ACTIVATE_FLOATING"
+            android:targetPackage="com.nexus.brawl"
+            android:targetClass="com.nexus.brawl.DualLaunchActivity" />
+    </shortcut>
+</shortcuts>

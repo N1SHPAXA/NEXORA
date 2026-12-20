@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_open_full_short">Open NEXUS</string>
+    <string name="shortcut_open_full_long">Open Full NEXUS App</string>
+    <string name="shortcut_floating_short">Floating BRAWL</string>
+    <string name="shortcut_floating_long">Activate Floating BRAWL</string>
+</resources>

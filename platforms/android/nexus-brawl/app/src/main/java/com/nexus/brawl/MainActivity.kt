@@ -79,16 +79,31 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "2.3.3"
+    private var appVersionLabel: String = "2.5.0"
 
     companion object {
         const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
+        const val EXTRA_START_ROUTE = "com.nexus.brawl.START_ROUTE"
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val BUNDLED_START_URL = "https://$ASSET_HOST/"
         private const val STATE_ORB_OPEN = "orb_open"
         private const val VOID_BG_RED = 7
         private const val VOID_BG_GREEN = 9
         private const val VOID_BG_BLUE = 16
+        private val ALLOWED_START_ROUTES = setOf(
+            "/",
+            "/chess-void",
+            "/bots",
+            "/play",
+            "/puzzles",
+            "/friends",
+            "/wallet",
+            "/profile",
+            "/download",
+            "/analysis",
+            "/openings",
+            "/custom-board"
+        )
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -151,6 +166,16 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     restoreFloatingLogoNative()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setDualLaunchEnabled(enabled: Boolean) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::prefs.isInitialized) {
+                    prefs.setDualLaunchEnabled(enabled)
+                    notifyWebNativeStatus()
                 }
             }
         }
@@ -250,8 +275,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "2.3.3"
-        }.getOrDefault("2.3.3")
+            pkgInfo.versionName ?: "2.5.0"
+        }.getOrDefault("2.5.0")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {
@@ -354,10 +379,12 @@ class MainActivity : AppCompatActivity() {
         registerNetworkCallback()
         updateStatusLabel()
 
+        val requestedRoute = sanitizeRoutePath(intent?.getStringExtra(EXTRA_START_ROUTE))
         val deepLinkPath = extractDeepLinkPath(intent)
-        val restored = deepLinkPath == null && savedInstanceState != null && webView.restoreState(savedInstanceState) != null
-        if (deepLinkPath != null) {
-            loadStartExperience(deepLinkPath)
+        val initialRoute = requestedRoute ?: deepLinkPath
+        val restored = initialRoute == null && savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+        if (initialRoute != null) {
+            loadStartExperience(initialRoute)
         } else if (!restored) {
             loadStartExperience("/")
         } else {
@@ -394,10 +421,35 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val requestedRoute = sanitizeRoutePath(intent.getStringExtra(EXTRA_START_ROUTE))
         val deepLinkPath = extractDeepLinkPath(intent)
-        if (deepLinkPath != null && ::webView.isInitialized) {
+        val targetRoute = requestedRoute ?: deepLinkPath
+        if (targetRoute != null && ::webView.isInitialized) {
             showOrbSettings(false)
-            loadStartExperience(deepLinkPath)
+            navigateToRouteWarm(targetRoute)
+        }
+    }
+
+    private fun sanitizeRoutePath(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        val pathOnly = trimmed.substringBefore('?').substringBefore('#')
+        val normalized = if (pathOnly.length > 1) pathOnly.trimEnd('/') else pathOnly
+        return if (normalized in ALLOWED_START_ROUTES) normalized else null
+    }
+
+    private fun navigateToRouteWarm(route: String) {
+        val currentHost = runCatching { Uri.parse(webView.url ?: "").host }.getOrNull()
+        if (hasBundledWebApp && currentHost.equals(ASSET_HOST, ignoreCase = true) && !isPageInErrorState) {
+            val quoted = JSONObject.quote(route)
+            webView.evaluateJavascript(
+                "window.history.pushState({}, '', $quoted);window.dispatchEvent(new PopStateEvent('popstate'));",
+                null
+            )
+            lastLoadedUrl = "https://$ASSET_HOST$route"
+            syncKeepScreenOn(lastLoadedUrl)
+        } else {
+            loadStartExperience(route)
         }
     }
 
@@ -1195,6 +1247,7 @@ class MainActivity : AppCompatActivity() {
         return JSONObject().apply {
             put("enabled", saved.floatingLogoEnabled)
             put("tempHidden", saved.floatingLogoTempHidden)
+            put("dualLaunchEnabled", saved.dualLaunchEnabled)
             put("hasOverlayPermission", Settings.canDrawOverlays(this@MainActivity))
             put("hasNotificationPermission", hasNotificationPermission())
             put("batteryUnrestricted", isBatteryUnrestricted())
@@ -1336,6 +1389,7 @@ class MainActivity : AppCompatActivity() {
         }
         statusText.text = buildString {
             append("Floating Logo:      $logoState\n")
+            append("Dual-Launch Icon:   ${if (saved.dualLaunchEnabled) "ON" else "OFF"}\n")
             append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
             append("Notifications:      ${if (hasNotificationPermission()) "GRANTED" else "RECOMMENDED"}\n")
             append("Battery Mode:       ${if (isBatteryUnrestricted()) "UNRESTRICTED" else "OPTIMIZED"}\n")
