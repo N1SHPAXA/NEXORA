@@ -79,7 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "2.5.0"
+    private var appVersionLabel: String = "2.6.0"
 
     companion object {
         const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
@@ -218,6 +218,100 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = appVersionLabel
+
+        @JavascriptInterface
+        fun openBrawlPanel() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    startActivityOrLaunchOverlay()
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission()) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
+                val intent = Intent(this@MainActivity, BrawlOverlayService::class.java).apply {
+                    action = BrawlOverlayService.ACTION_OPEN_PANEL
+                }
+                runCatching { ContextCompat.startForegroundService(this@MainActivity, intent) }
+                notifyWebNativeStatus()
+            }
+        }
+
+        @JavascriptInterface
+        fun getBrawlSyncState(): String {
+            return runCatching {
+                val saved = prefs.load()
+                val lastRaw = prefs.loadLastAnalysisJson()
+                val obj = JSONObject().apply {
+                    put("selectedBotId", saved.botId)
+                    put("personality", saved.personality)
+                    put("whichPlay", saved.whichPlay.name)
+                    put("responseDelayMs", BrawlPrefs.snapResponseDelayMs(saved.responseDelayMs))
+                    put("timeLoopMs", saved.timeLoopMs)
+                    put("overlayEnabled", saved.overlayEnabled)
+                    put("overlayOpacity", saved.overlayOpacity.toDouble())
+                    if (!lastRaw.isNullOrBlank()) {
+                        runCatching { put("lastAnalysis", JSONObject(lastRaw)) }
+                    }
+                }
+                obj.toString()
+            }.getOrDefault("{}")
+        }
+
+        @JavascriptInterface
+        fun syncBrawlSettingsFromWeb(json: String) {
+            runCatching {
+                val obj = JSONObject(json)
+                val cur = prefs.load()
+                val nextBotId = if (obj.has("selectedBotId")) {
+                    obj.optString("selectedBotId", cur.botId).ifBlank { cur.botId }
+                } else cur.botId
+                val nextPersonality = if (obj.has("personality")) {
+                    obj.optString("personality", cur.personality).ifBlank { cur.personality }
+                } else cur.personality
+                val nextWhich = if (obj.has("whichPlay")) {
+                    when (obj.optString("whichPlay").lowercase()) {
+                        "w", "white", "which_white" -> WhichPlay.WHICH_WHITE
+                        "b", "black", "which_black" -> WhichPlay.WHICH_BLACK
+                        "auto", "auto_side" -> WhichPlay.AUTO_SIDE
+                        else -> cur.whichPlay
+                    }
+                } else cur.whichPlay
+                val nextDelay = if (obj.has("responseDelayMs")) {
+                    BrawlPrefs.snapResponseDelayMs(obj.optLong("responseDelayMs", cur.responseDelayMs))
+                } else cur.responseDelayMs
+                val nextLoop = if (obj.has("timeLoopMs")) {
+                    obj.optLong("timeLoopMs", cur.timeLoopMs).coerceIn(250L, 5000L)
+                } else cur.timeLoopMs
+                val nextOverlayEnabled = if (obj.has("overlayEnabled")) {
+                    obj.optBoolean("overlayEnabled", cur.overlayEnabled)
+                } else cur.overlayEnabled
+                val nextOverlayOpacity = if (obj.has("overlayOpacity")) {
+                    obj.optDouble("overlayOpacity", cur.overlayOpacity.toDouble()).toFloat().coerceIn(0.25f, 1.0f)
+                } else cur.overlayOpacity
+
+                val updated = cur.copy(
+                    botId = nextBotId,
+                    personality = nextPersonality,
+                    whichPlay = nextWhich,
+                    responseDelayMs = nextDelay,
+                    timeLoopMs = nextLoop,
+                    overlayEnabled = nextOverlayEnabled,
+                    overlayOpacity = nextOverlayOpacity
+                )
+                prefs.save(updated)
+                BrawlOverlayService.applyExternalSettings(updated)
+            }
+        }
+
+        @JavascriptInterface
+        fun syncLastAnalysisFromWeb(json: String) {
+            if (json.isNotBlank()) {
+                runCatching { prefs.saveLastAnalysisJson(json) }
+            }
+        }
     }
 
     private val overlayLauncher = registerForActivityResult(
@@ -275,8 +369,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "2.5.0"
-        }.getOrDefault("2.5.0")
+            pkgInfo.versionName ?: "2.6.0"
+        }.getOrDefault("2.6.0")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {
@@ -394,6 +488,18 @@ class MainActivity : AppCompatActivity() {
 
         // Automatic background update check (tries configured server, falls back to public GitHub Releases)
         updateChecker.checkForUpdate(saved.serverUrl, manual = false)
+
+        // Keep Main BRAWL & Floating BRAWL synced in real time
+        BrawlOverlayService.onStateSynced = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new Event('nexus-brawl-native-sync'));",
+                        null
+                    )
+                }
+            }
+        }
 
         // Restore persistent Floating Logo automatically if enabled & permitted
         if (intent?.getBooleanExtra(EXTRA_RESTORE_FLOATING_LOGO, false) == true ||
@@ -1199,6 +1305,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        BrawlOverlayService.onStateSynced = null
         if (::updateChecker.isInitialized) {
             updateChecker.destroy()
         }
@@ -1252,6 +1359,7 @@ class MainActivity : AppCompatActivity() {
             put("hasNotificationPermission", hasNotificationPermission())
             put("batteryUnrestricted", isBatteryUnrestricted())
             put("serviceRunning", BrawlOverlayService.isServiceRunning)
+            put("responseDelayMs", BrawlPrefs.snapResponseDelayMs(saved.responseDelayMs))
             put("version", appVersionLabel)
         }.toString()
     }
@@ -1393,6 +1501,7 @@ class MainActivity : AppCompatActivity() {
             append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
             append("Notifications:      ${if (hasNotificationPermission()) "GRANTED" else "RECOMMENDED"}\n")
             append("Battery Mode:       ${if (isBatteryUnrestricted()) "UNRESTRICTED" else "OPTIMIZED"}\n")
+            append("Response Delay:     ${String.format(java.util.Locale.US, "%.2fs", saved.responseDelayMs / 1000.0)}\n")
             append("Connection:         ${if (online) "ONLINE" else "OFFLINE"}\n")
             append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}")
         }

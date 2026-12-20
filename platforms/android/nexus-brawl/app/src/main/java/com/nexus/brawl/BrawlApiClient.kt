@@ -41,7 +41,11 @@ data class BrawlSuggestion(
     val pvSan: List<String> = emptyList(),
     val topMoves: List<CandidateMove> = emptyList(),
     val wdl: Triple<Int, Int, Int>? = null,
-    val legalMovesCount: Int = 0
+    val legalMovesCount: Int = 0,
+    val pieceName: String = "",
+    val pieceSymbol: String = "",
+    val moveCategory: String = "Strategic",
+    val consequence: String = ""
 )
 
 class BrawlApiClient {

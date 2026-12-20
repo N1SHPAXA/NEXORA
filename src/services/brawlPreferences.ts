@@ -8,9 +8,28 @@ import {
   type BrawlPersonality,
   type BrawlSettings,
   type BrawlSideSelection,
+  type BrawlSuggestion,
   type BrawlTimeControlClass,
   type BrawlWhichPlay,
 } from '../types/brawl';
+
+interface NativeBrawlSyncBridge {
+  getBrawlSyncState?: () => string;
+  syncBrawlSettingsFromWeb?: (json: string) => void;
+  syncLastAnalysisFromWeb?: (json: string) => void;
+}
+
+function getNativeSyncBridge(): NativeBrawlSyncBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as Window & { NexusAndroid?: NativeBrawlSyncBridge }).NexusAndroid;
+  return bridge || null;
+}
+
+export function snapResponseDelayMs(raw: unknown): number {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : DEFAULT_BRAWL_SETTINGS.responseDelayMs;
+  const clamped = Math.max(250, Math.min(3000, n));
+  return Math.max(250, Math.min(3000, Math.round(clamped / 250) * 250));
+}
 
 const STORAGE_KEY = 'nexus_brawl_settings_v3';
 const CHANNEL_NAME = 'nexus_brawl_sync_v3';
@@ -50,7 +69,7 @@ const VALID_AUTO_PLAY_STATUSES = new Set<BrawlAutoPlayStatus>([
 ]);
 
 let cachedSettings: BrawlSettings | null = null;
-const listeners = new Set<(next: BrawlSettings, meta?: { fromExtension?: boolean }) => void>();
+const listeners = new Set<(next: BrawlSettings, meta?: { fromExtension?: boolean; fromNative?: boolean }) => void>();
 
 let syncChannel: BroadcastChannel | null = null;
 if (typeof BroadcastChannel !== 'undefined') {
@@ -107,6 +126,7 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
   const scanningEnabled = active ? Boolean(r.scanningEnabled) : false;
   const whichPlay: BrawlWhichPlay = r.whichPlay === 'b' ? 'b' : 'w';
   const timeLoopMs = Math.round(clamp(r.timeLoopMs, 250, 10000, DEFAULT_BRAWL_SETTINGS.timeLoopMs));
+  const responseDelayMs = snapResponseDelayMs(r.responseDelayMs);
 
   const rawSide = VALID_SIDE_SELECTIONS.has(r.sideSelection as BrawlSideSelection)
     ? (r.sideSelection as BrawlSideSelection)
@@ -143,6 +163,7 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     scanningEnabled,
     whichPlay,
     timeLoopMs,
+    responseDelayMs,
     buttonPos,
     panelPos,
     selectedBotId,
@@ -194,7 +215,7 @@ export type BrawlSettingsPatch = Partial<Omit<BrawlSettings, 'overlay' | 'permis
 
 export function updateBrawlSettings(
   updater: BrawlSettingsPatch | ((prev: BrawlSettings) => BrawlSettings),
-  meta?: { fromExtension?: boolean }
+  meta?: { fromExtension?: boolean; fromNative?: boolean }
 ): BrawlSettings {
   const prev = getBrawlSettings();
   const merged =
@@ -229,13 +250,107 @@ export function updateBrawlSettings(
       // ignore storage errors
     }
     syncChannel?.postMessage({ type: 'settings', payload: next });
+    if (!meta?.fromNative) {
+      const bridge = getNativeSyncBridge();
+      if (bridge && typeof bridge.syncBrawlSettingsFromWeb === 'function') {
+        try {
+          bridge.syncBrawlSettingsFromWeb(
+            JSON.stringify({
+              selectedBotId: next.selectedBotId,
+              personality: next.personality,
+              whichPlay: next.whichPlay,
+              responseDelayMs: next.responseDelayMs,
+              timeLoopMs: next.timeLoopMs,
+              overlayEnabled: next.overlay.enabled,
+              overlayOpacity: next.overlay.opacity,
+            })
+          );
+        } catch {
+          // ignore bridge sync errors
+        }
+      }
+    }
   }
   listeners.forEach((fn) => fn(next, meta));
   return next;
 }
 
+export function pullNativeBrawlSync(): void {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.getBrawlSyncState !== 'function') return;
+  try {
+    const raw = bridge.getBrawlSyncState();
+    if (!raw) return;
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const patch: BrawlSettingsPatch = {};
+    if (typeof data.selectedBotId === 'string' && VALID_BOT_IDS.has(data.selectedBotId)) {
+      patch.selectedBotId = data.selectedBotId;
+    }
+    if (typeof data.personality === 'string' && VALID_PERSONALITIES.has(data.personality as BrawlPersonality)) {
+      patch.personality = data.personality as BrawlPersonality;
+    }
+    if (typeof data.whichPlay === 'string') {
+      const wp = data.whichPlay.toLowerCase();
+      if (wp === 'w' || wp === 'white' || wp === 'which_white') patch.whichPlay = 'w';
+      else if (wp === 'b' || wp === 'black' || wp === 'which_black') patch.whichPlay = 'b';
+    }
+    if (typeof data.responseDelayMs === 'number' && Number.isFinite(data.responseDelayMs)) {
+      patch.responseDelayMs = snapResponseDelayMs(data.responseDelayMs);
+    }
+    if (typeof data.timeLoopMs === 'number' && Number.isFinite(data.timeLoopMs)) {
+      patch.timeLoopMs = Math.round(clamp(data.timeLoopMs, 250, 5000, DEFAULT_BRAWL_SETTINGS.timeLoopMs));
+    }
+    if (typeof data.overlayEnabled === 'boolean' || typeof data.overlayOpacity === 'number') {
+      patch.overlay = {
+        ...(typeof data.overlayEnabled === 'boolean' ? { enabled: data.overlayEnabled } : {}),
+        ...(typeof data.overlayOpacity === 'number' ? { opacity: clamp(data.overlayOpacity, 0.25, 1.0, 0.92) } : {}),
+      };
+    }
+    if (Object.keys(patch).length > 0) {
+      updateBrawlSettings(patch, { fromNative: true });
+    }
+  } catch {
+    // ignore malformed native sync payload
+  }
+}
+
+export function pushLastAnalysisToNative(suggestion: BrawlSuggestion): void {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.syncLastAnalysisFromWeb !== 'function') return;
+  try {
+    bridge.syncLastAnalysisFromWeb(
+      JSON.stringify({
+        fen: suggestion.fen,
+        uci: suggestion.uci,
+        san: suggestion.san,
+        from: suggestion.fromSquare,
+        to: suggestion.toSquare,
+        evaluationText: suggestion.evalLabel,
+        depth: suggestion.depth,
+        computeMs: suggestion.computeMs,
+        pieceName: suggestion.movedPiece,
+        moveCategory: suggestion.capturedPiece ? 'Tactical' : 'Strategic',
+        consequence: suggestion.explanation || suggestion.hintText,
+        botId: suggestion.botId,
+        updatedAt: suggestion.computedAt,
+      })
+    );
+  } catch {
+    // ignore bridge errors
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('nexus-brawl-native-sync', () => {
+    pullNativeBrawlSync();
+  });
+  queueMicrotask(() => {
+    pullNativeBrawlSync();
+  });
+}
+
 export function subscribeBrawlSettings(
-  listener: (next: BrawlSettings, meta?: { fromExtension?: boolean }) => void
+  listener: (next: BrawlSettings, meta?: { fromExtension?: boolean; fromNative?: boolean }) => void
 ): () => void {
   listeners.add(listener);
   return () => {

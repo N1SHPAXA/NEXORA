@@ -29,13 +29,23 @@ data class BrawlState(
     val panelHeightDp: Int = 460,
     val floatingLogoEnabled: Boolean = false,
     val floatingLogoTempHidden: Boolean = false,
-    val dualLaunchEnabled: Boolean = true
+    val dualLaunchEnabled: Boolean = true,
+    val responseDelayMs: Long = 1000L
 )
 
 class BrawlPrefs(context: Context) {
     companion object {
         const val DEFAULT_SERVER_URL = "https://ais-pre-b3vhk4spsnmyljhdjzs6f7-847575034983.asia-east1.run.app"
         private const val LEGACY_SERVER_URL = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app"
+        const val MIN_RESPONSE_DELAY_MS = 250L
+        const val MAX_RESPONSE_DELAY_MS = 3000L
+        const val RESPONSE_DELAY_STEP_MS = 250L
+
+        fun snapResponseDelayMs(rawMs: Long): Long {
+            val clamped = rawMs.coerceIn(MIN_RESPONSE_DELAY_MS, MAX_RESPONSE_DELAY_MS)
+            val steps = ((clamped + RESPONSE_DELAY_STEP_MS / 2L) / RESPONSE_DELAY_STEP_MS)
+            return (steps * RESPONSE_DELAY_STEP_MS).coerceIn(MIN_RESPONSE_DELAY_MS, MAX_RESPONSE_DELAY_MS)
+        }
     }
 
     private val isDebugBuild: Boolean =
@@ -74,7 +84,7 @@ class BrawlPrefs(context: Context) {
             whichPlay = side,
             botId = prefs.getString("botId", "bot_strategist_1800") ?: "bot_strategist_1800",
             personality = prefs.getString("personality", "balanced") ?: "balanced",
-            timeLoopMs = prefs.getLong("timeLoopMs", 1000L).coerceIn(300L, 5000L),
+            timeLoopMs = prefs.getLong("timeLoopMs", 1000L).coerceIn(250L, 5000L),
             overlayEnabled = prefs.getBoolean("overlayEnabled", true),
             overlayOpacity = prefs.getFloat("overlayOpacity", 0.92f).coerceIn(0.25f, 1.0f),
             strictFairPlay = prefs.getBoolean("strictFairPlay", false),
@@ -82,11 +92,12 @@ class BrawlPrefs(context: Context) {
             screenVisionConsentAccepted = prefs.getBoolean("screenVisionConsentAccepted", false),
             buttonXPercent = prefs.getFloat("buttonXPercent", -1f),
             buttonYPercent = prefs.getFloat("buttonYPercent", -1f),
-            panelWidthDp = prefs.getInt("panelWidthDp", 316).coerceIn(280, 480),
-            panelHeightDp = prefs.getInt("panelHeightDp", 460).coerceIn(340, 680),
+            panelWidthDp = prefs.getInt("panelWidthDp", 324).coerceIn(284, 480),
+            panelHeightDp = prefs.getInt("panelHeightDp", 520).coerceIn(360, 740),
             floatingLogoEnabled = prefs.getBoolean("floatingLogoEnabled", false),
             floatingLogoTempHidden = prefs.getBoolean("floatingLogoTempHidden", false),
-            dualLaunchEnabled = prefs.getBoolean("dualLaunchEnabled", true)
+            dualLaunchEnabled = prefs.getBoolean("dualLaunchEnabled", true),
+            responseDelayMs = snapResponseDelayMs(prefs.getLong("responseDelayMs", 1000L))
         )
     }
 
@@ -99,7 +110,7 @@ class BrawlPrefs(context: Context) {
             .putString("whichPlay", state.whichPlay.name)
             .putString("botId", state.botId)
             .putString("personality", state.personality)
-            .putLong("timeLoopMs", state.timeLoopMs.coerceIn(300L, 5000L))
+            .putLong("timeLoopMs", state.timeLoopMs.coerceIn(250L, 5000L))
             .putBoolean("overlayEnabled", state.overlayEnabled)
             .putFloat("overlayOpacity", state.overlayOpacity.coerceIn(0.25f, 1.0f))
             .putBoolean("strictFairPlay", state.strictFairPlay)
@@ -107,13 +118,20 @@ class BrawlPrefs(context: Context) {
             .putBoolean("screenVisionConsentAccepted", state.screenVisionConsentAccepted)
             .putFloat("buttonXPercent", state.buttonXPercent)
             .putFloat("buttonYPercent", state.buttonYPercent)
-            .putInt("panelWidthDp", state.panelWidthDp.coerceIn(280, 480))
-            .putInt("panelHeightDp", state.panelHeightDp.coerceIn(340, 680))
+            .putInt("panelWidthDp", state.panelWidthDp.coerceIn(284, 480))
+            .putInt("panelHeightDp", state.panelHeightDp.coerceIn(360, 740))
             .putBoolean("floatingLogoEnabled", state.floatingLogoEnabled)
             .putBoolean("floatingLogoTempHidden", state.floatingLogoTempHidden)
             .putBoolean("dualLaunchEnabled", state.dualLaunchEnabled)
+            .putLong("responseDelayMs", snapResponseDelayMs(state.responseDelayMs))
             .apply()
     }
+
+    fun saveLastAnalysisJson(json: String) {
+        prefs.edit().putString("lastAnalysisJson", json).apply()
+    }
+
+    fun loadLastAnalysisJson(): String? = prefs.getString("lastAnalysisJson", null)
 
     fun setFloatingLogoPrefs(enabled: Boolean, tempHidden: Boolean) {
         prefs.edit()
@@ -138,8 +156,8 @@ class BrawlPrefs(context: Context) {
 
     fun savePanelSize(wDp: Int, hDp: Int) {
         prefs.edit()
-            .putInt("panelWidthDp", wDp.coerceIn(280, 480))
-            .putInt("panelHeightDp", hDp.coerceIn(340, 680))
+            .putInt("panelWidthDp", wDp.coerceIn(284, 480))
+            .putInt("panelHeightDp", hDp.coerceIn(360, 740))
             .apply()
     }
 }

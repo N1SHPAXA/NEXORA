@@ -665,4 +665,107 @@ object BrawlChessCore {
         val pawns = cpWhite / 100.0
         return String.format(if (pawns >= 0) "+%.2f" else "%.2f", pawns)
     }
+
+    fun pieceDisplayName(type: Char): String = when (type.lowercaseChar()) {
+        'p' -> "Pawn"
+        'n' -> "Knight"
+        'b' -> "Bishop"
+        'r' -> "Rook"
+        'q' -> "Queen"
+        'k' -> "King"
+        else -> "Piece"
+    }
+
+    fun pieceUnicodeSymbol(color: Char, type: Char): String {
+        val white = color == 'w'
+        return when (type.lowercaseChar()) {
+            'k' -> if (white) "♔" else "♚"
+            'q' -> if (white) "♕" else "♛"
+            'r' -> if (white) "♖" else "♜"
+            'b' -> if (white) "♗" else "♝"
+            'n' -> if (white) "♘" else "♞"
+            'p' -> if (white) "♙" else "♟"
+            else -> ""
+        }
+    }
+
+    /**
+     * Enriches any legal engine recommendation with accurate, non-fabricated WHICH PIECE? metadata:
+     * piece name, Unicode symbol, category (Attacking / Defensive / Tactical / Strategic), and consequence.
+     */
+    fun enrichSuggestion(fen: String, raw: BrawlSuggestion, bot: BrawlBotInfo): BrawlSuggestion {
+        val valRes = validateFen(fen)
+        val state = valRes.state ?: return raw
+        val legal = generateLegalMoves(state)
+        val matched = legal.firstOrNull {
+            it.toUci().equals(raw.uci, ignoreCase = true) ||
+                (it.fromSquare().equals(raw.from, ignoreCase = true) && it.toSquare().equals(raw.to, ignoreCase = true))
+        } ?: return raw
+
+        val piece = state.board[matched.fr][matched.fc] ?: return raw
+        val opp = if (piece.color == 'w') 'b' else 'w'
+        val target = if (matched.enPassant) ChessPiece(opp, 'p') else state.board[matched.tr][matched.tc]
+        val wasInCheck = isInCheck(state.board, piece.color)
+        val wasAttacked = isSquareAttacked(state.board, matched.fr, matched.fc, opp)
+        val next = applyMove(state, matched)
+        val givesCheck = isInCheck(next.board, opp)
+        val oppLegalCount = if (givesCheck) generateLegalMoves(next).size else -1
+        val isMate = givesCheck && oppLegalCount == 0
+        val landsOnCenter = matched.tr in 2..5 && matched.tc in 2..5
+        val fromBackRank = (piece.color == 'w' && matched.fr == 7) || (piece.color == 'b' && matched.fr == 0)
+        val isDevelopment = fromBackRank && (piece.type == 'n' || piece.type == 'b')
+
+        val myValue = PIECE_VALUES[piece.type] ?: 0
+        val attacksHigherValue = run {
+            var foundThreat = false
+            val nextLegal = generateLegalMoves(next.copy(turn = piece.color))
+            for (nm in nextLegal) {
+                if (nm.fr == matched.tr && nm.tc == matched.tc) {
+                    val victim = next.board[nm.tr][nm.tc]
+                    if (victim != null && victim.color == opp && (PIECE_VALUES[victim.type] ?: 0) >= myValue) {
+                        foundThreat = true
+                        break
+                    }
+                }
+            }
+            foundThreat
+        }
+
+        val category = when {
+            isMate || givesCheck || target != null -> "Attacking"
+            wasInCheck || matched.castle != null || (wasAttacked && !isSquareAttacked(next.board, matched.tr, matched.tc, opp)) -> "Defensive"
+            matched.promo != null || matched.enPassant || attacksHigherValue -> "Tactical"
+            else -> "Strategic"
+        }
+
+        val pName = pieceDisplayName(piece.type)
+        val pSym = pieceUnicodeSymbol(piece.color, piece.type)
+        val pvTail = if (raw.pvSan.size > 1) " Next line: ${raw.pvSan.take(3).joinToString(" ")}." else ""
+
+        val consequence = when {
+            isMate -> "Delivers immediate checkmate with $pName on ${matched.toSquare()}."
+            givesCheck -> "Checks the opponent king, forcing a defensive reply.$pvTail"
+            target != null && matched.promo != null -> "Captures ${pieceDisplayName(target.type).lowercase()} and promotes to ${pieceDisplayName(matched.promo).lowercase()}.$pvTail"
+            matched.promo != null -> "Promotes pawn to ${pieceDisplayName(matched.promo).lowercase()}, gaining decisive material.$pvTail"
+            target != null -> "Captures opponent ${pieceDisplayName(target.type).lowercase()} on ${matched.toSquare()}.$pvTail"
+            wasInCheck -> "Resolves check and stabilizes king safety.$pvTail"
+            matched.castle != null -> "Secures king safety and activates the rook.$pvTail"
+            attacksHigherValue -> "Creates a tactical threat against a key enemy piece.$pvTail"
+            wasAttacked -> "Moves threatened $pName away from attack to ${matched.toSquare()}.$pvTail"
+            isDevelopment -> "Develops $pName into active play toward the center.$pvTail"
+            landsOnCenter -> "Improves $pName activity and central square control.$pvTail"
+            else -> "Repositions $pName from ${matched.fromSquare()} to ${matched.toSquare()} (${bot.name}).$pvTail"
+        }
+
+        val enrichedExplanation = "$pSym $pName ${matched.fromSquare()}→${matched.toSquare()} · $category · $consequence"
+
+        return raw.copy(
+            pieceName = pName,
+            pieceSymbol = pSym,
+            moveCategory = category,
+            consequence = consequence,
+            explanation = enrichedExplanation,
+            legalMovesCount = legal.size
+        )
+    }
 }

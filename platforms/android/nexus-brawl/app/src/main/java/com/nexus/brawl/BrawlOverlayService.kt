@@ -44,15 +44,15 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -72,6 +72,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         const val ACTION_DISABLE = "com.nexus.brawl.DISABLE"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
+        const val EXTRA_AUTO_SCAN_ONCE = "autoScanOnce"
         private const val CHANNEL_ID = "nexus_brawl_overlay_channel"
         private const val NOTIF_ID = 7071
         private const val HOLD_TO_DEACTIVATE_MS = 5000L
@@ -79,6 +80,34 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         var isServiceRunning: Boolean = false
         @Volatile
         var isBubbleVisible: Boolean = false
+        @Volatile
+        var onStateSynced: (() -> Unit)? = null
+        @Volatile
+        private var instance: BrawlOverlayService? = null
+
+        fun applyExternalSettings(newState: BrawlState) {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                svc.state = svc.state.copy(
+                    botId = newState.botId,
+                    personality = newState.personality,
+                    whichPlay = newState.whichPlay,
+                    responseDelayMs = BrawlPrefs.snapResponseDelayMs(newState.responseDelayMs),
+                    timeLoopMs = newState.timeLoopMs.coerceIn(250L, 5000L),
+                    overlayEnabled = newState.overlayEnabled,
+                    overlayOpacity = newState.overlayOpacity.coerceIn(0.25f, 1.0f)
+                )
+                svc.prefs.save(svc.state)
+                svc.lastPositionSig = null
+                svc.updateMoveOverlaySafely(
+                    svc.activeBoard,
+                    svc.activeSuggestion,
+                    svc.state.overlayEnabled,
+                    svc.state.overlayOpacity
+                )
+                if (svc.panelOpen) svc.rebuildPanelControls()
+            }
+        }
     }
 
     private lateinit var windowManager: WindowManager
@@ -92,8 +121,6 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     private var orbView: BrawlOrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
     private var toastView: TextView? = null
-    private var quickMenuContainer: FrameLayout? = null
-    private var quickMenuBackdrop: View? = null
     private var panelContainer: FrameLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var outsideDismissView: View? = null
@@ -125,11 +152,11 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     private var bots: List<BrawlBotInfo> = BrawlChessCore.DEFAULT_BOTS
 
     private var panelOpen = false
-    private var activeTab = "analysis"
+    private var activeTab = "brawl"
     private var expandedDrawer = "none"
     private var lastPositionSig: String? = null
     private var lastBoardStatus = "STANDBY"
-    private var statusMessage = "Tap SCAN SCREEN or enter a FEN below."
+    private var statusMessage = "Tap SCAN BOARD or enter a FEN below."
     private var recognitionSource = "On-Device Core"
     private var currentFen = ""
     private var currentOrientation = 'w'
@@ -141,6 +168,9 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     private var activeBoard: DetectedBoard? = null
     private var scanTimerRunning = false
     private var lastToastSig = ""
+    private var analyzing = false
+    private var isUncertainBoard = false
+    private val analysisToken = AtomicLong(0L)
 
     // Panel drag & resize tracking
     private var dragStartX = 0f
@@ -187,6 +217,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         isServiceRunning = true
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = BrawlPrefs(this)
@@ -265,7 +296,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 return START_STICKY
             }
             ACTION_OPEN_NEXUS -> {
-                dismissQuickMenu(animate = false)
+                minimizePanel()
                 val targetRoute = intent.getStringExtra(MainActivity.EXTRA_START_ROUTE) ?: "/"
                 launchMainNexusApp(targetRoute)
                 return START_STICKY
@@ -276,7 +307,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 return START_STICKY
             }
             ACTION_TOGGLE_SCAN -> {
-                onToggleScan()
+                if (state.scanning) onStopScan() else onScanBoard()
                 updateNotification()
                 return START_STICKY
             }
@@ -291,6 +322,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
+        val autoScanOnce = intent?.getBooleanExtra(EXTRA_AUTO_SCAN_ONCE, false) == true
         @Suppress("DEPRECATION")
         val resultData: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         if (resultCode == Activity.RESULT_OK && resultData != null) {
@@ -307,6 +339,14 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             }
             setupMediaProjection(resultCode, resultData)
             restoreFloatingLogo()
+            if (autoScanOnce) {
+                openCompactPanel()
+                startAutoScanLoop()
+                orbView?.setScanning(state.scanning)
+                updateNotification()
+                rebuildPanelControls()
+                mainHandler.postDelayed({ captureAndAnalyzeOnce(forceRescan = true) }, 260L)
+            }
         }
 
         if (state.scanning && !scanTimerRunning) {
@@ -335,8 +375,10 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     override fun onDestroy() {
+        instance = null
         isServiceRunning = false
         isBubbleVisible = false
+        analysisToken.incrementAndGet()
         edgeSnapAnimator?.cancel()
         edgeSnapAnimator = null
         super.onDestroy()
@@ -537,7 +579,6 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                         holdStart = 0L
                         orb.setHoldProgress(0f)
                         mainHandler.removeCallbacks(holdRunnable)
-                        dismissQuickMenu(animate = false)
                     }
                     if (moved) {
                         lp.x = (startX + dx.toInt()).coerceIn(0, max(0, curMetrics.widthPixels - sizePx))
@@ -573,7 +614,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                         state = state.copy(buttonXPercent = xp, buttonYPercent = yp)
                         prefs.saveOrbPercent(xp, yp)
                     } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        if (panelOpen) minimizePanel() else toggleQuickMenu()
+                        toggleCompactPanel()
                     }
                     true
                 }
@@ -619,371 +660,6 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             lp.y = lp.y.coerceIn(safeTop, maxY)
         }
         runCatching { windowManager.updateViewLayout(orb, lp) }
-        dismissQuickMenu(animate = false)
-    }
-
-    private fun toggleQuickMenu() {
-        if (quickMenuContainer != null) dismissQuickMenu(animate = true) else openQuickMenu()
-    }
-
-    private fun openQuickMenu() {
-        if (quickMenuContainer != null || panelOpen) return
-        val metrics = getRealMetrics()
-        val dp = metrics.density
-        val orbLp = orbParams
-
-        val backdrop = View(this).apply {
-            setBackgroundColor(Color.argb(72, 2, 4, 12))
-            setOnClickListener { dismissQuickMenu(animate = true) }
-        }
-        val backdropLp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        )
-        quickMenuBackdrop = backdrop
-        runCatching { windowManager.addView(backdrop, backdropLp) }
-
-        val cardWidth = min((276 * dp).toInt(), (metrics.widthPixels * 0.9f).toInt())
-        val container = FrameLayout(this)
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 22 * dp
-                setColor(Color.argb(246, 8, 10, 20))
-                setStroke((1.5f * dp).toInt(), Color.argb(185, 139, 92, 246))
-            }
-            alpha = 0f
-            scaleX = 0.86f
-            scaleY = 0.86f
-        }
-
-        // Header: Official NEXUS logo + live status + minimize + close
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, (10 * dp).toInt())
-        }
-        val logo = ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams((34 * dp).toInt(), (34 * dp).toInt()).apply {
-                rightMargin = (10 * dp).toInt()
-            }
-        }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
-            text = "NEXUS BRAWL"
-            textSize = 14.5f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-        })
-        titleCol.addView(TextView(this).apply {
-            text = if (state.scanning) "SCANNING · Live Vision" else "READY · Mini Control"
-            textSize = 10f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(if (state.scanning) Color.rgb(110, 231, 183) else Color.rgb(125, 211, 252))
-        })
-        val minBtn = TextView(this).apply {
-            text = "−"
-            textSize = 18f
-            setTextColor(Color.rgb(203, 213, 225))
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt()).apply {
-                rightMargin = (4 * dp).toInt()
-            }
-            background = GradientDrawable().apply {
-                cornerRadius = 8 * dp
-                setColor(Color.argb(40, 148, 163, 184))
-            }
-            setOnClickListener { dismissQuickMenu(animate = true) }
-        }
-        val closeX = TextView(this).apply {
-            text = "✕"
-            textSize = 13.5f
-            setTextColor(Color.rgb(148, 163, 184))
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 8 * dp
-                setColor(Color.argb(40, 148, 163, 184))
-            }
-            setOnClickListener { dismissQuickMenu(animate = true) }
-        }
-        header.addView(logo)
-        header.addView(titleCol)
-        header.addView(minBtn)
-        header.addView(closeX)
-        card.addView(header)
-
-        // Divider
-        card.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (1 * dp).toInt().coerceAtLeast(1)
-            ).apply {
-                bottomMargin = (10 * dp).toInt()
-            }
-            setBackgroundColor(Color.argb(55, 148, 163, 255))
-        })
-
-        // 2x2 Quick Actions Grid (Chess VOID, 25 Bots, Analysis / FEN, Profile / Wallet)
-        val gridRow1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        gridRow1.addView(
-            quickTileButton("Chess VOID", "Live Play", Color.rgb(32, 20, 68), Color.rgb(167, 139, 250)) {
-                dismissQuickMenu(animate = false)
-                launchMainNexusApp("/chess-void")
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = (5 * dp).toInt()
-            }
-        )
-        gridRow1.addView(
-            quickTileButton("25 Bots", "AI Arena", Color.rgb(16, 30, 56), Color.rgb(56, 189, 248)) {
-                dismissQuickMenu(animate = false)
-                launchMainNexusApp("/bots")
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = (5 * dp).toInt()
-            }
-        )
-        card.addView(gridRow1)
-
-        val gridRow2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = (8 * dp).toInt()
-            }
-        }
-        gridRow2.addView(
-            quickTileButton("Analysis / FEN", "Stockfish 17.1", Color.rgb(20, 26, 48), Color.rgb(129, 140, 248)) {
-                dismissQuickMenu(animate = false)
-                openCompactPanel()
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = (5 * dp).toInt()
-            }
-        )
-        gridRow2.addView(
-            quickTileButton("Profile / Wallet", "Same Account", Color.rgb(18, 36, 42), Color.rgb(52, 211, 153)) {
-                dismissQuickMenu(animate = false)
-                launchMainNexusApp("/profile")
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = (5 * dp).toInt()
-            }
-        )
-        card.addView(gridRow2)
-
-        // Live Pause / Scan toggle (only shown when Screen Vision projection is active)
-        if (mediaProjection != null) {
-            val scanLabel = if (state.scanning) "Pause Live Screen Scan" else "Resume Live Screen Scan"
-            val scanBg = if (state.scanning) Color.rgb(22, 62, 52) else Color.rgb(28, 38, 68)
-            val scanStroke = if (state.scanning) Color.rgb(52, 211, 153) else Color.rgb(125, 211, 252)
-            card.addView(quickMenuButton(scanLabel, scanBg, scanStroke) {
-                onToggleScan()
-                updateNotification()
-                dismissQuickMenu(animate = false)
-                openQuickMenu()
-            })
-        }
-
-        // Primary CTA: Expand Full NEXUS BRAWL
-        card.addView(quickMenuButton("Expand Full NEXUS BRAWL", Color.rgb(109, 40, 217), Color.rgb(196, 181, 253)) {
-            dismissQuickMenu(animate = false)
-            launchMainNexusApp("/")
-        })
-
-        // Footer row: Hide Bubble & Disable
-        val footerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = (8 * dp).toInt()
-            }
-        }
-        footerRow.addView(
-            compactFooterButton("Hide Bubble", Color.rgb(24, 30, 48), Color.argb(110, 148, 163, 255)) {
-                hideTemporarily()
-            },
-            LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
-                rightMargin = (5 * dp).toInt()
-            }
-        )
-        footerRow.addView(
-            compactFooterButton("Disable", Color.rgb(65, 18, 36), Color.argb(145, 244, 63, 94)) {
-                dismissQuickMenu(animate = false)
-                deactivateCompletely()
-            },
-            LinearLayout.LayoutParams(0, (34 * dp).toInt(), 1f).apply {
-                leftMargin = (5 * dp).toInt()
-            }
-        )
-        card.addView(footerRow)
-
-        container.addView(card, FrameLayout.LayoutParams(cardWidth, FrameLayout.LayoutParams.WRAP_CONTENT))
-
-        val estHeight = if (mediaProjection != null) (348 * dp).toInt() else (302 * dp).toInt()
-        val posX = if (orbLp != null && orbLp.x < metrics.widthPixels / 2) {
-            (orbLp.x + (10 * dp).toInt()).coerceIn(12, max(12, metrics.widthPixels - cardWidth - 12))
-        } else {
-            (metrics.widthPixels - cardWidth - (14 * dp).toInt()).coerceAtLeast(12)
-        }
-        val posY = if (orbLp != null) {
-            (orbLp.y - estHeight / 3).coerceIn(
-                (40 * dp).toInt(),
-                max((40 * dp).toInt(), metrics.heightPixels - estHeight - (56 * dp).toInt())
-            )
-        } else {
-            (metrics.heightPixels - estHeight) / 2
-        }
-
-        val lp = WindowManager.LayoutParams(
-            cardWidth,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = posX
-            y = posY
-        }
-
-        quickMenuContainer = container
-        runCatching {
-            windowManager.addView(container, lp)
-            card.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(180L)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-        }
-    }
-
-    private fun dismissQuickMenu(animate: Boolean) {
-        val container = quickMenuContainer ?: return
-        val backdrop = quickMenuBackdrop
-        quickMenuContainer = null
-        quickMenuBackdrop = null
-        if (animate && container.childCount > 0) {
-            val card = container.getChildAt(0)
-            card.animate()
-                .alpha(0f)
-                .scaleX(0.86f)
-                .scaleY(0.86f)
-                .setDuration(130L)
-                .withEndAction {
-                    runCatching { windowManager.removeView(container) }
-                    backdrop?.let { runCatching { windowManager.removeView(it) } }
-                }
-                .start()
-        } else {
-            runCatching { windowManager.removeView(container) }
-            backdrop?.let { runCatching { windowManager.removeView(it) } }
-        }
-    }
-
-    private fun quickTileButton(
-        title: String,
-        subtitle: String,
-        bgColor: Int,
-        strokeColor: Int,
-        onClick: () -> Unit
-    ): LinearLayout {
-        val dp = resources.displayMetrics.density
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((10 * dp).toInt(), (9 * dp).toInt(), (10 * dp).toInt(), (9 * dp).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 13 * dp
-                setColor(bgColor)
-                setStroke((1 * dp).toInt(), strokeColor)
-            }
-            addView(TextView(context).apply {
-                text = title
-                textSize = 11.5f
-                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                maxLines = 1
-            })
-            addView(TextView(context).apply {
-                text = subtitle
-                textSize = 9.5f
-                setTextColor(Color.rgb(203, 213, 225))
-                maxLines = 1
-            })
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun compactFooterButton(
-        label: String,
-        bgColor: Int,
-        strokeColor: Int,
-        onClick: () -> Unit
-    ): Button {
-        val dp = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            gravity = Gravity.CENTER
-            textSize = 11f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 0)
-            minimumHeight = (34 * dp).toInt()
-            background = GradientDrawable().apply {
-                cornerRadius = 10 * dp
-                setColor(bgColor)
-                setStroke((1 * dp).toInt(), strokeColor)
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun quickMenuButton(label: String, bgColor: Int, strokeColor: Int, onClick: () -> Unit): Button {
-        val dp = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            gravity = Gravity.CENTER
-            textSize = 12f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            minimumHeight = (38 * dp).toInt()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (38 * dp).toInt()
-            ).apply {
-                topMargin = (9 * dp).toInt()
-            }
-            background = GradientDrawable().apply {
-                cornerRadius = 11 * dp
-                setColor(bgColor)
-                setStroke((1 * dp).toInt(), strokeColor)
-            }
-            setOnClickListener { onClick() }
-        }
     }
 
     private fun launchMainNexusApp(route: String = "/") {
@@ -997,7 +673,6 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     private fun hideTemporarily() {
-        dismissQuickMenu(animate = false)
         minimizePanel()
         dismissMiniToast()
         detachMoveOverlay()
@@ -1147,16 +822,26 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         )
         val badgeColor = when {
             fpEval.locked -> Color.rgb(253, 230, 138)
+            analyzing -> Color.rgb(56, 189, 248)
+            isUncertainBoard -> Color.rgb(251, 191, 36)
             state.scanning -> Color.rgb(216, 180, 254)
             activeSuggestion != null -> Color.rgb(125, 211, 252)
             else -> Color.rgb(148, 163, 184)
+        }
+        val badgeText = when {
+            fpEval.locked -> "FAIR-PLAY LOCK"
+            analyzing -> "ANALYZING"
+            isUncertainBoard -> "UNCERTAIN"
+            state.scanning -> "SCANNING"
+            activeSuggestion != null -> lastBoardStatus
+            else -> "READY"
         }
         val ui = BrawlPanelViewHelper.PanelUiState(
             state = state,
             bots = bots,
             activeTab = activeTab,
             expandedDrawer = expandedDrawer,
-            statusBadge = if (fpEval.locked) "FAIR-PLAY LOCK" else lastBoardStatus,
+            statusBadge = badgeText,
             statusColor = badgeColor,
             statusMessage = statusMessage,
             recognitionSource = recognitionSource,
@@ -1167,7 +852,10 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             legalMovesCount = currentLegalMoves,
             fenError = fenError,
             suggestion = activeSuggestion,
-            fairPlay = fpEval
+            fairPlay = fpEval,
+            analyzing = analyzing,
+            hasMediaProjection = mediaProjection != null,
+            isUncertain = isUncertainBoard
         )
         BrawlPanelViewHelper.buildPanelContent(this, container, ui, this)
     }
@@ -1187,6 +875,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         state = state.copy(whichPlay = wp)
         prefs.save(state)
         lastPositionSig = null
+        onStateSynced?.invoke()
         if (currentFen.isNotEmpty()) {
             val parts = currentFen.split(Regex("\\s+")).toMutableList()
             if (parts.size >= 4 && wp != WhichPlay.AUTO_SIDE) {
@@ -1197,17 +886,45 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         }
         rebuildPanelControls()
     }
-    override fun onToggleScan() {
-        if (state.scanning) stopAutoScanLoop() else startAutoScanLoop()
+    override fun onScanBoard() {
+        if (mediaProjection == null || !state.screenVisionConsentAccepted) {
+            val req = Intent(this, ScreenCaptureRequestActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            runCatching { startActivity(req) }
+            return
+        }
+        startAutoScanLoop()
         orbView?.setScanning(state.scanning)
         updateNotification()
         rebuildPanelControls()
-    }
-    override fun onAnalyzeOnce() {
         captureAndAnalyzeOnce(forceRescan = true)
+    }
+    override fun onStopScan() {
+        stopAutoScanLoop()
+        orbView?.setScanning(false)
+        updateNotification()
+        rebuildPanelControls()
+    }
+    override fun onWhichPiece() {
+        if (currentFen.isNotEmpty()) {
+            analyzeValidFenAsync(currentFen, activeBoard)
+        } else if (mediaProjection != null) {
+            captureAndAnalyzeOnce(forceRescan = true)
+        } else {
+            onScanBoard()
+        }
+    }
+    override fun onAnalyzePosition() {
+        if (currentFen.isNotEmpty()) {
+            analyzeValidFenAsync(currentFen, activeBoard)
+        } else {
+            onScanBoard()
+        }
     }
     override fun onRunManualFen(fen: String) {
         fenError = null
+        isUncertainBoard = false
         runManualAnalysis(fen)
     }
     override fun onRequestFenFocus(editText: EditText, focused: Boolean) {
@@ -1226,25 +943,36 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         expandedDrawer = "none"
         prefs.save(state)
         lastPositionSig = null
-        if (currentFen.isNotEmpty()) analyzeValidFenAsync(currentFen, null)
+        onStateSynced?.invoke()
+        if (currentFen.isNotEmpty()) analyzeValidFenAsync(currentFen, activeBoard)
         else rebuildPanelControls()
     }
     override fun onSelectPersonality(personality: String) {
         state = state.copy(personality = personality)
         prefs.save(state)
         lastPositionSig = null
-        if (currentFen.isNotEmpty()) analyzeValidFenAsync(currentFen, null)
+        onStateSynced?.invoke()
+        if (currentFen.isNotEmpty()) analyzeValidFenAsync(currentFen, activeBoard)
         else rebuildPanelControls()
     }
     override fun onSelectTimeLoop(ms: Long) {
-        state = state.copy(timeLoopMs = ms)
+        state = state.copy(timeLoopMs = ms.coerceIn(250L, 5000L))
         prefs.save(state)
+        onStateSynced?.invoke()
+        rebuildPanelControls()
+    }
+    override fun onChangeResponseDelay(ms: Long) {
+        state = state.copy(responseDelayMs = BrawlPrefs.snapResponseDelayMs(ms))
+        prefs.save(state)
+        onStateSynced?.invoke()
         rebuildPanelControls()
     }
     override fun onSelectFairPlayContext(ctx: String) {
         state = state.copy(fairPlayContext = ctx)
         prefs.save(state)
         if (ctx == "pvp_live") {
+            analysisToken.incrementAndGet()
+            analyzing = false
             activeSuggestion = null
             lastBoardStatus = "FAIR-PLAY LOCK"
             updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
@@ -1256,11 +984,13 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     override fun onToggleOverlayEnabled(enabled: Boolean) {
         state = state.copy(overlayEnabled = enabled)
         prefs.save(state)
+        onStateSynced?.invoke()
         updateMoveOverlaySafely(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
     }
     override fun onChangeOverlayOpacity(opacity: Float) {
-        state = state.copy(overlayOpacity = opacity)
+        state = state.copy(overlayOpacity = opacity.coerceIn(0.25f, 1.0f))
         prefs.save(state)
+        onStateSynced?.invoke()
         updateMoveOverlaySafely(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
     }
     override fun onToggleStrictFairPlay(strict: Boolean) {
@@ -1337,12 +1067,16 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     private fun stopAutoScanLoop() {
+        analysisToken.incrementAndGet()
+        analyzing = false
+        isUncertainBoard = false
         state = state.copy(scanning = false)
         prefs.save(state)
         scanTimerRunning = false
         mainHandler.removeCallbacks(scanRunnable)
         stockfishBridge.stop()
         stockfishBridge.suspend()
+        teardownMediaProjection()
         activeSuggestion = null
         activeBoard = null
         lastPositionSig = null
@@ -1375,6 +1109,8 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             isManualFen = board == null
         )
         if (fp.locked) {
+            analysisToken.incrementAndGet()
+            analyzing = false
             activeSuggestion = null
             lastBoardStatus = "FAIR-PLAY LOCK"
             statusMessage = fp.reason ?: "Paused under Fair-Play."
@@ -1383,53 +1119,87 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             return
         }
 
+        val token = analysisToken.incrementAndGet()
         val bot = bots.firstOrNull { it.id == state.botId } ?: bots.first()
         val sig = "$fen|${bot.id}|${state.personality}"
         lastPositionSig = sig
+        analyzing = true
         lastBoardStatus = "ANALYZING"
         if (panelOpen) rebuildPanelControls()
 
+        val targetDelayMs = BrawlPrefs.snapResponseDelayMs(state.responseDelayMs)
+        val thinkMovetimeMs = (state.timeLoopMs - 140L).coerceIn(450L, 2500L)
+        val serverFallback = state.serverFallbackEnabled
+        val serverUrl = state.serverUrl
+        val personality = state.personality
+        val whichPlay = state.whichPlay
+
         worker.execute {
-            var suggestion = stockfishBridge.analyzeBlocking(
+            val startedAt = System.currentTimeMillis()
+            var rawSuggestion = stockfishBridge.analyzeBlocking(
                 fen = fen,
                 bot = bot,
-                personality = state.personality,
-                movetimeMs = (state.timeLoopMs - 140L).coerceIn(300L, 2500L)
+                personality = personality,
+                movetimeMs = thinkMovetimeMs
             )
-            if (suggestion == null && state.serverFallbackEnabled) {
-                val sideHint = when (state.whichPlay) {
+            if (rawSuggestion == null && serverFallback) {
+                val sideHint = when (whichPlay) {
                     WhichPlay.WHICH_WHITE -> "white"
                     WhichPlay.WHICH_BLACK -> "black"
                     WhichPlay.AUTO_SIDE -> "auto"
                 }
-                suggestion = apiClient.requestSuggestion(
-                    baseUrl = state.serverUrl,
+                rawSuggestion = apiClient.requestSuggestion(
+                    baseUrl = serverUrl,
                     fen = fen,
                     botId = bot.id,
-                    personality = state.personality,
+                    personality = personality,
                     sideHint = sideHint
                 )
             }
+            val enriched = rawSuggestion?.let { BrawlChessCore.enrichSuggestion(fen, it, bot) }
+            val elapsed = System.currentTimeMillis() - startedAt
+            val waitMs = (targetDelayMs - elapsed).coerceAtLeast(0L)
 
-            mainHandler.post {
+            mainHandler.postDelayed({
+                if (analysisToken.get() != token) return@postDelayed
+                analyzing = false
                 activeBoard = board
-                activeSuggestion = suggestion
-                lastBoardStatus = if (suggestion != null) {
-                    "LOCKED · ${suggestion.san}"
+                activeSuggestion = enriched
+                lastBoardStatus = if (enriched != null) {
+                    "LOCKED · ${enriched.san}"
                 } else {
                     "NO MOVE"
                 }
-                if (suggestion != null) {
-                    statusMessage = suggestion.explanation
-                    val toastKey = "$fen|${suggestion.uci}|${bot.id}"
+                if (enriched != null) {
+                    statusMessage = enriched.consequence.ifBlank { enriched.explanation }
+                    val payload = JSONObject().apply {
+                        put("fen", fen)
+                        put("uci", enriched.uci)
+                        put("san", enriched.san)
+                        put("from", enriched.from)
+                        put("to", enriched.to)
+                        put("evaluationText", enriched.evaluationText)
+                        put("depth", enriched.depth)
+                        put("computeMs", enriched.computeMs)
+                        put("pieceName", enriched.pieceName)
+                        put("pieceSymbol", enriched.pieceSymbol)
+                        put("moveCategory", enriched.moveCategory)
+                        put("consequence", enriched.consequence)
+                        put("botId", bot.id)
+                        put("updatedAt", System.currentTimeMillis())
+                    }.toString()
+                    prefs.saveLastAnalysisJson(payload)
+                    onStateSynced?.invoke()
+
+                    val toastKey = "$fen|${enriched.uci}|${bot.id}"
                     if (!panelOpen && toastKey != lastToastSig) {
                         lastToastSig = toastKey
-                        showMiniToast("${suggestion.san}  ${suggestion.from}→${suggestion.to}  ${suggestion.evaluationText}")
+                        showMiniToast("${enriched.pieceSymbol} ${enriched.san}  ${enriched.from}→${enriched.to}  ${enriched.evaluationText}".trim())
                     }
                 }
-                updateMoveOverlaySafely(board, suggestion, state.overlayEnabled, state.overlayOpacity)
+                updateMoveOverlaySafely(board, enriched, state.overlayEnabled, state.overlayOpacity)
                 if (panelOpen) rebuildPanelControls()
-            }
+            }, waitMs)
         }
     }
 
@@ -1469,8 +1239,13 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 val detected = res.board
                 if (!res.found || detected == null) {
                     mainHandler.post {
+                        isUncertainBoard = res.found
                         lastBoardStatus = if (res.found) "UNCERTAIN" else "NO BOARD"
-                        statusMessage = res.reason ?: "No chessboard detected on screen."
+                        statusMessage = if (res.found) {
+                            res.reason ?: "Board detection is uncertain. Confirm orientation or rescan."
+                        } else {
+                            "No chessboard detected. Open a chessboard and try again."
+                        }
                         currentConfidence = res.confidence
                         activeSuggestion = null
                         activeBoard = null
@@ -1491,6 +1266,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 if (!forceRescan && fullSig == lastPositionSig && activeSuggestion != null) {
                     mainHandler.post {
                         activeBoard = scaledBoard
+                        isUncertainBoard = scaledBoard.confidence < 78
                         updateMoveOverlaySafely(scaledBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
                     }
                     return@execute
@@ -1503,6 +1279,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                     currentTurn = scaledBoard.turn
                     currentConfidence = scaledBoard.confidence
                     currentLegalMoves = scaledBoard.legalMovesCount
+                    isUncertainBoard = scaledBoard.confidence < 78
                     analyzeValidFenAsync(scaledBoard.fen, scaledBoard)
                 }
             }
@@ -1517,7 +1294,6 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         stopAutoScanLoop()
         state = state.copy(active = false, scanning = false, floatingLogoEnabled = false, floatingLogoTempHidden = false)
         prefs.save(state)
-        dismissQuickMenu(animate = false)
         dismissMiniToast()
         detachAllOverlays()
         isBubbleVisible = false
@@ -1527,7 +1303,6 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     private fun detachAllOverlays() {
-        dismissQuickMenu(animate = false)
         minimizePanel()
         edgeSnapAnimator?.cancel()
         edgeSnapAnimator = null
@@ -1565,9 +1340,9 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     private fun buildNotification(): Notification {
-        val openAppIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_OPEN_NEXUS }
-        val openAppPi = PendingIntent.getService(
-            this, 0, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openPanelIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_OPEN_PANEL }
+        val openPanelPi = PendingIntent.getService(
+            this, 0, openPanelIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val disableIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_DISABLE }
         val disablePi = PendingIntent.getService(
@@ -1575,7 +1350,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nexus_brawl)
-            .setContentIntent(openAppPi)
+            .setContentIntent(openPanelPi)
             .setOngoing(true)
 
         if (state.floatingLogoTempHidden) {
@@ -1584,9 +1359,9 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 this, 3, restoreIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder
-                .setContentTitle("NEXUS Floating Logo Hidden")
-                .setContentText("Temporarily hidden · Tap Restore Logo to show it again")
-                .addAction(android.R.drawable.ic_menu_view, "Restore Logo", restorePi)
+                .setContentTitle("NEXUS BRAWL Hidden")
+                .setContentText("Temporarily hidden · Tap Restore to show Floating BRAWL")
+                .addAction(android.R.drawable.ic_menu_view, "Restore", restorePi)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable", disablePi)
         } else {
             val hideIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_HIDE_TEMP }
@@ -1594,8 +1369,9 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 this, 4, hideIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder
-                .setContentTitle("NEXUS Floating Logo Active")
-                .setContentText(if (state.scanning) "Auto-scan active · Tap to open NEXUS" else "Floating over apps · Drag to move")
+                .setContentTitle("NEXUS BRAWL Active")
+                .setContentText(if (state.scanning) "Board scan active · Tap to open BRAWL Panel" else "Floating BRAWL ready · Tap to open assistant")
+                .addAction(android.R.drawable.ic_menu_compass, "Open Panel", openPanelPi)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide", hidePi)
                 .addAction(android.R.drawable.ic_delete, "Disable", disablePi)
         }

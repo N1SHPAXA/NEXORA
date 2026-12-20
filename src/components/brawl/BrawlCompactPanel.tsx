@@ -35,6 +35,8 @@ interface BrawlCompactPanelProps {
   onChangeWhichPlay: (side: BrawlWhichPlay) => void;
   onSwitchEngine: (bot: ChessBotProfile) => void;
   onChangeTimeLoop: (ms: number) => void;
+  onChangeResponseDelay: (ms: number) => void;
+  onWhichPiece: () => void;
 }
 
 const TIME_LOOP_OPTIONS = [
@@ -96,6 +98,8 @@ export function BrawlCompactPanel({
   onChangeWhichPlay,
   onSwitchEngine,
   onChangeTimeLoop,
+  onChangeResponseDelay,
+  onWhichPiece,
 }: BrawlCompactPanelProps) {
   const [drawer, setDrawer] = useState<ActiveDrawer>('none');
   const [measuredHeight, setMeasuredHeight] = useState(372);
@@ -359,6 +363,24 @@ export function BrawlCompactPanel({
                   </span>
                 </div>
 
+                <div className="flex items-start justify-between gap-2 rounded-lg border border-cyan-400/20 bg-cyan-500/[0.06] px-2.5 py-1.5 text-[11px]">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-cyan-200 truncate">
+                      {suggestion.pieceSquareLabel || `${suggestion.movedPiece.toUpperCase()} ${suggestion.fromSquare} → ${suggestion.toSquare}`}
+                    </div>
+                    <p className="text-[10px] leading-snug text-slate-300 line-clamp-2">
+                      {suggestion.explanation || suggestion.hintText}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onWhichPiece}
+                    className="shrink-0 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-cyan-200 hover:bg-cyan-500/25"
+                  >
+                    Which?
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[10px] text-slate-400">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2 w-2 rounded-xs border border-purple-500 bg-[#581C87]" />
@@ -455,9 +477,9 @@ export function BrawlCompactPanel({
               }`}
             >
               <Clock className="h-4 w-4 text-indigo-300" />
-              <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">TIME LOOP</span>
+              <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">DELAY</span>
               <span className="font-mono text-[10px] text-indigo-300 tabular-nums">
-                {formatTimeLoopLabel(settings.timeLoopMs)}
+                {(settings.responseDelayMs / 1000).toFixed(2)}s
               </span>
             </button>
 
@@ -540,43 +562,72 @@ export function BrawlCompactPanel({
           </section>
         )}
 
-        {/* TIME LOOP DRAWER — CONTINUOUS SCAN INTERVAL */}
+        {/* TIME DRAWER — RESPONSE DELAY SLIDER (SYNCED) & LOOP INTERVAL */}
         {drawer === 'timeloop' && (
-          <section className="mt-3 pt-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-white">
-                Time Loop Interval
-              </span>
-              <span className="font-mono text-[11px] font-semibold text-indigo-300 tabular-nums">
-                {formatTimeLoopLabel(settings.timeLoopMs)}
-              </span>
+          <section className="mt-3 space-y-3 pt-3">
+            <div className="rounded-xl border border-indigo-400/25 bg-[#090817] p-2.5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-white">
+                  Response Time (Move Delay)
+                </span>
+                <span className="font-mono text-xs font-bold text-cyan-300 tabular-nums">
+                  {(settings.responseDelayMs / 1000).toFixed(2)}s
+                </span>
+              </div>
+              <input
+                type="range"
+                min={250}
+                max={3000}
+                step={250}
+                value={settings.responseDelayMs}
+                onChange={(e) => onChangeResponseDelay(Number(e.target.value))}
+                aria-label="Response Time Delay"
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-indigo-950 accent-violet-400"
+              />
+              <div className="mt-1 flex justify-between font-mono text-[9.5px] text-slate-400 tabular-nums">
+                <span>0.25s</span>
+                <span>1.00s</span>
+                <span>2.00s</span>
+                <span>3.00s</span>
+              </div>
+              <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
+                Waits only until this delay completes — never reduces chess accuracy. Synced with Floating BRAWL.
+              </p>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {TIME_LOOP_OPTIONS.map((opt) => {
-                const selected = settings.timeLoopMs === opt.ms;
-                return (
-                  <button
-                    key={opt.ms}
-                    type="button"
-                    onClick={() => {
-                      onChangeTimeLoop(opt.ms);
-                      setDrawer('none');
-                    }}
-                    className={`min-h-[44px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                      selected
-                        ? 'border-indigo-400/70 bg-indigo-500/20 text-white'
-                        : 'border-white/[0.07] bg-[#0B0916] text-slate-300 hover:border-indigo-400/40'
-                    }`}
-                  >
-                    <div className="font-mono text-xs font-semibold tabular-nums">{opt.label}</div>
-                    <div className="text-[10px] text-slate-400">{opt.desc}</div>
-                  </button>
-                );
-              })}
+
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-white">
+                  Auto-Scan Loop Interval
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-indigo-300 tabular-nums">
+                  {formatTimeLoopLabel(settings.timeLoopMs)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {TIME_LOOP_OPTIONS.map((opt) => {
+                  const selected = settings.timeLoopMs === opt.ms;
+                  return (
+                    <button
+                      key={opt.ms}
+                      type="button"
+                      onClick={() => {
+                        onChangeTimeLoop(opt.ms);
+                        setDrawer('none');
+                      }}
+                      className={`min-h-[44px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                        selected
+                          ? 'border-indigo-400/70 bg-indigo-500/20 text-white'
+                          : 'border-white/[0.07] bg-[#0B0916] text-slate-300 hover:border-indigo-400/40'
+                      }`}
+                    >
+                      <div className="font-mono text-xs font-semibold tabular-nums">{opt.label}</div>
+                      <div className="text-[10px] text-slate-400">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <p className="mt-2 text-[11px] text-slate-400">
-              Checks every {formatTimeLoopLabel(settings.timeLoopMs)} and skips recalculation when the position is unchanged.
-            </p>
           </section>
         )}
       </div>

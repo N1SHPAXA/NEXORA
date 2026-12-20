@@ -10,7 +10,11 @@ import {
 import { getLiveNexusBoard } from '../../services/brawlBoardAutomation';
 import { observeDomBoards, scanDomBoards } from '../../services/brawlBoardDetector';
 import { initBrawlExtensionBridge } from '../../services/brawlExtensionBridge';
-import { updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
+import {
+  pushLastAnalysisToNative,
+  updateBrawlSettings,
+  useBrawlSettings,
+} from '../../services/brawlPreferences';
 import { screenCaptureModule } from '../../services/screenCaptureModule';
 import {
   resolveBrawlLifecycleState,
@@ -253,9 +257,11 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       const myToken = ++analysisTokenRef.current;
       const bot = getBotById(cfg.selectedBotId) || getBotById('bot_strategist_1800')!;
       const thinkBudget = Math.max(
-        250,
-        Math.min(2500, cfg.timeLoopMs > 400 ? cfg.timeLoopMs - 100 : 350)
+        450,
+        Math.min(2500, cfg.timeLoopMs > 400 ? cfg.timeLoopMs - 100 : 450)
       );
+      const targetDelayMs = Math.max(250, Math.min(3000, cfg.responseDelayMs ?? 1000));
+      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
       setAnalyzing(true);
       try {
@@ -267,14 +273,24 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           requestedBudgetMs: thinkBudget,
           remainingClockSec: board?.clockRemainingSec ?? null,
           onProvisional: (prov) => {
-            if (analysisTokenRef.current === myToken) {
+            if (analysisTokenRef.current === myToken && targetDelayMs <= 300) {
               setSuggestion(prov);
             }
           },
         });
         if (analysisTokenRef.current === myToken && res) {
-          setSuggestion(res);
-          maybeShowMiniNotice(res);
+          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+          const waitMs = Math.max(0, targetDelayMs - elapsed);
+          if (waitMs > 0) {
+            await new Promise<void>((resolve) => {
+              window.setTimeout(resolve, waitMs);
+            });
+          }
+          if (analysisTokenRef.current === myToken) {
+            setSuggestion(res);
+            pushLastAnalysisToNative(res);
+            maybeShowMiniNotice(res);
+          }
         }
       } finally {
         if (analysisTokenRef.current === myToken) {
@@ -531,6 +547,17 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     updateBrawlSettings({ timeLoopMs: ms });
   }, []);
 
+  const handleChangeResponseDelay = useCallback((ms: number) => {
+    updateBrawlSettings({ responseDelayMs: ms });
+  }, []);
+
+  const handleWhichPiece = useCallback(() => {
+    updateBrawlSettings({ highlightMode: 'which_piece' });
+    if (detectedBoardRef.current && settingsRef.current.scanningEnabled) {
+      void runAnalysisIfNeeded(detectedBoardRef.current, true);
+    }
+  }, [runAnalysisIfNeeded]);
+
   if (!settings.active) return null;
 
   const lifecycleState = resolveBrawlLifecycleState({
@@ -600,6 +627,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           onChangeWhichPlay={handleChangeWhichPlay}
           onSwitchEngine={handleSwitchEngine}
           onChangeTimeLoop={handleChangeTimeLoop}
+          onChangeResponseDelay={handleChangeResponseDelay}
+          onWhichPiece={handleWhichPiece}
         />
       )}
     </>

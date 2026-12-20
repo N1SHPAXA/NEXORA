@@ -101,6 +101,7 @@ export interface BrawlSettings {
   scanningEnabled: boolean;
   whichPlay: BrawlWhichPlay;
   timeLoopMs: number;
+  responseDelayMs: number;
   buttonPos: { x: number; y: number } | null;
   panelPos: { x: number; y: number } | null;
   selectedBotId: string;
@@ -125,6 +126,7 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   scanningEnabled: false,
   whichPlay: 'w',
   timeLoopMs: 1000,
+  responseDelayMs: 1000,
   buttonPos: null,
   panelPos: null,
   selectedBotId: 'bot_strategist_1800',

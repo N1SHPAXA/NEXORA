@@ -2792,8 +2792,8 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '2.5.0';
-const ANDROID_DEFAULT_VERSION_CODE = 250;
+const ANDROID_DEFAULT_VERSION = '2.6.0';
+const ANDROID_DEFAULT_VERSION_CODE = 260;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 
