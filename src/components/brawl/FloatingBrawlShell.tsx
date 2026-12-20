@@ -4,9 +4,9 @@ import { mapBotStyleToPersonality } from '../../../shared/chessBotCatalog';
 import { brawlAnalysisEngine } from '../../engine/brawlAnalysisEngine';
 import {
   buildBoardStateKey,
+  clampResponseTimeMs,
   getNexusFloatingBridge,
   resolveEffectiveFen,
-  snapToResponseTimeOption,
   type NativeFloatingBoardPayload,
 } from '../../services/brawlLogic';
 import {
@@ -23,6 +23,8 @@ import {
 } from '../../types/brawl';
 import type { ChessBotProfile } from '../../types/chess';
 import { BrawlCompactPanel } from './BrawlCompactPanel';
+
+const MIN_BOARD_CONFIDENCE = 75;
 
 function payloadToDetectedBoard(
   payload: NativeFloatingBoardPayload | null,
@@ -50,7 +52,8 @@ function payloadToDetectedBoard(
 /**
  * Floating BRAWL Shell — mounted at `/floating-brawl` inside Android's transparent overlay WebView.
  * Runs the EXACT SAME `BrawlCompactPanel`, `brawlAnalysisEngine` (Stockfish 17.1 WASM + sharedCore),
- * 25 official bots (+ INFINIT), `brawlPreferences`, and response-time logic as internal NEXUS BRAWL.
+ * 25 official bots (+ INFINIT), `brawlPreferences` (single sessionId + updatedAt), and continuous
+ * 0.25s–15s response-time engine budget as internal NEXUS BRAWL.
  */
 export function FloatingBrawlShell() {
   const settings = useBrawlSettings();
@@ -69,7 +72,7 @@ export function FloatingBrawlShell() {
   const detectedBoardRef = useRef(detectedBoard);
   detectedBoardRef.current = detectedBoard;
 
-  // Force strictly transparent document background when rendered as a floating overlay window
+  // Strictly transparent overlay surface
   useEffect(() => {
     const prevHtmlBg = document.documentElement.style.background;
     const prevBodyBg = document.body.style.background;
@@ -93,7 +96,7 @@ export function FloatingBrawlShell() {
     };
   }, []);
 
-  // Ensure panel state is active inside floating overlay context
+  // Keep panel mounted in overlay mode
   useEffect(() => {
     if (!settings.active || !settings.panelOpen) {
       updateBrawlSettings({ active: true, panelOpen: true }, { fromNative: true });
@@ -133,6 +136,8 @@ export function FloatingBrawlShell() {
     try {
       bridge.onSuggestionUpdated(
         JSON.stringify({
+          sessionId: settingsRef.current.sessionId,
+          updatedAt: settingsRef.current.updatedAt,
           fen: next.fen,
           uci: next.uci,
           san: next.san,
@@ -151,11 +156,22 @@ export function FloatingBrawlShell() {
     }
   }, []);
 
+  const clearCurrentAnalysis = useCallback(() => {
+    analysisTokenRef.current += 1;
+    lastSignatureRef.current = '';
+    lastBoardKeyRef.current = '';
+    brawlAnalysisEngine.cancelCurrent();
+    setAnalyzing(false);
+    setDetectedBoard(null);
+    setSuggestion(null);
+    notifyNativeSuggestion(null);
+  }, [notifyNativeSuggestion]);
+
   const runAnalysisIfNeeded = useCallback(
     async (board: DetectedBoardInfo | null, force = false) => {
       const cfg = settingsRef.current;
       const effectiveFen = resolveEffectiveFen(board, cfg.whichPlay);
-      if (!effectiveFen) {
+      if (!effectiveFen || (board && board.confidence < MIN_BOARD_CONFIDENCE)) {
         analysisTokenRef.current += 1;
         lastSignatureRef.current = '';
         brawlAnalysisEngine.cancelCurrent();
@@ -165,15 +181,13 @@ export function FloatingBrawlShell() {
         return;
       }
 
-      const signature = `${effectiveFen}|${cfg.whichPlay}|${cfg.selectedBotId}|${cfg.personality}`;
+      const budgetMs = clampResponseTimeMs(cfg.responseDelayMs);
+      const signature = `${effectiveFen}|${cfg.whichPlay}|${cfg.selectedBotId}|${cfg.personality}|${budgetMs}`;
       if (!force && signature === lastSignatureRef.current) return;
 
       lastSignatureRef.current = signature;
       const myToken = ++analysisTokenRef.current;
       const bot = getBotById(cfg.selectedBotId) || getBotById('bot_strategist_1800')!;
-      const thinkBudget = Math.max(450, Math.min(2500, cfg.timeLoopMs > 400 ? cfg.timeLoopMs - 100 : 450));
-      const targetDelayMs = snapToResponseTimeOption(cfg.responseDelayMs);
-      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
       setAnalyzing(true);
       try {
@@ -182,28 +196,18 @@ export function FloatingBrawlShell() {
           botId: bot.id,
           personality: mapBotStyleToPersonality(bot.style),
           timeControlClass: cfg.timeControlClass,
-          requestedBudgetMs: thinkBudget,
+          requestedBudgetMs: budgetMs,
           remainingClockSec: board?.clockRemainingSec ?? null,
           onProvisional: (prov) => {
-            if (analysisTokenRef.current === myToken && targetDelayMs <= 250) {
+            if (analysisTokenRef.current === myToken) {
               setSuggestion(prov);
             }
           },
         });
         if (analysisTokenRef.current === myToken && res) {
-          const elapsed =
-            (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
-          const waitMs = Math.max(0, targetDelayMs - elapsed);
-          if (waitMs > 0) {
-            await new Promise<void>((resolve) => {
-              window.setTimeout(resolve, waitMs);
-            });
-          }
-          if (analysisTokenRef.current === myToken) {
-            setSuggestion(res);
-            pushLastAnalysisToNative(res);
-            notifyNativeSuggestion(res);
-          }
+          setSuggestion(res);
+          pushLastAnalysisToNative(res);
+          notifyNativeSuggestion(res);
         }
       } finally {
         if (analysisTokenRef.current === myToken) {
@@ -225,24 +229,20 @@ export function FloatingBrawlShell() {
       }
 
       if (!raw.found) {
-        analysisTokenRef.current += 1;
-        lastSignatureRef.current = '';
-        lastBoardKeyRef.current = '';
-        brawlAnalysisEngine.cancelCurrent();
-        setAnalyzing(false);
-        setDetectedBoard(null);
-        setSuggestion(null);
-        notifyNativeSuggestion(null);
+        clearCurrentAnalysis();
         setStatusMessage(
-          raw.reason || 'No chessboard detected. Open a chessboard and try again.'
+          raw.reason || 'No chessboard detected. Open a chessboard and tap Scan.'
         );
         setPhase(raw.scanning ? 'not_found' : 'idle');
         return;
       }
 
-      if (raw.uncertain || !raw.fen) {
+      const confidence = typeof raw.confidence === 'number' ? raw.confidence : 0;
+      if (raw.uncertain || !raw.fen || confidence < MIN_BOARD_CONFIDENCE) {
+        clearCurrentAnalysis();
         setStatusMessage(
-          raw.reason || 'Board detection is uncertain. Align the chessboard clearly and retry.'
+          raw.reason ||
+            'Board detection confidence is low. Keep the full 8×8 chessboard clearly visible and scan again.'
         );
         setPhase('uncertain');
         return;
@@ -250,8 +250,9 @@ export function FloatingBrawlShell() {
 
       const nextBoard = payloadToDetectedBoard(raw, settingsRef.current.whichPlay);
       if (!nextBoard) {
+        clearCurrentAnalysis();
         setPhase('not_found');
-        setStatusMessage('No chessboard detected. Open a chessboard and try again.');
+        setStatusMessage('No chessboard detected. Open a chessboard and tap Scan.');
         return;
       }
 
@@ -265,7 +266,7 @@ export function FloatingBrawlShell() {
 
       void runAnalysisIfNeeded(nextBoard, false);
     },
-    [notifyNativeSuggestion, phase, runAnalysisIfNeeded]
+    [clearCurrentAnalysis, phase, runAnalysisIfNeeded]
   );
 
   // Pull initial state & subscribe to live native board updates from BrawlOverlayService
@@ -279,17 +280,22 @@ export function FloatingBrawlShell() {
           if (raw) {
             const parsed = JSON.parse(raw) as Record<string, unknown>;
             const patch: Record<string, unknown> = { active: true, panelOpen: true };
+            if (typeof parsed.sessionId === 'string' && parsed.sessionId.trim()) {
+              patch.sessionId = parsed.sessionId.trim();
+            }
+            if (typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)) {
+              patch.updatedAt = parsed.updatedAt;
+            }
             if (typeof parsed.selectedBotId === 'string') patch.selectedBotId = parsed.selectedBotId;
             if (typeof parsed.personality === 'string') patch.personality = parsed.personality;
             if (typeof parsed.whichPlay === 'string') {
               const wp = parsed.whichPlay.toLowerCase();
-              if (wp === 'w' || wp === 'white' || wp === 'which_white') patch.whichPlay = 'w';
-              else if (wp === 'b' || wp === 'black' || wp === 'which_black') patch.whichPlay = 'b';
+              if (wp === 'b' || wp === 'black' || wp === 'which_black') patch.whichPlay = 'b';
+              else patch.whichPlay = 'w';
             }
             if (typeof parsed.responseDelayMs === 'number') {
-              patch.responseDelayMs = snapToResponseTimeOption(parsed.responseDelayMs);
+              patch.responseDelayMs = clampResponseTimeMs(parsed.responseDelayMs);
             }
-            if (typeof parsed.timeLoopMs === 'number') patch.timeLoopMs = parsed.timeLoopMs;
             if (typeof parsed.scanning === 'boolean') patch.scanningEnabled = parsed.scanning;
             updateBrawlSettings(patch, { fromNative: true });
           }
@@ -338,7 +344,7 @@ export function FloatingBrawlShell() {
     };
   }, [applyNativeBoardPayload]);
 
-  // Re-analyze immediately when WHICH PLAY?, bot, or response time changes on a detected board
+  // Re-analyze immediately when Which Piece?, Bot, or Response Time changes
   useEffect(() => {
     if (phase !== 'ready' || !detectedBoardRef.current) return;
     void runAnalysisIfNeeded(detectedBoardRef.current, true);
@@ -361,24 +367,17 @@ export function FloatingBrawlShell() {
     } else {
       // Browser preview fallback when inspecting `/floating-brawl` outside Android
       setPhase('not_found');
-      setStatusMessage('No chessboard detected. Open a chessboard and try again.');
+      setStatusMessage('No chessboard detected. Open a chessboard and tap Scan.');
     }
   }, []);
 
   const handleStop = useCallback(() => {
-    analysisTokenRef.current += 1;
-    lastSignatureRef.current = '';
-    lastBoardKeyRef.current = '';
-    brawlAnalysisEngine.cancelCurrent();
-    setAnalyzing(false);
-    setDetectedBoard(null);
-    setSuggestion(null);
+    clearCurrentAnalysis();
     setStatusMessage(null);
     setPhase('idle');
     updateBrawlSettings({ scanningEnabled: false });
-    notifyNativeSuggestion(null);
     getNexusFloatingBridge()?.stopScreenScan?.();
-  }, [notifyNativeSuggestion]);
+  }, [clearCurrentAnalysis]);
 
   const handleChangeWhichPlay = useCallback((side: BrawlWhichPlay) => {
     updateBrawlSettings({ whichPlay: side });
@@ -391,22 +390,9 @@ export function FloatingBrawlShell() {
     });
   }, []);
 
-  const handleChangeTimeLoop = useCallback((ms: number) => {
-    updateBrawlSettings({ timeLoopMs: ms });
-  }, []);
-
   const handleChangeResponseDelay = useCallback((ms: number) => {
-    updateBrawlSettings({ responseDelayMs: snapToResponseTimeOption(ms) });
+    updateBrawlSettings({ responseDelayMs: clampResponseTimeMs(ms) });
   }, []);
-
-  const handleWhichPiece = useCallback(() => {
-    updateBrawlSettings({ highlightMode: 'which_piece' });
-    if (detectedBoardRef.current) {
-      void runAnalysisIfNeeded(detectedBoardRef.current, true);
-    } else {
-      handleScan();
-    }
-  }, [handleScan, runAnalysisIfNeeded]);
 
   const handleMinimize = useCallback(() => {
     getNexusFloatingBridge()?.minimizePanel?.();
@@ -439,9 +425,7 @@ export function FloatingBrawlShell() {
         onStop={handleStop}
         onChangeWhichPlay={handleChangeWhichPlay}
         onSwitchEngine={handleSwitchEngine}
-        onChangeTimeLoop={handleChangeTimeLoop}
         onChangeResponseDelay={handleChangeResponseDelay}
-        onWhichPiece={handleWhichPiece}
         onMinimize={handleMinimize}
         onNativeHeaderDrag={handleNativeHeaderDrag}
       />

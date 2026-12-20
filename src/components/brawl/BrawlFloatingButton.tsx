@@ -21,8 +21,8 @@ interface BrawlFloatingButtonProps {
 }
 
 const BUTTON_SIZE = 56;
-const LONG_PRESS_DURATION_MS = 5000;
-const RING_SHOW_DELAY_MS = 260;
+const LONG_PRESS_DURATION_MS = 3000;
+const RING_SHOW_DELAY_MS = 220;
 const RING_RADIUS = 25;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const DRAG_THRESHOLD_PX = 7;
@@ -242,7 +242,7 @@ export function BrawlFloatingButton({
           }}
           className="pointer-events-none absolute whitespace-nowrap rounded-xl border border-rose-400/40 bg-[#08060F]/95 px-3 py-1.5 text-[11px] font-medium text-rose-200 shadow-lg backdrop-blur-xl"
         >
-          Hold to disable ({Math.max(1, Math.ceil((1 - holdProgress) * 5))}s)
+          Hold to disable ({Math.max(1, Math.ceil((1 - holdProgress) * 3))}s)
         </div>
       )}
 
@@ -307,7 +307,7 @@ export function BrawlFloatingButton({
           holdRafRef.current = window.requestAnimationFrame(tickHold);
         }}
         style={{ touchAction: 'none' }}
-        title="Tap to open BRAWL · Drag anywhere · Hold 5s to disable"
+        title="Tap to open BRAWL · Drag anywhere · Hold 3s to disable"
         aria-label={`BRAWL chess intelligence (${lifecycleState})`}
         className={`relative flex h-[56px] w-[56px] cursor-grab active:cursor-grabbing items-center justify-center overflow-hidden rounded-full border-2 backdrop-blur-2xl transition-transform duration-150 ${
           isDragging ? 'scale-105' : 'hover:scale-[1.04]'
@@ -321,10 +321,10 @@ export function BrawlFloatingButton({
                 : 'border-violet-400/40 bg-[radial-gradient(circle_at_30%_22%,#1B1235_0%,#090713_54%,#040409_100%)] shadow-[inset_0_1.5px_3px_rgba(233,213,255,0.16),inset_0_-6px_12px_rgba(0,0,0,0.92),0_10px_24px_-6px_rgba(0,0,0,0.88)]'
         }`}
       >
-        {/* 3D Spherical Top Specular Rim */}
+        {/* 3D Spherical Top Specular Rim (Subtle Blue + Violet Accent) */}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-[2px] rounded-full bg-[radial-gradient(circle_at_34%_18%,rgba(243,232,255,0.28),transparent_48%)]"
+          className="pointer-events-none absolute inset-[2px] rounded-full bg-[radial-gradient(circle_at_30%_16%,rgba(243,232,255,0.28),transparent_44%),radial-gradient(circle_at_76%_84%,rgba(56,189,248,0.22),transparent_42%)]"
         />
 
         {/* Subtle Animated Purple Energy Core */}

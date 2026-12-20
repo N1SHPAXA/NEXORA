@@ -243,10 +243,12 @@ class MainActivity : AppCompatActivity() {
                 val saved = prefs.load()
                 val lastRaw = prefs.loadLastAnalysisJson()
                 val obj = JSONObject().apply {
+                    put("sessionId", saved.sessionId)
+                    put("updatedAt", saved.updatedAtMs)
                     put("selectedBotId", saved.botId)
                     put("personality", saved.personality)
                     put("whichPlay", saved.whichPlay.name)
-                    put("responseDelayMs", BrawlPrefs.snapResponseDelayMs(saved.responseDelayMs))
+                    put("responseDelayMs", BrawlPrefs.clampResponseDelayMs(saved.responseDelayMs))
                     put("timeLoopMs", saved.timeLoopMs)
                     put("overlayEnabled", saved.overlayEnabled)
                     put("overlayOpacity", saved.overlayOpacity.toDouble())
@@ -263,6 +265,13 @@ class MainActivity : AppCompatActivity() {
             runCatching {
                 val obj = JSONObject(json)
                 val cur = prefs.load()
+                val incomingUpdatedAt = if (obj.has("updatedAt")) obj.optLong("updatedAt", 0L) else 0L
+                if (incomingUpdatedAt > 0L && cur.updatedAtMs > 0L && incomingUpdatedAt < cur.updatedAtMs) {
+                    return@runCatching
+                }
+                val nextSessionId = if (obj.has("sessionId")) {
+                    obj.optString("sessionId", cur.sessionId).ifBlank { cur.sessionId }
+                } else cur.sessionId
                 val nextBotId = if (obj.has("selectedBotId")) {
                     obj.optString("selectedBotId", cur.botId).ifBlank { cur.botId }
                 } else cur.botId
@@ -271,14 +280,12 @@ class MainActivity : AppCompatActivity() {
                 } else cur.personality
                 val nextWhich = if (obj.has("whichPlay")) {
                     when (obj.optString("whichPlay").lowercase()) {
-                        "w", "white", "which_white" -> WhichPlay.WHICH_WHITE
                         "b", "black", "which_black" -> WhichPlay.WHICH_BLACK
-                        "auto", "auto_side" -> WhichPlay.AUTO_SIDE
-                        else -> cur.whichPlay
+                        else -> WhichPlay.WHICH_WHITE
                     }
-                } else cur.whichPlay
+                } else prefs.normalizeWhichPlay(cur.whichPlay)
                 val nextDelay = if (obj.has("responseDelayMs")) {
-                    BrawlPrefs.snapResponseDelayMs(obj.optLong("responseDelayMs", cur.responseDelayMs))
+                    BrawlPrefs.clampResponseDelayMs(obj.optLong("responseDelayMs", cur.responseDelayMs))
                 } else cur.responseDelayMs
                 val nextLoop = if (obj.has("timeLoopMs")) {
                     obj.optLong("timeLoopMs", cur.timeLoopMs).coerceIn(250L, 5000L)
@@ -291,6 +298,8 @@ class MainActivity : AppCompatActivity() {
                 } else cur.overlayOpacity
 
                 val updated = cur.copy(
+                    sessionId = nextSessionId,
+                    updatedAtMs = if (incomingUpdatedAt > 0L) incomingUpdatedAt else System.currentTimeMillis(),
                     botId = nextBotId,
                     personality = nextPersonality,
                     whichPlay = nextWhich,
@@ -1228,7 +1237,9 @@ class MainActivity : AppCompatActivity() {
             put("hasNotificationPermission", hasNotificationPermission())
             put("batteryUnrestricted", isBatteryUnrestricted())
             put("serviceRunning", BrawlOverlayService.isServiceRunning)
-            put("responseDelayMs", BrawlPrefs.snapResponseDelayMs(saved.responseDelayMs))
+            put("sessionId", saved.sessionId)
+            put("updatedAt", saved.updatedAtMs)
+            put("responseDelayMs", BrawlPrefs.clampResponseDelayMs(saved.responseDelayMs))
             put("version", appVersionLabel)
         }.toString()
     }

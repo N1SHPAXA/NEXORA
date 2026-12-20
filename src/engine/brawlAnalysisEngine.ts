@@ -60,57 +60,26 @@ export function computeAdaptiveTimeBudget(params: {
   personality: BrawlPersonality;
   legalMovesCount: number;
 }): TimeBudgetPlan {
-  const target = Math.max(200, Math.min(10000, Math.round(params.requestedBudgetMs || 500)));
+  const target = Math.max(250, Math.min(15000, Math.round(params.requestedBudgetMs || 1000)));
 
-  let tcFactor = 1.0;
-  let depthCap = 14;
-  switch (params.timeControlClass) {
-    case 'ultrabullet':
-      tcFactor = 0.55;
-      depthCap = 6;
-      break;
-    case 'bullet':
-      tcFactor = 0.72;
-      depthCap = 8;
-      break;
-    case 'blitz':
-      tcFactor = 0.9;
-      depthCap = 11;
-      break;
-    case 'rapid':
-      tcFactor = 1.0;
-      depthCap = 14;
-      break;
-    case 'classical':
-      tcFactor = 1.0;
-      depthCap = 18;
-      break;
-  }
-
+  let effectiveTarget = target;
   if (typeof params.remainingClockSec === 'number' && params.remainingClockSec > 0) {
     if (params.remainingClockSec < 30) {
-      tcFactor = Math.min(tcFactor, 0.55);
-      depthCap = Math.min(depthCap, 6);
+      effectiveTarget = Math.min(effectiveTarget, 650);
     } else if (params.remainingClockSec < 90) {
-      tcFactor = Math.min(tcFactor, 0.75);
-      depthCap = Math.min(depthCap, 9);
+      effectiveTarget = Math.min(effectiveTarget, 1500);
     }
   }
 
-  const effectiveTarget = Math.max(200, Math.round(target * tcFactor));
-  // Reserve ~35ms safety margin so deadline is never exceeded intentionally
-  const engineThinkMs = Math.max(120, effectiveTarget - 35);
-  const maxDepth =
-    effectiveTarget <= 300
-      ? Math.min(depthCap, 6)
-      : effectiveTarget <= 600
-        ? Math.min(depthCap, 9)
-        : effectiveTarget <= 1100
-          ? Math.min(depthCap, 12)
-          : depthCap;
+  effectiveTarget = Math.max(250, Math.round(effectiveTarget));
+  // Reserve a small margin so deadline returns the best validated move collected in time.
+  const engineThinkMs = Math.max(180, effectiveTarget - 35);
+  // Never deliberately cap search depth lower just because the user selected 0.25s.
+  // Stockfish runs iterative deepening and stops cleanly at engineThinkMs.
+  const maxDepth = effectiveTarget >= 5000 ? 22 : effectiveTarget >= 2000 ? 20 : 18;
 
   const multiPv =
-    params.personality !== 'balanced' && effectiveTarget >= 320 && params.legalMovesCount > 1
+    params.personality !== 'balanced' && effectiveTarget >= 250 && params.legalMovesCount > 1
       ? Math.min(3, params.legalMovesCount)
       : 1;
 
@@ -726,7 +695,7 @@ class BrawlAnalysisEngine {
     if (isInfinitBot(bot) && !params.eloOverride) {
       const ctrl = new AbortController();
       this.serverAbort = ctrl;
-      const timeoutMs = Math.max(850, Math.min(3400, budget.targetBudgetMs + 650));
+      const timeoutMs = Math.max(850, Math.min(16000, budget.targetBudgetMs + 900));
       const abortTimer = window.setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const resp = await fetch('/api/chess/brawl/suggest', {
@@ -737,7 +706,7 @@ class BrawlAnalysisEngine {
             fen: params.fen,
             botId: bot.id,
             personality,
-            movetimeMs: Math.max(400, Math.min(2800, budget.targetBudgetMs)),
+            movetimeMs: Math.max(250, Math.min(15000, budget.targetBudgetMs)),
             speed: budget.targetBudgetMs >= 900 ? 'deep' : 'fast',
           }),
         });
@@ -804,7 +773,7 @@ class BrawlAnalysisEngine {
       await Promise.race([
         this.ensureWorker(),
         new Promise<never>((_, rej) =>
-          window.setTimeout(() => rej(new Error('Worker boot exceeded time budget')), Math.max(1500, budget.targetBudgetMs))
+          window.setTimeout(() => rej(new Error('Worker boot exceeded time budget')), Math.max(2500, budget.targetBudgetMs))
         ),
       ]);
     } catch {

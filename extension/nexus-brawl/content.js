@@ -646,52 +646,145 @@
     }
   }
 
+  function isExtElementStrictlyVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (typeof el.checkVisibility === 'function') {
+      try {
+        if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      } catch (_err) {
+        // fallback below
+      }
+    }
+    var cur = el;
+    while (cur && cur.nodeType === 1) {
+      var cs = window.getComputedStyle(cur);
+      if (
+        cs.display === 'none' ||
+        cs.visibility === 'hidden' ||
+        cs.visibility === 'collapse' ||
+        parseFloat(cs.opacity || '1') <= 0.01
+      ) {
+        return false;
+      }
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
   function syncOverlayPosition() {
     if (!overlayLayerEl) return;
     if (
       deactivating ||
+      document.visibilityState === 'hidden' ||
       !currentSettings.active ||
       !currentSettings.scanningEnabled ||
       !lastBoardMatch ||
       !lastBoardMatch.el ||
-      !lastBoardMatch.el.isConnected ||
+      !isExtElementStrictlyVisible(lastBoardMatch.el) ||
       scanPhase === 'locked_pvp'
     ) {
       overlayLayerEl.style.opacity = '0';
+      overlayLayerEl.style.visibility = 'hidden';
       return;
     }
 
-    var rect = lastBoardMatch.el.getBoundingClientRect();
-    var vw = window.innerWidth;
-    var vh = window.innerHeight;
-    if (
-      rect.width < 120 ||
-      rect.height < 120 ||
-      rect.right <= 0 ||
-      rect.left >= vw ||
-      rect.bottom <= 0 ||
-      rect.top >= vh
-    ) {
+    var el = lastBoardMatch.el;
+    var rect = el.getBoundingClientRect();
+    if (rect.width < 120 || rect.height < 120) {
       overlayLayerEl.style.opacity = '0';
+      overlayLayerEl.style.visibility = 'hidden';
       return;
     }
 
-    overlayLayerEl.style.transform = 'translate3d(' + rect.left + 'px, ' + rect.top + 'px, 0)';
-    overlayLayerEl.style.width = rect.width + 'px';
-    overlayLayerEl.style.height = rect.height + 'px';
+    var style = window.getComputedStyle(el);
+    var bl = parseFloat(style.borderLeftWidth) || 0;
+    var br = parseFloat(style.borderRightWidth) || 0;
+    var bt = parseFloat(style.borderTopWidth) || 0;
+    var bb = parseFloat(style.borderBottomWidth) || 0;
+    var pl = parseFloat(style.paddingLeft) || 0;
+    var pr = parseFloat(style.paddingRight) || 0;
+    var pt = parseFloat(style.paddingTop) || 0;
+    var pb = parseFloat(style.paddingBottom) || 0;
+    var scaleX = el.offsetWidth > 0 ? rect.width / el.offsetWidth : 1;
+    var scaleY = el.offsetHeight > 0 ? rect.height / el.offsetHeight : 1;
+
+    var left = rect.left + (bl + pl) * scaleX;
+    var top = rect.top + (bt + pt) * scaleY;
+    var right = rect.right - (br + pr) * scaleX;
+    var bottom = rect.bottom - (bb + pb) * scaleY;
+    var width = right - left;
+    var height = bottom - top;
+
+    if (width < 40 || height < 40) {
+      overlayLayerEl.style.opacity = '0';
+      overlayLayerEl.style.visibility = 'hidden';
+      return;
+    }
+
+    var vv = window.visualViewport;
+    var visLeft = vv ? vv.offsetLeft : 0;
+    var visTop = vv ? vv.offsetTop : 0;
+    var visRight = vv ? vv.offsetLeft + vv.width : window.innerWidth;
+    var visBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+
+    var parent = el.parentElement;
+    while (parent && parent !== document.documentElement) {
+      var ps = window.getComputedStyle(parent);
+      var clipsX = ps.overflowX === 'hidden' || ps.overflowX === 'auto' || ps.overflowX === 'scroll' || ps.overflowX === 'clip';
+      var clipsY = ps.overflowY === 'hidden' || ps.overflowY === 'auto' || ps.overflowY === 'scroll' || ps.overflowY === 'clip';
+      if (clipsX || clipsY) {
+        var prct = parent.getBoundingClientRect();
+        if (clipsX) {
+          visLeft = Math.max(visLeft, prct.left);
+          visRight = Math.min(visRight, prct.right);
+        }
+        if (clipsY) {
+          visTop = Math.max(visTop, prct.top);
+          visBottom = Math.min(visBottom, prct.bottom);
+        }
+      }
+      parent = parent.parentElement;
+    }
+
+    var iLeft = Math.max(left, visLeft);
+    var iTop = Math.max(top, visTop);
+    var iRight = Math.min(right, visRight);
+    var iBottom = Math.min(bottom, visBottom);
+    if (iRight - iLeft < 4 || iBottom - iTop < 4) {
+      overlayLayerEl.style.opacity = '0';
+      overlayLayerEl.style.visibility = 'hidden';
+      return;
+    }
+
+    var ct = Math.max(0, iTop - top);
+    var cr = Math.max(0, right - iRight);
+    var cb = Math.max(0, bottom - iBottom);
+    var cl = Math.max(0, iLeft - left);
+
+    overlayLayerEl.style.transform = 'translate3d(' + left + 'px, ' + top + 'px, 0)';
+    overlayLayerEl.style.width = width + 'px';
+    overlayLayerEl.style.height = height + 'px';
+    overlayLayerEl.style.clipPath =
+      ct > 0 || cr > 0 || cb > 0 || cl > 0
+        ? 'inset(' + ct + 'px ' + cr + 'px ' + cb + 'px ' + cl + 'px)'
+        : 'none';
+    overlayLayerEl.style.visibility = 'visible';
     overlayLayerEl.style.opacity = '1';
   }
 
-  function scheduleOverlaySync(burstMs) {
-    overlaySyncBurstUntil = Math.max(
-      overlaySyncBurstUntil,
-      performance.now() + (burstMs || 160)
-    );
+  function scheduleOverlaySync(_burstMs) {
     if (overlaySyncRafId !== null) return;
-    var tick = function (now) {
+    var tick = function () {
       overlaySyncRafId = null;
       syncOverlayPosition();
-      if (now < overlaySyncBurstUntil && currentSettings.active && !deactivating) {
+      if (
+        currentSettings.active &&
+        currentSettings.scanningEnabled &&
+        !deactivating &&
+        lastBoardMatch &&
+        lastBoardMatch.el &&
+        lastBoardMatch.el.isConnected
+      ) {
         overlaySyncRafId = requestAnimationFrame(tick);
       }
     };
@@ -1050,6 +1143,9 @@
             );
     }
     syncOverlayPosition();
+    if (nextOverlayKey !== 'NONE') {
+      scheduleOverlaySync();
+    }
 
     // 2. Update Panel Layer ONLY when panel state changes (skip while dragging panel for 60fps!)
     var bot = getActiveBot();

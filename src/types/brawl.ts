@@ -96,6 +96,8 @@ export type BrawlSideSelection = 'white' | 'black' | 'both';
 export type BrawlAutoPlayStatus = 'idle' | 'running' | 'paused' | 'stopped';
 
 export interface BrawlSettings {
+  sessionId: string;
+  updatedAt: number;
   active: boolean;
   panelOpen: boolean;
   scanningEnabled: boolean;
@@ -121,11 +123,13 @@ export interface BrawlSettings {
 }
 
 export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
+  sessionId: 'nexus-brawl-primary',
+  updatedAt: 0,
   active: false,
   panelOpen: false,
   scanningEnabled: false,
   whichPlay: 'w',
-  timeLoopMs: 1000,
+  timeLoopMs: 700,
   responseDelayMs: 1000,
   buttonPos: null,
   panelPos: null,
@@ -133,8 +137,8 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   personality: 'balanced',
   difficultyEloOverride: null,
   timeControlClass: 'blitz',
-  responseBudgetMs: 650,
-  customBudgetMs: 1200,
+  responseBudgetMs: 1000,
+  customBudgetMs: 1000,
   highlightMode: 'best_move',
   sideSelection: null,
   autoPlayStatus: 'idle',
@@ -143,9 +147,9 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   showNotification: true,
   overlay: {
     enabled: true,
-    opacity: 0.92,
+    opacity: 0.94,
     brightness: 1.05,
-    purpleIntensity: 1.05,
+    purpleIntensity: 1.1,
     animationSpeed: 1.0,
     showArrow: true,
   },

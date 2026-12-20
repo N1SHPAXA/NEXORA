@@ -2645,13 +2645,13 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
   }
 
   const speed = body.speed === 'deep' ? 'deep' : 'fast';
-  const maxAllowedMs = botSpec.isInfinit || botSpec.isFinalBoss ? 3000 : 2500;
+  const maxAllowedMs = 15000;
   const requestedMs =
     typeof body.movetimeMs === 'number' && Number.isFinite(body.movetimeMs)
-      ? Math.max(200, Math.min(maxAllowedMs, Math.round(body.movetimeMs)))
+      ? Math.max(250, Math.min(maxAllowedMs, Math.round(body.movetimeMs)))
       : botSpec.isInfinit
         ? 1400
-        : Math.max(240, Math.min(2000, botSpec.moveTimeMs || (speed === 'deep' ? 900 : 450)));
+        : Math.max(250, Math.min(maxAllowedMs, botSpec.moveTimeMs || (speed === 'deep' ? 1200 : 650)));
   const personality = typeof body.personality === 'string' ? body.personality : 'balanced';
   const engine = getInfinitEngineForSlot('brawl_assist');
   const caps = detectInfinitCapabilities();
@@ -2702,19 +2702,18 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
       !isFullStrength && botSpec.rating >= 1320 && botSpec.rating <= 2950
         ? botSpec.limitStrengthElo
         : null;
-    const baseDepthCap =
-      requestedMs <= 350 ? 7 : speed === 'deep' ? 16 : 12;
+    // Never artificially slash search depth for fast response times; let Stockfish search as deep as the budget allows.
     const maxDepth = botSpec.isInfinit
       ? 0
       : botSpec.maxDepth > 0
-        ? Math.min(botSpec.maxDepth, baseDepthCap + 4)
-        : baseDepthCap;
+        ? botSpec.maxDepth
+        : 22;
     const multiPv = botSpec.blunderRate > 0.05 ? Math.min(3, legal.length) : 1;
 
     const { promise } = engine.startSearch({
       searchId,
       fen,
-      movetimeMs: Math.max(200, requestedMs - 40),
+      movetimeMs: Math.max(200, requestedMs - 35),
       maxDepth,
       multiPv,
       threads: botSpec.isInfinit ? caps.recommendedThreads : 1,
@@ -2727,7 +2726,7 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
       setTimeout(() => {
         engine.stopSearch(searchId);
         resolve(null);
-      }, requestedMs + 450)
+      }, requestedMs + 600)
     );
 
     const snap = await Promise.race([promise, deadlinePromise]);

@@ -921,9 +921,10 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
                 ref={gridRef}
                 data-nexus-board="true"
                 data-fen={currentFen}
+                data-orientation={orientation}
                 data-board-context="custom_lab"
                 data-board-label={setupLabel.trim() || 'Custom Board Lab'}
-                className="grid grid-cols-8 aspect-square w-full overflow-hidden rounded-xl border border-black/35 touch-none"
+                className="relative grid grid-cols-8 aspect-square w-full overflow-hidden rounded-xl border border-black/35 touch-none"
               >
                 {rows.map((r) =>
                   cols.map((c) => {

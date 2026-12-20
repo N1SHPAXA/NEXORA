@@ -12,12 +12,18 @@ import {
   type BrawlTimeControlClass,
   type BrawlWhichPlay,
 } from '../types/brawl';
-import { getNexusFloatingBridge, snapToResponseTimeOption } from './brawlLogic';
+import {
+  BRAWL_SCAN_POLL_MS,
+  clampResponseTimeMs,
+  getNexusFloatingBridge,
+} from './brawlLogic';
 
 interface NativeBrawlSyncBridge {
   getBrawlSyncState?: () => string;
   syncBrawlSettingsFromWeb?: (json: string) => void;
   syncLastAnalysisFromWeb?: (json: string) => void;
+  openBrawlPanel?: () => void;
+  disableFloatingLogo?: () => void;
 }
 
 function getNativeSyncBridge(): NativeBrawlSyncBridge | null {
@@ -27,7 +33,7 @@ function getNativeSyncBridge(): NativeBrawlSyncBridge | null {
 }
 
 export function snapResponseDelayMs(raw: unknown): number {
-  return snapToResponseTimeOption(raw, DEFAULT_BRAWL_SETTINGS.responseDelayMs);
+  return clampResponseTimeMs(raw, DEFAULT_BRAWL_SETTINGS.responseDelayMs);
 }
 
 const STORAGE_KEY = 'nexus_brawl_settings_v3';
@@ -76,14 +82,17 @@ if (typeof BroadcastChannel !== 'undefined') {
     syncChannel = new BroadcastChannel(CHANNEL_NAME);
     syncChannel.addEventListener('message', (evt) => {
       if (evt.data && evt.data.type === 'settings' && evt.data.payload) {
-        const sanitized = sanitizeBrawlSettings(evt.data.payload);
-        cachedSettings = sanitized;
+        const incoming = sanitizeBrawlSettings(evt.data.payload);
+        if (cachedSettings && incoming.updatedAt < cachedSettings.updatedAt) {
+          return;
+        }
+        cachedSettings = incoming;
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(incoming));
         } catch {
           // ignore storage quota errors
         }
-        listeners.forEach((fn) => fn(sanitized));
+        listeners.forEach((fn) => fn(incoming));
       }
     });
   } catch {
@@ -94,6 +103,14 @@ if (typeof BroadcastChannel !== 'undefined') {
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
   const v = typeof n === 'number' && Number.isFinite(n) ? n : fallback;
   return Math.max(min, Math.min(max, v));
+}
+
+function normalizeWhichPlay(raw: unknown, fallback: BrawlWhichPlay = 'w'): BrawlWhichPlay {
+  if (typeof raw !== 'string') return fallback;
+  const wp = raw.trim().toLowerCase();
+  if (wp === 'b' || wp === 'black' || wp === 'which_black') return 'b';
+  if (wp === 'w' || wp === 'white' || wp === 'which_white') return 'w';
+  return fallback;
 }
 
 export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
@@ -121,11 +138,20 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
     ? (r.highlightMode as BrawlHighlightMode)
     : 'best_move';
 
+  const sessionId =
+    typeof r.sessionId === 'string' && r.sessionId.trim().length > 0
+      ? r.sessionId.trim().slice(0, 64)
+      : DEFAULT_BRAWL_SETTINGS.sessionId;
+  const updatedAt =
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt >= 0
+      ? Math.round(r.updatedAt)
+      : 0;
+
   const active = Boolean(r.active);
   const scanningEnabled = active ? Boolean(r.scanningEnabled) : false;
-  const whichPlay: BrawlWhichPlay = r.whichPlay === 'b' ? 'b' : 'w';
-  const timeLoopMs = Math.round(clamp(r.timeLoopMs, 250, 10000, DEFAULT_BRAWL_SETTINGS.timeLoopMs));
-  const responseDelayMs = snapResponseDelayMs(r.responseDelayMs);
+  const whichPlay = normalizeWhichPlay(r.whichPlay, 'w');
+  const timeLoopMs = Math.round(clamp(r.timeLoopMs, 250, 15000, BRAWL_SCAN_POLL_MS));
+  const responseDelayMs = clampResponseTimeMs(r.responseDelayMs, DEFAULT_BRAWL_SETTINGS.responseDelayMs);
 
   const rawSide = VALID_SIDE_SELECTIONS.has(r.sideSelection as BrawlSideSelection)
     ? (r.sideSelection as BrawlSideSelection)
@@ -157,6 +183,8 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
   };
 
   return {
+    sessionId,
+    updatedAt,
     active,
     panelOpen: Boolean(active && r.panelOpen),
     scanningEnabled,
@@ -172,13 +200,13 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
         ? Math.round(clamp(r.difficultyEloOverride, 400, 3500, 1800))
         : null,
     timeControlClass,
-    responseBudgetMs: Math.round(clamp(r.responseBudgetMs, 200, 10000, DEFAULT_BRAWL_SETTINGS.responseBudgetMs)),
-    customBudgetMs: Math.round(clamp(r.customBudgetMs, 200, 10000, DEFAULT_BRAWL_SETTINGS.customBudgetMs)),
+    responseBudgetMs: responseDelayMs,
+    customBudgetMs: responseDelayMs,
     highlightMode,
     sideSelection,
     autoPlayStatus,
     autoDetectBoard: r.autoDetectBoard === undefined ? true : Boolean(r.autoDetectBoard),
-    autoSync: r.autoSync === undefined ? true : Boolean(r.autoSync),
+    autoSync: true,
     showNotification: r.showNotification === undefined ? true : Boolean(r.showNotification),
     overlay: {
       enabled: ov.enabled === undefined ? true : Boolean(ov.enabled),
@@ -234,10 +262,18 @@ export function updateBrawlSettings(
         };
 
   if (merged.active === false) {
+    // Disabling the floating interface never deletes user preferences (bot, side, response time, sessionId).
     merged.panelOpen = false;
     merged.scanningEnabled = false;
     merged.sideSelection = null;
     merged.autoPlayStatus = 'idle';
+  }
+
+  merged.sessionId = prev.sessionId || DEFAULT_BRAWL_SETTINGS.sessionId;
+  if (!meta?.fromNative) {
+    merged.updatedAt = Math.max(Date.now(), prev.updatedAt + 1);
+  } else if (typeof merged.updatedAt !== 'number' || merged.updatedAt <= 0) {
+    merged.updatedAt = Date.now();
   }
 
   const next = sanitizeBrawlSettings(merged);
@@ -251,6 +287,8 @@ export function updateBrawlSettings(
     syncChannel?.postMessage({ type: 'settings', payload: next });
     if (!meta?.fromNative) {
       const payload = JSON.stringify({
+        sessionId: next.sessionId,
+        updatedAt: next.updatedAt,
         selectedBotId: next.selectedBotId,
         personality: next.personality,
         whichPlay: next.whichPlay,
@@ -288,7 +326,20 @@ export function pullNativeBrawlSync(): void {
     const raw = bridge.getBrawlSyncState();
     if (!raw) return;
     const data = JSON.parse(raw) as Record<string, unknown>;
+    const cur = getBrawlSettings();
+    const remoteUpdatedAt =
+      typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : 0;
+    if (remoteUpdatedAt > 0 && cur.updatedAt > 0 && remoteUpdatedAt < cur.updatedAt) {
+      return;
+    }
+
     const patch: BrawlSettingsPatch = {};
+    if (typeof data.sessionId === 'string' && data.sessionId.trim()) {
+      patch.sessionId = data.sessionId.trim();
+    }
+    if (remoteUpdatedAt > 0) {
+      patch.updatedAt = remoteUpdatedAt;
+    }
     if (typeof data.selectedBotId === 'string' && VALID_BOT_IDS.has(data.selectedBotId)) {
       patch.selectedBotId = data.selectedBotId;
     }
@@ -296,20 +347,15 @@ export function pullNativeBrawlSync(): void {
       patch.personality = data.personality as BrawlPersonality;
     }
     if (typeof data.whichPlay === 'string') {
-      const wp = data.whichPlay.toLowerCase();
-      if (wp === 'w' || wp === 'white' || wp === 'which_white') patch.whichPlay = 'w';
-      else if (wp === 'b' || wp === 'black' || wp === 'which_black') patch.whichPlay = 'b';
+      patch.whichPlay = normalizeWhichPlay(data.whichPlay, cur.whichPlay);
     }
     if (typeof data.responseDelayMs === 'number' && Number.isFinite(data.responseDelayMs)) {
-      patch.responseDelayMs = snapResponseDelayMs(data.responseDelayMs);
-    }
-    if (typeof data.timeLoopMs === 'number' && Number.isFinite(data.timeLoopMs)) {
-      patch.timeLoopMs = Math.round(clamp(data.timeLoopMs, 250, 5000, DEFAULT_BRAWL_SETTINGS.timeLoopMs));
+      patch.responseDelayMs = clampResponseTimeMs(data.responseDelayMs);
     }
     if (typeof data.overlayEnabled === 'boolean' || typeof data.overlayOpacity === 'number') {
       patch.overlay = {
         ...(typeof data.overlayEnabled === 'boolean' ? { enabled: data.overlayEnabled } : {}),
-        ...(typeof data.overlayOpacity === 'number' ? { opacity: clamp(data.overlayOpacity, 0.25, 1.0, 0.92) } : {}),
+        ...(typeof data.overlayOpacity === 'number' ? { opacity: clamp(data.overlayOpacity, 0.25, 1.0, 0.94) } : {}),
       };
     }
     if (Object.keys(patch).length > 0) {
@@ -326,6 +372,7 @@ export function pushLastAnalysisToNative(suggestion: BrawlSuggestion): void {
   try {
     bridge.syncLastAnalysisFromWeb(
       JSON.stringify({
+        sessionId: getBrawlSettings().sessionId,
         fen: suggestion.fen,
         uci: suggestion.uci,
         san: suggestion.san,
@@ -369,8 +416,8 @@ export function toggleBrawlActive(explicit?: boolean): BrawlSettings {
   const nextActive = explicit !== undefined ? explicit : !cur.active;
   return updateBrawlSettings({
     active: nextActive,
-    panelOpen: nextActive ? true : false,
-    scanningEnabled: nextActive ? true : false,
+    panelOpen: nextActive,
+    scanningEnabled: nextActive ? cur.scanningEnabled || true : false,
     ...(nextActive ? {} : { sideSelection: null, autoPlayStatus: 'idle' }),
   });
 }

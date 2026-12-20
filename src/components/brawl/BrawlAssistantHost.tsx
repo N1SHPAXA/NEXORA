@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MonitorUp, ShieldAlert } from 'lucide-react';
 import { getBotById } from '../../data/chessBots';
 import { mapBotStyleToPersonality } from '../../../shared/chessBotCatalog';
 import { brawlAnalysisEngine } from '../../engine/brawlAnalysisEngine';
 import {
+  BRAWL_SCAN_POLL_MS,
+  buildBoardGeometryKey,
   buildBoardStateKey,
+  clampResponseTimeMs,
   resolveEffectiveFen,
-  snapToResponseTimeOption,
 } from '../../services/brawlLogic';
 import {
   detectBoardFromCanvasFrame,
@@ -38,8 +41,9 @@ interface BrawlAssistantHostProps {
   onLaunchSideMatch?: (side: BrawlSideSelection, bot: ChessBotProfile) => void;
 }
 
-const DEACTIVATE_ANIMATION_MS = 420;
-const MINI_NOTICE_DURATION_MS = 2500;
+const DEACTIVATE_ANIMATION_MS = 380;
+const MINI_NOTICE_DURATION_MS = 2400;
+const MIN_BOARD_CONFIDENCE = 70;
 
 export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   const settings = useBrawlSettings();
@@ -50,6 +54,11 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   const [suggestion, setSuggestion] = useState<BrawlSuggestion | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [deactivating, setDeactivating] = useState(false);
+  const [showDisableConfirm, setShowDisableConfirm] = useState(false);
+  const [showCapturePermission, setShowCapturePermission] = useState(false);
+  const [isPageVisible, setIsPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  );
   const [miniNotice, setMiniNotice] = useState<BrawlMiniNotice | null>(null);
 
   const scanTimerRef = useRef<number | null>(null);
@@ -60,10 +69,12 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
 
   const lastSignatureRef = useRef<string>('');
   const lastBoardStateKeyRef = useRef<string>('');
+  const lastBoardGeoKeyRef = useRef<string>('');
   const lastNotifiedMoveKeyRef = useRef<string>('');
   const analysisTokenRef = useRef(0);
   const prevActiveRef = useRef(false);
   const prevScanningRef = useRef(false);
+  const captureRevokedRef = useRef(false);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -82,32 +93,29 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     setMiniNotice(null);
   }, []);
 
-  const maybeShowMiniNotice = useCallback(
-    (nextSuggestion: BrawlSuggestion | null) => {
-      if (!nextSuggestion || nextSuggestion.isProvisional) return;
-      const cfg = settingsRef.current;
-      if (!cfg.active || cfg.panelOpen || !cfg.scanningEnabled || !cfg.showNotification) return;
+  const maybeShowMiniNotice = useCallback((nextSuggestion: BrawlSuggestion | null) => {
+    if (!nextSuggestion || nextSuggestion.isProvisional) return;
+    const cfg = settingsRef.current;
+    if (!cfg.active || cfg.panelOpen || !cfg.scanningEnabled || !cfg.showNotification) return;
 
-      const moveKey = `${nextSuggestion.fen}|${nextSuggestion.uci}|${nextSuggestion.botId}`;
-      if (moveKey === lastNotifiedMoveKeyRef.current) return;
-      lastNotifiedMoveKeyRef.current = moveKey;
+    const moveKey = `${nextSuggestion.fen}|${nextSuggestion.uci}|${nextSuggestion.botId}`;
+    if (moveKey === lastNotifiedMoveKeyRef.current) return;
+    lastNotifiedMoveKeyRef.current = moveKey;
 
-      if (miniNoticeTimerRef.current !== null) {
-        window.clearTimeout(miniNoticeTimerRef.current);
-      }
-      setMiniNotice({
-        san: nextSuggestion.san,
-        fromSquare: nextSuggestion.fromSquare,
-        toSquare: nextSuggestion.toSquare,
-        evalLabel: nextSuggestion.evalLabel,
-      });
-      miniNoticeTimerRef.current = window.setTimeout(() => {
-        miniNoticeTimerRef.current = null;
-        setMiniNotice(null);
-      }, MINI_NOTICE_DURATION_MS);
-    },
-    []
-  );
+    if (miniNoticeTimerRef.current !== null) {
+      window.clearTimeout(miniNoticeTimerRef.current);
+    }
+    setMiniNotice({
+      san: nextSuggestion.san,
+      fromSquare: nextSuggestion.fromSquare,
+      toSquare: nextSuggestion.toSquare,
+      evalLabel: nextSuggestion.evalLabel,
+    });
+    miniNoticeTimerRef.current = window.setTimeout(() => {
+      miniNoticeTimerRef.current = null;
+      setMiniNotice(null);
+    }, MINI_NOTICE_DURATION_MS);
+  }, []);
 
   useEffect(() => {
     if (settings.panelOpen || !settings.scanningEnabled || !settings.active) {
@@ -132,6 +140,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     analysisTokenRef.current += 1;
     lastSignatureRef.current = '';
     lastBoardStateKeyRef.current = '';
+    lastBoardGeoKeyRef.current = '';
     lastNotifiedMoveKeyRef.current = '';
     brawlAnalysisEngine.cancelCurrent();
     setAnalyzing(false);
@@ -161,22 +170,23 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
 
   const detectCurrentBoard = useCallback((): {
     board: DetectedBoardInfo | null;
+    uncertain: boolean;
     notFoundReason: string | null;
   } => {
-    // 1. Active screen-capture stream if granted
+    // 1. Active screen-capture stream if user granted OS permission
     if (screenCaptureModule.isActive()) {
-      const sample = screenCaptureModule.captureFrame(880);
+      const sample = screenCaptureModule.captureFrame(920);
       if (sample) {
         const vision = detectBoardFromCanvasFrame(
           sample.canvas,
           window.innerWidth,
           window.innerHeight
         );
-        if (vision.found && !vision.uncertain && vision.fen) {
+        if (vision.found && !vision.uncertain && vision.fen && vision.confidence >= MIN_BOARD_CONFIDENCE) {
           return {
             board: {
               id: 'screen-capture-board',
-              label: 'Captured App Board',
+              label: 'Captured Board',
               platform: 'universal_screen',
               source: 'screen_capture',
               context: 'analysis',
@@ -190,28 +200,32 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
               fairPlayReason: null,
               rect: vision.rect,
             },
+            uncertain: false,
             notFoundReason: null,
           };
         }
         return {
           board: null,
+          uncertain: Boolean(vision.uncertain || (vision.found && vision.confidence < MIN_BOARD_CONFIDENCE)),
           notFoundReason:
-            vision.reason || 'Ensure the chessboard is unobstructed in the captured window.',
+            vision.reason ||
+            'Board recognition confidence is low. Keep the full 8×8 board visible and scan again.',
         };
       }
     }
 
-    // 2. Automatic DOM chessboard detection (NEXUS, Chess.com, Lichess, embedded chessboards)
+    // 2. Automatic DOM chessboard detection (NEXUS, Chess.com, Lichess, embedded boards)
     const boards = scanDomBoards();
     const primary = boards[0] || null;
     if (!primary) {
       return {
         board: null,
+        uncertain: false,
         notFoundReason:
-          'No supported chessboard detected on this page. Open a NEXUS or supported web board (or enable the BRAWL extension on external chess sites).',
+          'No chessboard detected on this screen. Open a chessboard or allow screen capture to scan another window.',
       };
     }
-    return { board: primary, notFoundReason: null };
+    return { board: primary, uncertain: false, notFoundReason: null };
   }, []);
 
   const runAnalysisIfNeeded = useCallback(
@@ -220,7 +234,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       if (!cfg.active || !cfg.scanningEnabled) return;
 
       const effectiveFen = resolveEffectiveFen(board, cfg.whichPlay);
-      if (!effectiveFen) {
+      if (!effectiveFen || (board && board.confidence < MIN_BOARD_CONFIDENCE)) {
         analysisTokenRef.current += 1;
         lastSignatureRef.current = '';
         brawlAnalysisEngine.cancelCurrent();
@@ -229,7 +243,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         return;
       }
 
-      const signature = `${effectiveFen}|${cfg.whichPlay}|${cfg.selectedBotId}`;
+      const budgetMs = clampResponseTimeMs(cfg.responseDelayMs);
+      const signature = `${effectiveFen}|${cfg.whichPlay}|${cfg.selectedBotId}|${budgetMs}`;
       if (!force && signature === lastSignatureRef.current) {
         return;
       }
@@ -237,12 +252,6 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       lastSignatureRef.current = signature;
       const myToken = ++analysisTokenRef.current;
       const bot = getBotById(cfg.selectedBotId) || getBotById('bot_strategist_1800')!;
-      const thinkBudget = Math.max(
-        450,
-        Math.min(2500, cfg.timeLoopMs > 400 ? cfg.timeLoopMs - 100 : 450)
-      );
-      const targetDelayMs = snapToResponseTimeOption(cfg.responseDelayMs);
-      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
       setAnalyzing(true);
       try {
@@ -251,27 +260,18 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           botId: bot.id,
           personality: mapBotStyleToPersonality(bot.style),
           timeControlClass: cfg.timeControlClass,
-          requestedBudgetMs: thinkBudget,
+          requestedBudgetMs: budgetMs,
           remainingClockSec: board?.clockRemainingSec ?? null,
           onProvisional: (prov) => {
-            if (analysisTokenRef.current === myToken && targetDelayMs <= 300) {
+            if (analysisTokenRef.current === myToken) {
               setSuggestion(prov);
             }
           },
         });
         if (analysisTokenRef.current === myToken && res) {
-          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
-          const waitMs = Math.max(0, targetDelayMs - elapsed);
-          if (waitMs > 0) {
-            await new Promise<void>((resolve) => {
-              window.setTimeout(resolve, waitMs);
-            });
-          }
-          if (analysisTokenRef.current === myToken) {
-            setSuggestion(res);
-            pushLastAnalysisToNative(res);
-            maybeShowMiniNotice(res);
-          }
+          setSuggestion(res);
+          pushLastAnalysisToNative(res);
+          maybeShowMiniNotice(res);
         }
       } finally {
         if (analysisTokenRef.current === myToken) {
@@ -287,34 +287,39 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       const cfg = settingsRef.current;
       if (!cfg.active || !cfg.scanningEnabled) return;
 
-      const { board, notFoundReason } = detectCurrentBoard();
+      const { board, uncertain, notFoundReason } = detectCurrentBoard();
       if (!board) {
-        if (phaseRef.current !== 'not_found' || detectedBoardRef.current !== null) {
+        const nextEmptyPhase: BrawlScanPhase = uncertain ? 'uncertain' : 'not_found';
+        if (phaseRef.current !== nextEmptyPhase || detectedBoardRef.current !== null) {
           analysisTokenRef.current += 1;
           lastSignatureRef.current = '';
           lastBoardStateKeyRef.current = '';
+          lastBoardGeoKeyRef.current = '';
           brawlAnalysisEngine.cancelCurrent();
           setDetectedBoard(null);
           setSuggestion(null);
           setAnalyzing(false);
           setStatusMessage(notFoundReason);
-          setPhase('not_found');
+          setPhase(nextEmptyPhase);
         }
         return;
       }
 
       const nextStateKey = buildBoardStateKey(board);
+      const nextGeoKey = buildBoardGeometryKey(board);
       const nextPhase: BrawlScanPhase = board.isLivePvpLocked ? 'locked_pvp' : 'ready';
-      const unchanged =
+      const stateUnchanged =
         nextStateKey === lastBoardStateKeyRef.current && phaseRef.current === nextPhase;
+      const geoChanged = nextGeoKey !== lastBoardGeoKeyRef.current;
 
-      if (!unchanged) {
+      if (!stateUnchanged || geoChanged) {
         lastBoardStateKeyRef.current = nextStateKey;
+        lastBoardGeoKeyRef.current = nextGeoKey;
         setDetectedBoard(board);
       }
 
       if (board.isLivePvpLocked) {
-        if (!unchanged) {
+        if (!stateUnchanged) {
           analysisTokenRef.current += 1;
           lastSignatureRef.current = '';
           brawlAnalysisEngine.cancelCurrent();
@@ -326,7 +331,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         return;
       }
 
-      if (!unchanged) {
+      if (!stateUnchanged) {
         setStatusMessage(null);
         const wasReady = phaseRef.current === 'ready';
         setPhase('ready');
@@ -335,7 +340,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
           confirmTimerRef.current = window.setTimeout(() => {
             setJustConfirmed(false);
-          }, 520);
+          }, 500);
         }
       }
 
@@ -345,26 +350,30 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   );
 
   const startVisualScan = useCallback(() => {
+    captureRevokedRef.current = false;
     clearTimersAndEngine();
     setSuggestion(null);
     setStatusMessage(null);
     setPhase('scanning');
 
-    // Sync any immediately visible board geometry so the scanner beam sweeps directly over the board if present
     const { board } = detectCurrentBoard();
-    setDetectedBoard(board);
+    if (board) {
+      setDetectedBoard(board);
+    }
 
     scanTimerRef.current = window.setTimeout(() => {
       scanTimerRef.current = null;
       performScanTick(true);
-    }, 560);
+    }, 420);
   }, [clearTimersAndEngine, detectCurrentBoard, performScanTick]);
 
-  // Manage active lifecycle, continuous auto-scan observers & TIME LOOP (persists when MINIMIZED)
+  // Manage active lifecycle, continuous observers & unified scan loop (persists when minimized)
   useEffect(() => {
     if (!settings.active) {
       prevActiveRef.current = false;
       prevScanningRef.current = false;
+      setShowDisableConfirm(false);
+      setShowCapturePermission(false);
       if (deactivateTimerRef.current !== null) {
         window.clearTimeout(deactivateTimerRef.current);
         deactivateTimerRef.current = null;
@@ -383,8 +392,10 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       clearTimersAndEngine();
       setDetectedBoard(null);
       setSuggestion(null);
-      setStatusMessage(null);
-      setPhase('idle');
+      if (!captureRevokedRef.current) {
+        setStatusMessage(null);
+        setPhase('idle');
+      }
       return;
     }
 
@@ -399,11 +410,21 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     });
 
     const stopEnded = screenCaptureModule.subscribeEnded(() => {
-      if (settingsRef.current.scanningEnabled) {
-        performScanTick(false);
-      }
+      captureRevokedRef.current = true;
+      analysisTokenRef.current += 1;
+      lastSignatureRef.current = '';
+      lastBoardStateKeyRef.current = '';
+      lastBoardGeoKeyRef.current = '';
+      brawlAnalysisEngine.cancelCurrent();
+      setDetectedBoard(null);
+      setSuggestion(null);
+      setAnalyzing(false);
+      setStatusMessage('Screen capture permission ended. Tap Scan to resume.');
+      setPhase('not_found');
+      updateBrawlSettings({ scanningEnabled: false });
     });
 
+    const pollMs = screenCaptureModule.isActive() ? 220 : BRAWL_SCAN_POLL_MS;
     loopTimerRef.current = window.setInterval(() => {
       if (
         typeof document !== 'undefined' &&
@@ -415,23 +436,54 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       if (phaseRef.current !== 'scanning' && settingsRef.current.scanningEnabled) {
         performScanTick(false);
       }
-    }, settings.timeLoopMs);
+    }, pollMs);
 
     const onVisibilityChange = () => {
-      if (
-        document.visibilityState === 'visible' &&
-        phaseRef.current !== 'scanning' &&
-        settingsRef.current.scanningEnabled
-      ) {
+      const visible = document.visibilityState === 'visible';
+      setIsPageVisible(visible);
+      if (!visible) {
+        // Immediately drop stale board/overlay state when switching away from app/tab
+        if (detectedBoardRef.current?.source === 'screen_capture') {
+          analysisTokenRef.current += 1;
+          lastSignatureRef.current = '';
+          lastBoardStateKeyRef.current = '';
+          lastBoardGeoKeyRef.current = '';
+          brawlAnalysisEngine.cancelCurrent();
+          setDetectedBoard(null);
+          setSuggestion(null);
+          setAnalyzing(false);
+        }
+        return;
+      }
+      // Freshly re-recognize board and recalculate coordinates upon return
+      lastBoardGeoKeyRef.current = '';
+      if (phaseRef.current !== 'scanning' && settingsRef.current.scanningEnabled) {
         performScanTick(false);
       }
     };
+
+    const onOrientationChange = () => {
+      // Clear stale geometry and re-recognize immediately at the new orientation
+      lastBoardGeoKeyRef.current = '';
+      if (detectedBoardRef.current?.source === 'screen_capture') {
+        setDetectedBoard(null);
+        setSuggestion(null);
+      }
+      window.requestAnimationFrame(() => {
+        if (phaseRef.current !== 'scanning' && settingsRef.current.scanningEnabled) {
+          performScanTick(false);
+        }
+      });
+    };
+
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('orientationchange', onOrientationChange, { passive: true });
 
     return () => {
       stopDom();
       stopEnded();
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('orientationchange', onOrientationChange);
       if (loopTimerRef.current !== null) {
         window.clearInterval(loopTimerRef.current);
         loopTimerRef.current = null;
@@ -440,22 +492,24 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   }, [
     settings.active,
     settings.scanningEnabled,
-    settings.timeLoopMs,
     startVisualScan,
     performScanTick,
     clearTimersAndEngine,
     teardownAllResources,
   ]);
 
-  // Automatic minimization when clicking outside the expanded BRAWL panel (preserves ACTIVE + AUTO-SCAN)
+  // Minimize panel when clicking outside (preserves engine + active scan)
   useEffect(() => {
-    if (!settings.active || !settings.panelOpen || deactivating) return;
+    if (!settings.active || !settings.panelOpen || deactivating || showDisableConfirm || showCapturePermission) {
+      return;
+    }
 
     const onOutsidePointerDown = (e: PointerEvent) => {
       const target = e.target;
       if (!(target instanceof Element)) return;
       if (target.closest('[data-brawl-panel="true"]')) return;
       if (target.closest('[data-brawl-floating-btn="true"]')) return;
+      if (target.closest('[data-brawl-modal="true"]')) return;
       updateBrawlSettings({ panelOpen: false });
     };
 
@@ -463,9 +517,9 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     return () => {
       window.removeEventListener('pointerdown', onOutsidePointerDown, true);
     };
-  }, [settings.active, settings.panelOpen, deactivating]);
+  }, [settings.active, settings.panelOpen, deactivating, showDisableConfirm, showCapturePermission]);
 
-  // Re-analyze preserved position immediately when WHICH PLAY? or SWITCH bot changes mid-game
+  // Re-analyze immediately when Which Piece?, Bot, or Response Time changes
   useEffect(() => {
     if (!settings.active || !settings.scanningEnabled || phase !== 'ready') return;
     void runAnalysisIfNeeded(detectedBoardRef.current, true);
@@ -474,33 +528,73 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     settings.scanningEnabled,
     settings.whichPlay,
     settings.selectedBotId,
+    settings.responseDelayMs,
     phase,
     runAnalysisIfNeeded,
   ]);
 
-  // Floating logo click: reopen preserving active scan/analysis if minimized, start scan if paused, or minimize if open
-  const handleActivateAndScan = useCallback(() => {
-    if (deactivating) return;
+  // Floating logo tap: toggle menu without terminating engine or scan session
+  const handleTogglePanel = useCallback(() => {
+    if (deactivating || showDisableConfirm) return;
     const cur = settingsRef.current;
-    if (!cur.panelOpen) {
-      if (cur.scanningEnabled) {
-        updateBrawlSettings({ panelOpen: true });
-      } else {
-        updateBrawlSettings({ panelOpen: true, scanningEnabled: true });
-      }
-    } else if (!cur.scanningEnabled) {
+    updateBrawlSettings({ panelOpen: !cur.panelOpen });
+  }, [deactivating, showDisableConfirm]);
+
+  const handleRequestScan = useCallback(() => {
+    captureRevokedRef.current = false;
+    const domBoards = scanDomBoards();
+    if (domBoards.length > 0 || screenCaptureModule.isActive()) {
       updateBrawlSettings({ scanningEnabled: true });
-    } else {
-      updateBrawlSettings({ panelOpen: false });
+      if (settingsRef.current.scanningEnabled) {
+        startVisualScan();
+      }
+      return;
     }
-  }, [deactivating]);
+    if (screenCaptureModule.isSupported()) {
+      setShowCapturePermission(true);
+      return;
+    }
+    updateBrawlSettings({ scanningEnabled: true });
+    if (settingsRef.current.scanningEnabled) {
+      startVisualScan();
+    }
+  }, [startVisualScan]);
+
+  const handleConfirmScreenCapture = useCallback(async () => {
+    setShowCapturePermission(false);
+    try {
+      const granted = await screenCaptureModule.requestScreenCapture();
+      if (granted) {
+        captureRevokedRef.current = false;
+        updateBrawlSettings({ scanningEnabled: true });
+        if (settingsRef.current.scanningEnabled) {
+          startVisualScan();
+        }
+      } else {
+        setStatusMessage('Screen capture permission was not granted.');
+        setPhase('not_found');
+      }
+    } catch {
+      setStatusMessage('Screen capture permission was declined. Tap Scan to try again.');
+      setPhase('not_found');
+    }
+  }, [startVisualScan]);
 
   const handleStopScanning = useCallback(() => {
+    captureRevokedRef.current = false;
+    screenCaptureModule.stopScreenCapture();
     updateBrawlSettings({ scanningEnabled: false });
   }, []);
 
-  // 5-second hold deactivation gesture: stop background workers immediately, show confirmation, then disable
-  const handleDeactivate = useCallback(() => {
+  // 3-second hold gesture opens minimal confirmation modal (never disables immediately)
+  const handleRequestDisable = useCallback(() => {
+    if (deactivating) return;
+    setShowDisableConfirm(true);
+  }, [deactivating]);
+
+  // Confirm disable: stop floating BRAWL cleanly while preserving all user settings
+  const handleConfirmDisable = useCallback(() => {
+    setShowDisableConfirm(false);
     if (deactivateTimerRef.current !== null) return;
     teardownAllResources();
     updateBrawlSettings({ panelOpen: false, scanningEnabled: false });
@@ -513,6 +607,10 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     }, DEACTIVATE_ANIMATION_MS);
   }, [teardownAllResources]);
 
+  const handleCancelDisable = useCallback(() => {
+    setShowDisableConfirm(false);
+  }, []);
+
   const handleChangeWhichPlay = useCallback((side: BrawlWhichPlay) => {
     updateBrawlSettings({ whichPlay: side });
   }, []);
@@ -524,20 +622,9 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     });
   }, []);
 
-  const handleChangeTimeLoop = useCallback((ms: number) => {
-    updateBrawlSettings({ timeLoopMs: ms });
-  }, []);
-
   const handleChangeResponseDelay = useCallback((ms: number) => {
-    updateBrawlSettings({ responseDelayMs: ms });
+    updateBrawlSettings({ responseDelayMs: clampResponseTimeMs(ms) });
   }, []);
-
-  const handleWhichPiece = useCallback(() => {
-    updateBrawlSettings({ highlightMode: 'which_piece' });
-    if (detectedBoardRef.current && settingsRef.current.scanningEnabled) {
-      void runAnalysisIfNeeded(detectedBoardRef.current, true);
-    }
-  }, [runAnalysisIfNeeded]);
 
   if (!settings.active) return null;
 
@@ -560,6 +647,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     settings.scanningEnabled &&
     phase === 'ready' &&
     detectedBoard &&
+    detectedBoard.confidence >= MIN_BOARD_CONFIDENCE &&
     !detectedBoard.isLivePvpLocked &&
     effectiveFenNow &&
     suggestion &&
@@ -569,7 +657,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
 
   return (
     <>
-      {/* Fixed-Coordinate 3-Layer Purple Move Visualization & Board Scanner */}
+      {/* Board-Locked 3-Layer Purple Move Visualization & Scanner */}
       <FloatingDetectedBoardOverlay
         boardElement={liveBoardElement}
         rect={detectedBoard?.rect || null}
@@ -578,10 +666,10 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         move={overlayMove}
         orientation={detectedBoard?.orientation || 'w'}
         config={settings.overlay}
-        authorized={!deactivating && settings.scanningEnabled}
+        authorized={!deactivating && settings.scanningEnabled && isPageVisible}
       />
 
-      {/* Obsidian AI Floating BRAWL Emblem */}
+      {/* Minimal Obsidian & Purple Floating BRAWL Orb */}
       <BrawlFloatingButton
         settings={settings}
         phase={phase}
@@ -589,11 +677,11 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         analyzing={analyzing}
         deactivating={deactivating}
         miniNotice={miniNotice}
-        onActivateAndScan={handleActivateAndScan}
-        onLongPressDeactivate={handleDeactivate}
+        onActivateAndScan={handleTogglePanel}
+        onLongPressDeactivate={handleRequestDisable}
       />
 
-      {/* 4-Control Obsidian Glass Panel */}
+      {/* Strict 3-Control Obsidian Glass Panel */}
       {settings.panelOpen && !deactivating && (
         <BrawlCompactPanel
           settings={settings}
@@ -603,14 +691,99 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           statusMessage={statusMessage}
           suggestion={suggestion}
           analyzing={analyzing}
-          onScan={() => updateBrawlSettings({ scanningEnabled: true })}
+          onScan={handleRequestScan}
           onStop={handleStopScanning}
           onChangeWhichPlay={handleChangeWhichPlay}
           onSwitchEngine={handleSwitchEngine}
-          onChangeTimeLoop={handleChangeTimeLoop}
           onChangeResponseDelay={handleChangeResponseDelay}
-          onWhichPiece={handleWhichPiece}
+          onMinimize={() => updateBrawlSettings({ panelOpen: false })}
         />
+      )}
+
+      {/* 3-Second Long-Press Disable Confirmation Modal (Strict 2-Option Design) */}
+      {showDisableConfirm && (
+        <div
+          data-brawl-modal="true"
+          data-brawl-internal="true"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="brawl-disable-title"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-[300px] rounded-2xl border border-purple-400/35 bg-[#07060F]/98 p-5 text-center shadow-[0_24px_64px_-12px_rgba(88,28,135,0.85)]">
+            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-purple-400/40 bg-purple-500/15 text-purple-200">
+              <ShieldAlert className="h-5 w-5" />
+            </div>
+            <h2
+              id="brawl-disable-title"
+              className="font-display text-sm font-bold tracking-wide text-white"
+            >
+              Disable Floating BRAWL?
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+              All settings, bot selection, and internal BRAWL are preserved. You can re-enable it anytime in NEXUS.
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleConfirmDisable}
+                className="min-h-[42px] w-full rounded-xl border border-rose-400/50 bg-rose-500/20 px-4 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30"
+              >
+                Disable Floating BRAWL
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelDisable}
+                className="min-h-[40px] w-full rounded-xl border border-white/10 bg-white/5 px-4 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/10"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear Screen Capture Permission Explanation Modal */}
+      {showCapturePermission && (
+        <div
+          data-brawl-modal="true"
+          data-brawl-internal="true"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="brawl-capture-title"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-[320px] rounded-2xl border border-purple-400/35 bg-[#07060F]/98 p-5 text-center shadow-[0_24px_64px_-12px_rgba(88,28,135,0.85)]">
+            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-purple-400/40 bg-purple-500/15 text-purple-200">
+              <MonitorUp className="h-5 w-5" />
+            </div>
+            <h2
+              id="brawl-capture-title"
+              className="font-display text-sm font-bold tracking-wide text-white"
+            >
+              Screen Capture Needed
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+              No chessboard was detected inside this tab. Allow screen capture so BRAWL can locate a chessboard in another window and track piece moves continuously. Frames stay on your device.
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => void handleConfirmScreenCapture()}
+                className="min-h-[42px] w-full rounded-xl border border-purple-400/65 bg-gradient-to-r from-violet-600 to-purple-600 px-4 text-xs font-semibold text-white transition-colors hover:from-violet-500 hover:to-purple-500"
+              >
+                Allow Screen Capture
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCapturePermission(false)}
+                className="min-h-[40px] w-full rounded-xl border border-white/10 bg-white/5 px-4 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/10"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

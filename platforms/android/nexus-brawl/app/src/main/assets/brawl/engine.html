@@ -238,7 +238,7 @@
         var botSpec = core.getOfficialBotSpecById(params.botId);
         var personality = params.personality || core.mapBotStyleToPersonality(botSpec.style);
         var multiPv = Math.max(1, Math.min(3, params.multiPv || 3, legal.length));
-        var budgetMs = Math.max(240, Math.min(3000, params.movetimeMs || botSpec.moveTimeMs || 650));
+        var budgetMs = Math.max(250, Math.min(15000, params.movetimeMs || botSpec.moveTimeMs || 1000));
 
         ensureWorker(function (ok) {
           if (!ok || !sfWorker) {
@@ -297,14 +297,14 @@
                   currentJob = null;
                   finalizeJob(job, null);
                 }
-              }, 300);
+              }, 350);
             }
-          }, budgetMs + 400);
+          }, budgetMs + 600);
 
           job.waitingReady = function () {
-            var depthCap = isFull || botSpec.maxDepth === 0 ? 12 : Math.max(1, Math.min(botSpec.maxDepth, 12));
+            var depthCap = isFull || botSpec.maxDepth === 0 ? 22 : Math.max(1, botSpec.maxDepth);
             sfWorker.postMessage('position fen ' + v.fen);
-            sfWorker.postMessage('go depth ' + depthCap + ' movetime ' + Math.max(180, budgetMs - 40));
+            sfWorker.postMessage('go depth ' + depthCap + ' movetime ' + Math.max(210, budgetMs - 40));
           };
 
           currentJob = job;

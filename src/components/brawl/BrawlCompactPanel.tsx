@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeftRight,
-  Clock,
+  ChevronDown,
+  ChevronUp,
   Minus,
   Radar,
   ShieldAlert,
@@ -10,6 +10,10 @@ import {
 import { CHESS_BOTS, INFINIT_ENTITY, formatBotRating, getBotById } from '../../data/chessBots';
 import {
   BRAWL_RESPONSE_TIME_OPTIONS,
+  MAX_RESPONSE_TIME_MS,
+  MIN_RESPONSE_TIME_MS,
+  RESPONSE_TIME_STEP_MS,
+  clampResponseTimeMs,
   formatResponseTimeLabel,
 } from '../../services/brawlLogic';
 import { clampFloatingCoord, updateBrawlSettings } from '../../services/brawlPreferences';
@@ -25,8 +29,6 @@ import type { ChessBotProfile } from '../../types/chess';
 import { BotAvatarSvg } from '../chess/BotAvatarSvg';
 import { NexusMark } from '../NexusLogo';
 
-type ActiveDrawer = 'none' | 'switch' | 'timeloop';
-
 interface BrawlCompactPanelProps {
   settings: BrawlSettings;
   phase: BrawlScanPhase;
@@ -39,24 +41,13 @@ interface BrawlCompactPanelProps {
   onStop: () => void;
   onChangeWhichPlay: (side: BrawlWhichPlay) => void;
   onSwitchEngine: (bot: ChessBotProfile) => void;
-  onChangeTimeLoop: (ms: number) => void;
   onChangeResponseDelay: (ms: number) => void;
-  onWhichPiece: () => void;
   embeddedOverlayMode?: boolean;
   onMinimize?: () => void;
   onNativeHeaderDrag?: (phase: 'start' | 'move' | 'end', deltaX: number, deltaY: number) => void;
 }
 
-const TIME_LOOP_OPTIONS = [
-  { ms: 250, label: '0.25s', desc: 'Instant' },
-  { ms: 500, label: '0.5s', desc: 'Rapid' },
-  { ms: 1000, label: '1.0s', desc: 'Balanced' },
-  { ms: 2000, label: '2.0s', desc: 'Steady' },
-  { ms: 3500, label: '3.5s', desc: 'Deep' },
-  { ms: 5000, label: '5.0s', desc: 'Relaxed' },
-];
-
-const PANEL_WIDTH = 344;
+const PANEL_WIDTH = 328;
 
 function readViewport() {
   if (typeof window === 'undefined') return { w: 1280, h: 800, ox: 0, oy: 0 };
@@ -67,12 +58,6 @@ function readViewport() {
     ox: vv?.offsetLeft ?? 0,
     oy: vv?.offsetTop ?? 0,
   };
-}
-
-function formatTimeLoopLabel(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const sec = ms / 1000;
-  return Number.isInteger(sec) ? `${sec}.0s` : `${sec.toFixed(1)}s`;
 }
 
 function formatStateLabel(state: BrawlLifecycleState): string {
@@ -89,7 +74,7 @@ function formatStateLabel(state: BrawlLifecycleState): string {
       return 'Disabled';
     case 'ACTIVE':
     default:
-      return 'Auto-Scan';
+      return 'Live';
   }
 }
 
@@ -105,15 +90,13 @@ export function BrawlCompactPanel({
   onStop,
   onChangeWhichPlay,
   onSwitchEngine,
-  onChangeTimeLoop,
   onChangeResponseDelay,
-  onWhichPiece,
   embeddedOverlayMode = false,
   onMinimize,
   onNativeHeaderDrag,
 }: BrawlCompactPanelProps) {
-  const [drawer, setDrawer] = useState<ActiveDrawer>('none');
-  const [measuredHeight, setMeasuredHeight] = useState(372);
+  const [botPickerOpen, setBotPickerOpen] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState(410);
   const [viewport, setViewport] = useState(readViewport);
 
   const panelRef = useRef<HTMLElement | null>(null);
@@ -136,7 +119,7 @@ export function BrawlCompactPanel({
     if (h > 0 && Math.abs(h - measuredHeight) > 4) {
       setMeasuredHeight(h);
     }
-  }, [drawer, phase, suggestion, viewport.h, measuredHeight]);
+  }, [botPickerOpen, phase, suggestion, viewport.h, measuredHeight]);
 
   const isCompactMobile = viewport.w < 540;
   const panelWidth = Math.min(PANEL_WIDTH, Math.max(272, viewport.w - 24));
@@ -147,7 +130,7 @@ export function BrawlCompactPanel({
       }
     : {
         x: Math.max(12, viewport.ox + viewport.w - panelWidth - 22),
-        y: Math.max(72, viewport.oy + viewport.h - 432),
+        y: Math.max(72, viewport.oy + viewport.h - 468),
       };
 
   const resolvedPos = clampFloatingCoord(
@@ -161,7 +144,6 @@ export function BrawlCompactPanel({
   const [dragOverride, setDragOverride] = useState<{ x: number; y: number } | null>(null);
   const dragOverrideRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; ox: number; oy: number } | null>(null);
-
   const nativeDragRef = useRef<{ pointerId: number; startScreenX: number; startScreenY: number; dpr: number } | null>(null);
 
   useEffect(() => {
@@ -196,7 +178,7 @@ export function BrawlCompactPanel({
     const onMove = (e: PointerEvent) => {
       if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
       const d = dragRef.current;
-      const liveHeight = panelRef.current?.offsetHeight || 372;
+      const liveHeight = panelRef.current?.offsetHeight || 410;
       const clamped = clampFloatingCoord(
         d.ox + (e.clientX - d.startX),
         d.oy + (e.clientY - d.startY),
@@ -232,6 +214,10 @@ export function BrawlCompactPanel({
   );
   const officialBots = useMemo(() => [...CHESS_BOTS, INFINIT_ENTITY], []);
 
+  const responseDelayMs = clampResponseTimeMs(settings.responseDelayMs);
+  const sliderPct =
+    ((responseDelayMs - MIN_RESPONSE_TIME_MS) / (MAX_RESPONSE_TIME_MS - MIN_RESPONSE_TIME_MS)) * 100;
+
   const finalX = dragOverride?.x ?? resolvedPos.x;
   const finalY = dragOverride?.y ?? resolvedPos.y;
   const waitingForTurn =
@@ -246,7 +232,7 @@ export function BrawlCompactPanel({
       ref={panelRef}
       data-brawl-panel="true"
       data-brawl-internal="true"
-      aria-label="BRAWL Chess Intelligence"
+      aria-label="NEXUS BRAWL"
       style={
         embeddedOverlayMode
           ? { width: '100%' }
@@ -260,11 +246,11 @@ export function BrawlCompactPanel({
       }
       className={
         embeddedOverlayMode
-          ? 'w-full overflow-hidden rounded-2xl border border-violet-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_18px_42px_-12px_rgba(59,7,100,0.72)] backdrop-blur-2xl'
-          : 'animate-panel-enter fixed overflow-hidden rounded-2xl border border-violet-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_28px_72px_-16px_rgba(59,7,100,0.72)] backdrop-blur-2xl'
+          ? 'w-full overflow-hidden rounded-2xl border border-purple-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_18px_42px_-12px_rgba(88,28,135,0.72)] backdrop-blur-2xl'
+          : 'animate-panel-enter fixed overflow-hidden rounded-2xl border border-purple-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_28px_72px_-16px_rgba(88,28,135,0.72)] backdrop-blur-2xl'
       }
     >
-      {/* Obsidian Header — Touch & Mouse Draggable Surface */}
+      {/* Header — Draggable Obsidian Bar */}
       <header
         onPointerDown={(e) => {
           if ((e.target as HTMLElement | null)?.closest('button')) return;
@@ -289,53 +275,61 @@ export function BrawlCompactPanel({
           };
         }}
         style={{ touchAction: 'none' }}
-        className="flex cursor-move select-none items-center justify-between gap-2.5 border-b border-violet-400/15 bg-gradient-to-r from-[#090612] via-[#0C081B] to-[#080B19] px-4 py-3"
+        className="flex cursor-move select-none items-center justify-between gap-2 border-b border-purple-400/15 bg-gradient-to-r from-[#07050E] via-[#0B0914] to-[#080B18] px-3.5 py-2.5"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
           <NexusMark size="sm" animated={phase === 'scanning' || analyzing} />
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="font-display font-bold tracking-[0.14em] text-white">
-                BRAWL
-              </span>
-              <span className="text-slate-500" aria-hidden="true">
-                ·
-              </span>
-              <span className="truncate text-[11px] font-medium text-violet-300/90">
-                {detectedBoard
-                  ? `${detectedBoard.orientation === 'b' ? 'Black' : 'White'} POV`
-                  : 'Chess Intelligence'}
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="font-display font-bold tracking-[0.14em] text-white">BRAWL</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span
+                className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                  settings.scanningEnabled ? 'text-purple-300' : 'text-slate-500'
+                }`}
+              >
+                {formatStateLabel(lifecycleState)}
               </span>
             </div>
-            <div className="truncate text-[11px] text-slate-400">
-              {phase === 'not_found'
-                ? 'Waiting for board'
-                : phase === 'uncertain'
-                  ? 'Confirm board alignment'
-                  : detectedBoard
-                    ? detectedBoard.label
-                    : settings.scanningEnabled
-                      ? 'Continuous monitoring'
-                      : 'Auto-scan paused'}
+            <div className="truncate text-[10px] text-slate-400">
+              {detectedBoard
+                ? `${detectedBoard.label} · ${detectedBoard.orientation === 'b' ? 'Black' : 'White'} view`
+                : 'Single engine · Synced'}
             </div>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span
-            className={`font-mono text-[10px] font-semibold tracking-wider uppercase tabular-nums ${
-              settings.scanningEnabled ? 'text-purple-300' : 'text-slate-500'
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => (settings.scanningEnabled ? onStop() : onScan())}
+            aria-label={settings.scanningEnabled ? 'Stop Scanning' : 'Start Scanning'}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+              settings.scanningEnabled
+                ? 'border-rose-400/45 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
+                : 'border-purple-400/60 bg-gradient-to-r from-violet-600 to-purple-600 text-white hover:from-violet-500 hover:to-purple-500'
             }`}
           >
-            {formatStateLabel(lifecycleState)}
-          </span>
-          {embeddedOverlayMode && onMinimize && (
+            {settings.scanningEnabled ? (
+              <>
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <Radar className="h-3 w-3" />
+                <span>Scan</span>
+              </>
+            )}
+          </button>
+
+          {onMinimize && (
             <button
               type="button"
               onClick={onMinimize}
               aria-label="Minimize BRAWL"
               title="Minimize to floating logo"
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-200 hover:border-violet-400/50 hover:text-white"
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:border-purple-400/50 hover:text-white"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
@@ -343,176 +337,146 @@ export function BrawlCompactPanel({
         </div>
       </header>
 
-      <div className="max-h-[72vh] divide-y divide-white/[0.06] overflow-y-auto px-4 py-3.5">
-        {/* LIVE ANALYSIS & DETECTION SURFACE */}
-        <section className="pb-3.5">
-          <div className="rounded-xl border border-violet-400/20 bg-gradient-to-b from-[#0C0919]/95 to-[#070610]/95 p-3">
-            {phase === 'scanning' ? (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs font-semibold text-violet-200">
-                  <span className="flex items-center gap-2">
-                    <Radar className="h-3.5 w-3.5 animate-spin text-purple-300" />
-                    <span>Scanning board geometry</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-indigo-300 tabular-nums">64 sq</span>
-                </div>
-                <div className="relative h-1 w-full overflow-hidden rounded-full bg-violet-950/90">
-                  <div className="nexus-skeleton-shimmer h-full w-full rounded-full bg-gradient-to-r from-indigo-500 via-purple-400 to-violet-500" />
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  Locking square boundaries, pieces, and perspective.
+      <div className="max-h-[76vh] space-y-3 overflow-y-auto px-3.5 py-3">
+        {/* LIVE MOVE READOUT */}
+        <section className="rounded-xl border border-purple-400/20 bg-gradient-to-b from-[#0D0A1A]/95 to-[#07060F]/95 p-3">
+          {phase === 'scanning' ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold text-purple-200">
+                <span className="flex items-center gap-2">
+                  <Radar className="h-3.5 w-3.5 animate-spin text-purple-300" />
+                  <span>Scanning chessboard...</span>
+                </span>
+                <span className="font-mono text-[10px] text-sky-300/90 tabular-nums">64 sq</span>
+              </div>
+              <div className="relative h-1 w-full overflow-hidden rounded-full bg-purple-950/90">
+                <div className="nexus-skeleton-shimmer h-full w-full rounded-full bg-gradient-to-r from-violet-600 via-purple-400 to-sky-400" />
+              </div>
+            </div>
+          ) : phase === 'locked_pvp' ? (
+            <div className="flex items-start gap-2 text-xs text-amber-200">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+              <div>
+                <div className="font-semibold">Live PvP Fair-Play Lock</div>
+                <p className="mt-0.5 text-[11px] text-amber-200/80">
+                  Move guidance pauses automatically during live competitive matches.
                 </p>
               </div>
-            ) : phase === 'locked_pvp' ? (
-              <div className="flex items-start gap-2.5 text-xs text-amber-200">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <div>
-                  <div className="font-semibold">Live PvP Fair-Play Lock</div>
-                  <p className="mt-0.5 text-[11px] text-amber-200/80">
-                    Move overlays pause automatically during live competitive matches.
-                  </p>
-                </div>
+            </div>
+          ) : phase === 'not_found' ? (
+            <div className="space-y-1 text-center">
+              <div className="font-display text-xs font-bold tracking-[0.14em] text-purple-200">
+                BOARD NOT FOUND
               </div>
-            ) : phase === 'not_found' ? (
-              <div className="space-y-1.5 py-0.5 text-center">
-                <div className="font-display text-sm font-bold tracking-[0.14em] text-purple-200">
-                  BOARD NOT FOUND
-                </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
-                  {statusMessage ||
-                    'No chessboard detected. Open a chessboard and try again.'}
+              <p className="text-[11px] leading-snug text-slate-400">
+                {statusMessage || 'Open a chessboard and tap Scan to begin.'}
+              </p>
+            </div>
+          ) : phase === 'uncertain' ? (
+            <div className="flex items-start gap-2 text-xs text-amber-200">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+              <div>
+                <div className="font-semibold">Fresh Scan Required</div>
+                <p className="mt-0.5 text-[11px] text-amber-200/80">
+                  {statusMessage || 'Confidence too low — keep the full 8×8 board clearly visible.'}
                 </p>
               </div>
-            ) : phase === 'uncertain' ? (
-              <div className="flex items-start gap-2.5 text-xs text-amber-200">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                <div>
-                  <div className="font-semibold">Uncertain Board Detection</div>
-                  <p className="mt-0.5 text-[11px] text-amber-200/80">
-                    {statusMessage ||
-                      'Make sure the full 8×8 chessboard is clearly visible, then tap Scan again.'}
-                  </p>
-                </div>
-              </div>
-            ) : !settings.scanningEnabled ? (
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-                <span>Auto-scan paused. Overlays cleared.</span>
-                <span className="font-mono text-[11px] text-slate-500">Paused</span>
-              </div>
-            ) : waitingForTurn ? (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-violet-200">
-                    Monitoring {settings.whichPlay === 'w' ? 'White' : 'Black'}&apos;s turn
+            </div>
+          ) : !settings.scanningEnabled ? (
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Scanner paused · Overlay cleared</span>
+              <span className="font-mono text-[10px] text-slate-500">Idle</span>
+            </div>
+          ) : waitingForTurn ? (
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-purple-200">
+                Waiting for {settings.whichPlay === 'w' ? 'White' : 'Black'}
+              </span>
+              <span className="font-mono text-[10px] text-sky-300">
+                {detectedBoard?.turn === 'w' ? 'White' : 'Black'} to move
+              </span>
+            </div>
+          ) : detectedBoard && detectedBoard.legalMovesCount === 0 ? (
+            <div className="text-xs font-medium text-slate-300">
+              Game over · No legal moves.
+            </div>
+          ) : analyzing && !suggestion ? (
+            <div className="flex items-center justify-between text-xs text-purple-200">
+              <span>Analyzing with {activeBot.name}...</span>
+              <span className="font-mono text-[10px] text-sky-300 tabular-nums">
+                {formatResponseTimeLabel(responseDelayMs)}
+              </span>
+            </div>
+          ) : suggestion ? (
+            <div className="space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-display text-lg font-bold tracking-tight text-white">
+                    {suggestion.san}
                   </span>
-                  <span className="font-mono text-[11px] text-indigo-300">
-                    {detectedBoard?.turn === 'w' ? 'White to move' : 'Black to move'}
+                  <span className="font-mono text-xs font-semibold text-purple-300">
+                    {suggestion.fromSquare} → {suggestion.toSquare}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  {activeBot.name} · refreshes automatically every {formatTimeLoopLabel(settings.timeLoopMs)}
-                </p>
-              </div>
-            ) : detectedBoard && detectedBoard.legalMovesCount === 0 ? (
-              <div className="text-xs font-medium text-slate-300">
-                Game finished · No legal moves remaining.
-              </div>
-            ) : analyzing && !suggestion ? (
-              <div className="flex items-center justify-between text-xs text-violet-200">
-                <span>Evaluating with {activeBot.name}...</span>
-                <span className="font-mono text-[11px] text-indigo-300">
-                  {settings.whichPlay === 'w' ? 'White' : 'Black'}
+                <span className="font-mono text-xs font-bold text-sky-300 tabular-nums">
+                  {suggestion.evalLabel}
                 </span>
               </div>
-            ) : suggestion ? (
-              <div className="space-y-2">
-                <div className="flex items-baseline justify-between gap-2">
-                  <div className="flex items-baseline gap-2.5">
-                    <span className="font-display text-lg font-bold tracking-tight text-white">
-                      {suggestion.san}
-                    </span>
-                    <span className="font-mono text-xs font-semibold text-purple-300">
-                      {suggestion.fromSquare} → {suggestion.toSquare}
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs font-bold text-indigo-300 tabular-nums">
-                    {suggestion.evalLabel}
-                  </span>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                  <span className="truncate">
-                    {activeBot.name} · {formatBotRating(activeBot)}
-                  </span>
-                  <span className="shrink-0 font-mono">
-                    {analyzing ? 'Updating · ' : ''}d{suggestion.depth} · {suggestion.computeMs}ms
-                  </span>
-                </div>
-
-                <div className="flex items-start justify-between gap-2 rounded-lg border border-cyan-400/20 bg-cyan-500/[0.06] px-2.5 py-1.5 text-[11px]">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-cyan-200 truncate">
-                      {suggestion.pieceSquareLabel || `${suggestion.movedPiece.toUpperCase()} ${suggestion.fromSquare} → ${suggestion.toSquare}`}
-                    </div>
-                    <p className="text-[10px] leading-snug text-slate-300 line-clamp-2">
-                      {suggestion.explanation || suggestion.hintText}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onWhichPiece}
-                    className="shrink-0 rounded-md border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-cyan-200 hover:bg-cyan-500/25"
-                  >
-                    Which?
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[10px] text-slate-400">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-xs border border-purple-500 bg-[#581C87]" />
-                    <span>Position</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-xs border border-purple-200/70 bg-[#E9D5FF]/60" />
-                    <span>Path</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-xs border border-purple-100 bg-[#A855F7] shadow-[0_0_6px_#A855F7]" />
-                    <span>Move</span>
-                  </span>
-                </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
+                <span className="truncate">
+                  {activeBot.name} · {formatBotRating(activeBot)}
+                </span>
+                <span className="shrink-0 font-mono">
+                  {analyzing ? 'Updating · ' : ''}d{suggestion.depth} · {suggestion.computeMs}ms
+                </span>
               </div>
-            ) : (
-              <div className="text-xs text-slate-400">
-                Press Scan to start continuous board monitoring.
+
+              <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-2 text-[10px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-[3px] border border-purple-100 bg-[#C084FC] shadow-[0_0_8px_rgba(192,132,252,0.95)]" />
+                  <span>Start</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-[3px] border border-purple-300/60 bg-[#A855F7]/35" />
+                  <span>Path</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-[3px] border border-purple-300/80 bg-[#3B0764]" />
+                  <span>Target</span>
+                </span>
               </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-400">
+              Tap Scan to detect the chessboard and analyze moves.
+            </div>
+          )}
         </section>
 
-        {/* PRIMARY CONTROL 1: WHICH PLAY? */}
-        <section className="py-3">
-          <div className="mb-2 flex items-center justify-between">
+        {/* CONTROL 1: WHICH PIECE? (WHITE / BLACK ONLY) */}
+        <section>
+          <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold tracking-wide text-slate-300">
-              Which Play?
+              Which Piece?
             </span>
-            <span className="font-mono text-[11px] font-medium text-purple-300">
+            <span className="font-mono text-[10px] font-medium text-purple-300 uppercase">
               {settings.whichPlay === 'w' ? 'White' : 'Black'}
             </span>
           </div>
           <div
-            className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.07] bg-[#090713] p-1"
+            className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.08] bg-[#0B0914] p-1"
             role="radiogroup"
-            aria-label="Which Play"
+            aria-label="Which Piece"
           >
             <button
               type="button"
               role="radio"
               aria-checked={settings.whichPlay === 'w'}
               onClick={() => onChangeWhichPlay('w')}
-              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold tracking-wide whitespace-nowrap transition-colors ${
+              className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold tracking-wide transition-colors ${
                 settings.whichPlay === 'w'
-                  ? 'border border-purple-400/60 bg-gradient-to-r from-violet-600/35 to-indigo-600/25 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.8)]'
+                  ? 'border border-purple-400/70 bg-gradient-to-r from-violet-600/40 to-purple-600/30 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.85)]'
                   : 'border border-transparent text-slate-400 hover:text-white'
               }`}
             >
@@ -524,95 +488,52 @@ export function BrawlCompactPanel({
               role="radio"
               aria-checked={settings.whichPlay === 'b'}
               onClick={() => onChangeWhichPlay('b')}
-              className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold tracking-wide whitespace-nowrap transition-colors ${
+              className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold tracking-wide transition-colors ${
                 settings.whichPlay === 'b'
-                  ? 'border border-purple-400/60 bg-gradient-to-r from-violet-600/35 to-indigo-600/25 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.8)]'
+                  ? 'border border-purple-400/70 bg-gradient-to-r from-violet-600/40 to-purple-600/30 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.85)]'
                   : 'border border-transparent text-slate-400 hover:text-white'
               }`}
             >
-              <span className="h-2.5 w-2.5 rounded-full bg-slate-900 ring-1 ring-white/45" />
+              <span className="h-2.5 w-2.5 rounded-full bg-slate-950 ring-1 ring-white/50" />
               <span>BLACK</span>
             </button>
           </div>
         </section>
 
-        {/* PRIMARY CONTROLS 2, 3, 4: SWITCH · TIME LOOP · SCAN / STOP */}
-        <section className="pt-3">
-          <div className="grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => setDrawer((d) => (d === 'switch' ? 'none' : 'switch'))}
-              className={`flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors ${
-                drawer === 'switch'
-                  ? 'border-purple-400/70 bg-gradient-to-b from-violet-600/28 to-indigo-600/18 text-white'
-                  : 'border-white/[0.08] bg-[#0A0815] text-slate-200 hover:border-purple-400/40 hover:text-white'
-              }`}
-            >
-              <ArrowLeftRight className="h-4 w-4 text-purple-300" />
-              <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">SWITCH</span>
-              <span className="w-full truncate text-[10px] text-slate-400">{activeBot.name}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawer((d) => (d === 'timeloop' ? 'none' : 'timeloop'))}
-              className={`flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors ${
-                drawer === 'timeloop'
-                  ? 'border-purple-400/70 bg-gradient-to-b from-violet-600/28 to-indigo-600/18 text-white'
-                  : 'border-white/[0.08] bg-[#0A0815] text-slate-200 hover:border-purple-400/40 hover:text-white'
-              }`}
-            >
-              <Clock className="h-4 w-4 text-indigo-300" />
-              <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">DELAY</span>
-              <span className="font-mono text-[10px] text-indigo-300 tabular-nums">
-                {formatResponseTimeLabel(settings.responseDelayMs)}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (settings.scanningEnabled) {
-                  onStop();
-                } else {
-                  onScan();
-                }
-              }}
-              className={`flex min-h-[58px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors ${
-                settings.scanningEnabled
-                  ? 'border-rose-400/45 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
-                  : 'border-purple-400/55 bg-gradient-to-br from-violet-600/85 to-indigo-600/85 text-white hover:from-violet-500 hover:to-indigo-500'
-              }`}
-            >
-              {settings.scanningEnabled ? (
-                <>
-                  <Square className="h-4 w-4 fill-current text-rose-300" />
-                  <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">STOP</span>
-                  <span className="text-[10px] text-rose-200/80">Auto-Scan</span>
-                </>
-              ) : (
-                <>
-                  <Radar className="h-4 w-4 text-purple-100" />
-                  <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">SCAN</span>
-                  <span className="text-[10px] text-purple-100/85">Auto-Scan</span>
-                </>
-              )}
-            </button>
+        {/* CONTROL 2: BOT (EXACT EXISTING NEXUS BOTS) */}
+        <section>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold tracking-wide text-slate-300">Bot</span>
+            <span className="font-mono text-[10px] text-purple-300 tabular-nums">
+              {formatBotRating(activeBot)}
+            </span>
           </div>
-        </section>
-
-        {/* SWITCH ENGINE DRAWER — OFFICIAL NEXUS CHESS BOTS */}
-        {drawer === 'switch' && (
-          <section className="mt-3 pt-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-white">
-                Chess Engine
-              </span>
-              <span className="font-mono text-[10px] text-purple-300 tabular-nums">
-                {activeBot.name} · {formatBotRating(activeBot)}
-              </span>
+          <button
+            type="button"
+            onClick={() => setBotPickerOpen((open) => !open)}
+            aria-expanded={botPickerOpen}
+            className={`flex min-h-[46px] w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+              botPickerOpen
+                ? 'border-purple-400/70 bg-[#120D22]'
+                : 'border-white/[0.08] bg-[#0B0914] hover:border-purple-400/45'
+            }`}
+          >
+            <BotAvatarSvg bot={activeBot} className="h-7 w-7 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-white">{activeBot.name}</div>
+              <div className="truncate text-[10px] text-slate-400">
+                {activeBot.tier} · {activeBot.style}
+              </div>
             </div>
-            <div className="max-h-[210px] space-y-1.5 overflow-y-auto pr-0.5">
+            {botPickerOpen ? (
+              <ChevronUp className="h-4 w-4 shrink-0 text-purple-300" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            )}
+          </button>
+
+          {botPickerOpen && (
+            <div className="mt-1.5 max-h-[196px] space-y-1 overflow-y-auto rounded-xl border border-purple-400/20 bg-[#080611] p-1.5">
               {officialBots.map((bot) => {
                 const selected = settings.selectedBotId === bot.id;
                 return (
@@ -621,15 +542,15 @@ export function BrawlCompactPanel({
                     type="button"
                     onClick={() => {
                       onSwitchEngine(bot);
-                      setDrawer('none');
+                      setBotPickerOpen(false);
                     }}
-                    className={`flex min-h-[44px] w-full items-center gap-2.5 rounded-lg border p-2 text-left transition-colors ${
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-lg border px-2 py-1.5 text-left transition-colors ${
                       selected
-                        ? 'border-purple-400/70 bg-gradient-to-r from-violet-600/25 to-indigo-600/15'
-                        : 'border-white/[0.06] bg-[#0B0916] hover:border-purple-400/35'
+                        ? 'border-purple-400/75 bg-gradient-to-r from-violet-600/30 to-purple-600/15'
+                        : 'border-transparent hover:border-purple-400/30 hover:bg-white/[0.03]'
                     }`}
                   >
-                    <BotAvatarSvg bot={bot} className="h-7 w-7 shrink-0" />
+                    <BotAvatarSvg bot={bot} className="h-6 w-6 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="truncate text-xs font-semibold text-white">{bot.name}</span>
@@ -637,7 +558,7 @@ export function BrawlCompactPanel({
                           {formatBotRating(bot)}
                         </span>
                       </div>
-                      <div className="truncate text-[10px] text-indigo-300/85">
+                      <div className="truncate text-[10px] text-slate-400">
                         {bot.tier} · {bot.style}
                       </div>
                     </div>
@@ -645,83 +566,60 @@ export function BrawlCompactPanel({
                 );
               })}
             </div>
-          </section>
-        )}
+          )}
+        </section>
 
-        {/* TIME DRAWER — EXACT 6 RESPONSE TIME OPTIONS (SYNCED) & LOOP INTERVAL */}
-        {drawer === 'timeloop' && (
-          <section className="mt-3 space-y-3 pt-3">
-            <div className="rounded-xl border border-indigo-400/25 bg-[#090817] p-2.5">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-white">
-                  Response Time
-                </span>
-                <span className="font-mono text-xs font-bold text-cyan-300 tabular-nums">
-                  {formatResponseTimeLabel(settings.responseDelayMs)}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Response Time">
-                {BRAWL_RESPONSE_TIME_OPTIONS.map((opt) => {
-                  const selected = settings.responseDelayMs === opt.ms;
-                  return (
-                    <button
-                      key={opt.ms}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      onClick={() => onChangeResponseDelay(opt.ms)}
-                      className={`min-h-[42px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                        selected
-                          ? 'border-cyan-400/75 bg-cyan-500/20 text-white shadow-[0_0_12px_-4px_rgba(34,211,238,0.65)]'
-                          : 'border-white/[0.08] bg-[#0B0916] text-slate-300 hover:border-cyan-400/40'
-                      }`}
-                    >
-                      <div className="font-mono text-xs font-semibold tabular-nums">{opt.label}</div>
-                      <div className="text-[10px] text-slate-400">{opt.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-2 text-[10px] leading-snug text-slate-400">
-                Uses the same engine and accuracy — waits only until the selected delay completes. Synced with Floating BRAWL.
-              </p>
-            </div>
+        {/* CONTROL 3: RESPONSE TIME (ONE CONTINUOUS SLIDER: 0.25s – 15s) */}
+        <section>
+          <div className="mb-1.5 flex items-center justify-between">
+            <label
+              htmlFor="brawl-response-time-slider"
+              className="text-[11px] font-semibold tracking-wide text-slate-300"
+            >
+              Response Time
+            </label>
+            <span className="font-mono text-xs font-bold text-purple-200 tabular-nums">
+              {formatResponseTimeLabel(responseDelayMs)}
+            </span>
+          </div>
 
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-white">
-                  Auto-Scan Loop Interval
-                </span>
-                <span className="font-mono text-[11px] font-semibold text-indigo-300 tabular-nums">
-                  {formatTimeLoopLabel(settings.timeLoopMs)}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {TIME_LOOP_OPTIONS.map((opt) => {
-                  const selected = settings.timeLoopMs === opt.ms;
-                  return (
-                    <button
-                      key={opt.ms}
-                      type="button"
-                      onClick={() => {
-                        onChangeTimeLoop(opt.ms);
-                        setDrawer('none');
-                      }}
-                      className={`min-h-[44px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
-                        selected
-                          ? 'border-indigo-400/70 bg-indigo-500/20 text-white'
-                          : 'border-white/[0.07] bg-[#0B0916] text-slate-300 hover:border-indigo-400/40'
-                      }`}
-                    >
-                      <div className="font-mono text-xs font-semibold tabular-nums">{opt.label}</div>
-                      <div className="text-[10px] text-slate-400">{opt.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0B0914] px-3 py-2.5">
+            <input
+              id="brawl-response-time-slider"
+              type="range"
+              min={MIN_RESPONSE_TIME_MS}
+              max={MAX_RESPONSE_TIME_MS}
+              step={RESPONSE_TIME_STEP_MS}
+              value={responseDelayMs}
+              onChange={(e) => onChangeResponseDelay(clampResponseTimeMs(Number(e.target.value)))}
+              aria-label="Response Time"
+              style={{
+                background: `linear-gradient(to right, #7C3AED 0%, #A855F7 ${sliderPct}%, rgba(255,255,255,0.12) ${sliderPct}%, rgba(255,255,255,0.12) 100%)`,
+              }}
+              className="h-1.5 w-full cursor-pointer appearance-none rounded-full accent-purple-400"
+            />
+
+            <div className="mt-2.5 flex items-center justify-between gap-0.5">
+              {BRAWL_RESPONSE_TIME_OPTIONS.map((opt) => {
+                const isActive = Math.abs(responseDelayMs - opt.ms) < RESPONSE_TIME_STEP_MS;
+                return (
+                  <button
+                    key={opt.ms}
+                    type="button"
+                    onClick={() => onChangeResponseDelay(opt.ms)}
+                    className={`rounded px-1 py-0.5 font-mono text-[9.5px] tabular-nums transition-colors ${
+                      isActive
+                        ? 'bg-purple-500/30 font-bold text-purple-100'
+                        : 'text-slate-500 hover:bg-white/[0.06] hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.ms < 1000 ? `${opt.ms / 1000}s` : `${opt.ms / 1000}s`}
+                  </button>
+                );
+              })}
             </div>
-          </section>
-        )}
+          </div>
+        </section>
       </div>
     </aside>
   );

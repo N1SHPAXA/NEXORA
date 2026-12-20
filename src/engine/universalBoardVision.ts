@@ -254,6 +254,30 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
 
     const rect = el.getBoundingClientRect();
     if (rect.width < 120 || rect.height < 120) continue;
+    // Skip hidden/invisible boards (visibility:hidden, opacity:0, display:none ancestor)
+    if (typeof el.checkVisibility === 'function') {
+      try {
+        if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      } catch {
+        // fallback below
+      }
+    }
+    let hiddenAncestor = false;
+    let visCur: HTMLElement | null = el;
+    while (visCur) {
+      const cs = window.getComputedStyle(visCur);
+      if (
+        cs.display === 'none' ||
+        cs.visibility === 'hidden' ||
+        cs.visibility === 'collapse' ||
+        Number.parseFloat(cs.opacity || '1') <= 0.01
+      ) {
+        hiddenAncestor = true;
+        break;
+      }
+      visCur = visCur.parentElement;
+    }
+    if (hiddenAncestor) continue;
     // Ensure reasonably square board geometry
     const ratio = rect.width / rect.height;
     if (ratio < 0.72 || ratio > 1.38) continue;
@@ -708,14 +732,20 @@ export function observeUniversalDomBoards(onChange: () => void): () => void {
     resizeObserver.observe(document.documentElement);
   }
 
+  window.addEventListener('scroll', schedule, { capture: true, passive: true });
   window.addEventListener('resize', schedule, { passive: true });
+  window.addEventListener('orientationchange', schedule, { passive: true });
+  window.addEventListener('pagehide', schedule, { passive: true });
   window.visualViewport?.addEventListener('resize', schedule, { passive: true });
   window.visualViewport?.addEventListener('scroll', schedule, { passive: true });
 
   return () => {
     domObserver.disconnect();
     resizeObserver?.disconnect();
+    window.removeEventListener('scroll', schedule, { capture: true });
     window.removeEventListener('resize', schedule);
+    window.removeEventListener('orientationchange', schedule);
+    window.removeEventListener('pagehide', schedule);
     window.visualViewport?.removeEventListener('resize', schedule);
     window.visualViewport?.removeEventListener('scroll', schedule);
     if (rafId !== null) window.cancelAnimationFrame(rafId);

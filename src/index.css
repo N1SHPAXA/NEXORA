@@ -397,7 +397,24 @@
 .brawl-dest-pulse {
   transform-box: fill-box;
   transform-origin: center;
-  animation: brawlDestPulse 1.75s ease-in-out infinite;
+  animation: brawlDestPulse 1.95s ease-in-out infinite;
+}
+
+@keyframes brawlOriginGlow {
+  0%, 100% {
+    opacity: 0.86;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.025);
+  }
+}
+
+.brawl-origin-glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: brawlOriginGlow 1.35s ease-in-out infinite;
 }
 
 .brawl-confirm-flash {
