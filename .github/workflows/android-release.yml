@@ -123,11 +123,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
       - name: Build real NEXUS web app for Android bundle
         run: |
-          npm ci --no-audit --no-fund
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
           npm run build
           WEB_DEST="$ANDROID_PROJECT_DIR/app/src/main/assets/www"
           rm -rf "$WEB_DEST"
