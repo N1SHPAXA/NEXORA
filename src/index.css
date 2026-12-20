@@ -478,6 +478,55 @@
   will-change: transform, opacity;
 }
 
+@keyframes brawlLogoEnergy {
+  0% {
+    stroke-dashoffset: 170;
+    opacity: 0.25;
+  }
+  50% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -170;
+    opacity: 0.25;
+  }
+}
+
+.brawl-logo-energy {
+  stroke-dasharray: 44 126;
+  animation: brawlLogoEnergy 3.2s linear infinite;
+}
+
+.brawl-wordmark-sweep {
+  background-image: linear-gradient(
+    108deg,
+    #f8fafc 0%,
+    #e0e7ff 28%,
+    #60a5fa 44%,
+    #c084fc 54%,
+    #f5f3ff 64%,
+    #f8fafc 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: nexusWordmarkSweep 5.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.brawl-glass-btn {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: inset 0 1px 0 rgba(243, 232, 255, 0.14);
+}
+
+.brawl-glass-btn:not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgba(243, 232, 255, 0.22),
+    0 8px 22px -10px rgba(139, 92, 246, 0.72);
+}
+
 /* ---------- Accessibility: Reduced Motion ---------- */
 @media (prefers-reduced-motion: reduce) {
   html {
@@ -493,7 +542,8 @@
     opacity: 1 !important;
     transform: none !important;
   }
-  .nexus-wordmark-sweep {
+  .nexus-wordmark-sweep,
+  .brawl-wordmark-sweep {
     color: #f8fafc;
     background-image: none;
   }

@@ -56,6 +56,7 @@ import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
+import { BrawlMark } from './components/brawl/BrawlLogo';
 import { FloatingBrawlShell } from './components/brawl/FloatingBrawlShell';
 import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
 import { AndroidDownloadView } from './components/AndroidDownloadView';
@@ -810,14 +811,18 @@ function NexusChessVoidApp() {
               }}
               onMouseEnter={() => arcadeAudio.playHover()}
               title="Toggle Brawl floating chess assistant"
-              className={`hidden md:inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+              className={`brawl-glass-btn group/brawl hidden md:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold tracking-wide whitespace-nowrap shrink-0 transition-all ${
                 brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())
-                  ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
-                  : 'border-white/15 bg-[#101320] text-slate-300 hover:border-violet-400/45 hover:text-white'
+                  ? 'border-purple-300/80 bg-gradient-to-r from-violet-600/35 to-indigo-600/25 text-white shadow-[0_0_18px_-4px_rgba(168,85,247,0.8)]'
+                  : 'border-white/15 bg-[#101320] text-slate-300 hover:border-purple-400/55 hover:text-white'
               }`}
             >
-              <Swords className="h-3.5 w-3.5 text-violet-300" />
-              <span>Brawl</span>
+              <BrawlMark
+                size="xs"
+                active={brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())}
+                animated={brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())}
+              />
+              <span>BRAWL</span>
             </button>
             {inChessWorld && (
               <button
@@ -935,14 +940,18 @@ function NexusChessVoidApp() {
                 }
                 toggleBrawlActive();
               }}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
+              className={`brawl-glass-btn group/brawl inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold tracking-wide ${
                 brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())
-                  ? 'bg-violet-600 text-white'
-                  : 'bg-[#101320] text-slate-200 border border-white/10'
+                  ? 'border-purple-300/80 bg-gradient-to-r from-violet-600/50 to-indigo-600/40 text-white'
+                  : 'bg-[#101320] text-slate-200 border-white/12'
               }`}
             >
-              <Swords className="h-4 w-4" />
-              <span>Brawl</span>
+              <BrawlMark
+                size="xs"
+                active={brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())}
+                animated={brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())}
+              />
+              <span>BRAWL</span>
             </button>
             <button
               type="button"

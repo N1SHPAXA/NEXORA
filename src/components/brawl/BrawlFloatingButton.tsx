@@ -335,39 +335,53 @@ export function BrawlFloatingButton({
           }`}
         />
 
-        {/* Unified N-Nexus Glyph */}
-        <svg viewBox="0 0 64 64" className="relative z-10 h-8 w-8" aria-hidden="true">
+        {/* Unified Futuristic NEXUS × BRAWL Emblem */}
+        <svg viewBox="0 0 64 64" className="relative z-10 h-9 w-9" aria-hidden="true">
           <defs>
             <linearGradient id={`brawl_orb_n_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#A5B4FC" />
-              <stop offset="50%" stopColor="#D8B4FE" />
-              <stop offset="100%" stopColor="#A855F7" />
+              <stop offset="0%" stopColor="#60A5FA" />
+              <stop offset="48%" stopColor="#A5B4FC" />
+              <stop offset="100%" stopColor="#C084FC" />
+            </linearGradient>
+            <linearGradient id={`brawl_orb_slash_${uid}`} x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#38BDF8" />
+              <stop offset="55%" stopColor="#F5F3FF" />
+              <stop offset="100%" stopColor="#C084FC" />
             </linearGradient>
           </defs>
-          <path
-            d="M19 48 V16 L32 33"
+          <polygon
+            points="32,5 55,18 55,46 32,59 9,46 9,18"
             fill="none"
             stroke={`url(#brawl_orb_n_${uid})`}
-            strokeWidth="4.8"
+            strokeWidth="1.4"
+            opacity="0.6"
+          />
+          <path d="M19 48 V16 L24 12.5 V48 Z" fill={`url(#brawl_orb_n_${uid})`} />
+          <path
+            d="M24 15 H36.5 C43.2 15 47 18.8 47 23.6 C47 27.6 44.3 30.6 39.8 31.6 L24 31.6"
+            fill="none"
+            stroke={`url(#brawl_orb_n_${uid})`}
+            strokeWidth="4.4"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
           <path
-            d="M45 16 V48 L32 31"
+            d="M24 32.4 H38.2 C45.2 32.4 49 36.2 49 41.2 C49 46.1 45 49 37.8 49 H20.5"
             fill="none"
             stroke={`url(#brawl_orb_n_${uid})`}
-            strokeWidth="4.8"
+            strokeWidth="4.4"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
           <path
-            d="M14 39 L50 25"
+            d="M12.5 39.5 L51.5 23.5"
             fill="none"
-            stroke="#F3E8FF"
-            strokeWidth="2.1"
+            stroke={`url(#brawl_orb_slash_${uid})`}
+            strokeWidth="2.2"
             strokeLinecap="round"
-            opacity="0.9"
+            opacity="0.95"
           />
+          <circle cx="32" cy="8.5" r="1.9" fill="#E9D5FF" />
         </svg>
 
         {/* Orbital Scanning Arc */}

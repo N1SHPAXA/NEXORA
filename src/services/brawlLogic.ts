@@ -2,7 +2,7 @@ import { fenToState, generateLegalMoves } from '../../shared/chessRules';
 import type { BrawlWhichPlay, DetectedBoardInfo } from '../types/brawl';
 
 export const MIN_RESPONSE_TIME_MS = 250;
-export const MAX_RESPONSE_TIME_MS = 15000;
+export const MAX_RESPONSE_TIME_MS = 3000;
 export const RESPONSE_TIME_STEP_MS = 50;
 export const BRAWL_SCAN_POLL_MS = 650;
 
@@ -12,23 +12,21 @@ export interface ResponseTimeOption {
   desc: string;
 }
 
-/** Reference markers along the continuous 0.25s – 15s response-time slider. */
+/** Selectable presets across the 0.25s – 3s response-time range. */
 export const BRAWL_RESPONSE_TIME_OPTIONS: readonly ResponseTimeOption[] = [
   { ms: 250, label: '0.25s', desc: 'Instant' },
   { ms: 500, label: '0.5s', desc: 'Fast' },
   { ms: 1000, label: '1s', desc: 'Balanced' },
+  { ms: 1500, label: '1.5s', desc: 'Sharp' },
   { ms: 2000, label: '2s', desc: 'Strong' },
   { ms: 3000, label: '3s', desc: 'Deep' },
-  { ms: 5000, label: '5s', desc: 'Tactical' },
-  { ms: 10000, label: '10s', desc: 'Master' },
-  { ms: 15000, label: '15s', desc: 'Maximum' },
 ] as const;
 
 export const ALLOWED_RESPONSE_TIME_MS = BRAWL_RESPONSE_TIME_OPTIONS.map((o) => o.ms);
 
 /**
- * Clamps any response-time value smoothly into [250ms, 15000ms] at 50ms precision.
- * Intermediate values (e.g. 1.35s, 4.2s, 7.75s) are preserved rather than snapped.
+ * Clamps any response-time value smoothly into [250ms, 3000ms] at 50ms precision.
+ * Intermediate slider values (e.g. 0.75s, 1.35s, 2.5s) are preserved rather than snapped.
  */
 export function clampResponseTimeMs(raw: unknown, fallback = 1000): number {
   const safeFallback =
@@ -38,7 +36,7 @@ export function clampResponseTimeMs(raw: unknown, fallback = 1000): number {
   return Math.round(clamped / RESPONSE_TIME_STEP_MS) * RESPONSE_TIME_STEP_MS;
 }
 
-/** Compatibility alias that preserves continuous 0.25s–15s precision. */
+/** Compatibility alias that preserves continuous 0.25s–3s precision. */
 export function snapToResponseTimeOption(raw: unknown, fallback = 1000): number {
   return clampResponseTimeMs(raw, fallback);
 }

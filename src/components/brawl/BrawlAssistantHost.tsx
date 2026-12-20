@@ -20,9 +20,15 @@ import { initBrawlExtensionBridge } from '../../services/brawlExtensionBridge';
 import {
   isNativeFloatingOrbActive,
   pushLastAnalysisToNative,
+  setBrawlMasterActive,
   updateBrawlSettings,
   useBrawlSettings,
 } from '../../services/brawlPreferences';
+import {
+  publishBrawlLiveSnapshot,
+  registerBrawlLiveActions,
+  resetBrawlLiveSnapshot,
+} from '../../services/brawlLiveStore';
 import { screenCaptureModule } from '../../services/screenCaptureModule';
 import {
   resolveBrawlLifecycleState,
@@ -173,6 +179,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     setSuggestion(null);
     setPhase('idle');
     setStatusMessage(null);
+    resetBrawlLiveSnapshot();
   }, [clearTimersAndEngine]);
 
   useEffect(() => {
@@ -561,20 +568,25 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     captureRevokedRef.current = false;
     const domBoards = scanDomBoards();
     if (domBoards.length > 0 || screenCaptureModule.isActive()) {
-      updateBrawlSettings({ scanningEnabled: true });
-      if (settingsRef.current.scanningEnabled) {
+      const wasScanning = settingsRef.current.scanningEnabled;
+      updateBrawlSettings({ active: true, scanningEnabled: true });
+      if (wasScanning) {
         startVisualScan();
       }
       return;
     }
     if (screenCaptureModule.isSupported()) {
+      if (!settingsRef.current.active) {
+        updateBrawlSettings({ active: true, panelOpen: true });
+      }
       setShowCapturePermission(true);
       return;
     }
-    updateBrawlSettings({ scanningEnabled: true });
-    if (settingsRef.current.scanningEnabled) {
-      startVisualScan();
-    }
+    updateBrawlSettings({ active: true, scanningEnabled: true });
+    setStatusMessage(
+      'No chessboard detected on this screen. Open a NEXUS chess board (Chess Void or Custom Lab) and tap Scan.'
+    );
+    setPhase('not_found');
   }, [startVisualScan]);
 
   const handleConfirmScreenCapture = useCallback(async () => {
@@ -643,6 +655,37 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     updateBrawlSettings({ responseDelayMs: clampResponseTimeMs(ms) });
   }, []);
 
+  const handleToggleMasterActive = useCallback((nextActive: boolean) => {
+    if (!nextActive) {
+      handleRequestDisable();
+      return;
+    }
+    setBrawlMasterActive(true, { openPanel: true, autoScan: true });
+  }, [handleRequestDisable]);
+
+  // Publish single unified live state to internal BRAWL Control Hub
+  useEffect(() => {
+    publishBrawlLiveSnapshot({
+      phase,
+      detectedBoard,
+      statusMessage,
+      suggestion,
+      analyzing,
+      justConfirmed,
+    });
+  }, [phase, detectedBoard, statusMessage, suggestion, analyzing, justConfirmed]);
+
+  // Register unified scan/stop actions so main BRAWL hub triggers this exact controller
+  useEffect(() => {
+    registerBrawlLiveActions({
+      requestScan: handleRequestScan,
+      stopScanning: handleStopScanning,
+    });
+    return () => {
+      registerBrawlLiveActions(null);
+    };
+  }, [handleRequestScan, handleStopScanning]);
+
   if (!effectiveActive) return null;
 
   const lifecycleState = resolveBrawlLifecycleState({
@@ -698,7 +741,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         onLongPressDeactivate={handleRequestDisable}
       />
 
-      {/* Strict 3-Control Obsidian Glass Panel */}
+      {/* Unified 4-Box Obsidian Glass Control Panel */}
       {settings.panelOpen && !deactivating && (
         <BrawlCompactPanel
           settings={settings}
@@ -713,6 +756,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           onChangeWhichPlay={handleChangeWhichPlay}
           onSwitchEngine={handleSwitchEngine}
           onChangeResponseDelay={handleChangeResponseDelay}
+          onToggleMasterActive={handleToggleMasterActive}
           onMinimize={() => updateBrawlSettings({ panelOpen: false })}
         />
       )}

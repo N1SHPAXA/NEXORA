@@ -23,6 +23,7 @@ interface NativeBrawlSyncBridge {
   syncBrawlSettingsFromWeb?: (json: string) => void;
   syncLastAnalysisFromWeb?: (json: string) => void;
   openBrawlPanel?: () => void;
+  enableFloatingLogo?: () => void;
   disableFloatingLogo?: () => void;
   getFloatingLogoStatus?: () => string;
 }
@@ -74,6 +75,17 @@ export function openNativeBrawlPanel(): boolean {
   if (!bridge || typeof bridge.openBrawlPanel !== 'function') return false;
   try {
     bridge.openBrawlPanel();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function disableNativeFloatingLogo(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.disableFloatingLogo !== 'function') return false;
+  try {
+    bridge.disableFloatingLogo();
     return true;
   } catch {
     return false;
@@ -533,15 +545,42 @@ export function subscribeBrawlSettings(
   };
 }
 
+export function setBrawlMasterActive(
+  nextActive: boolean,
+  options?: { openPanel?: boolean; autoScan?: boolean }
+): BrawlSettings {
+  const hasNativeBridge = Boolean(getNativeSyncBridge()?.getFloatingLogoStatus);
+  if (hasNativeBridge) {
+    if (nextActive) {
+      openNativeBrawlPanel();
+      return updateBrawlSettings({
+        active: true,
+        panelOpen: false,
+        scanningEnabled: false,
+      });
+    }
+    disableNativeFloatingLogo();
+    return updateBrawlSettings({
+      active: false,
+      panelOpen: false,
+      scanningEnabled: false,
+      sideSelection: null,
+      autoPlayStatus: 'idle',
+    });
+  }
+
+  return updateBrawlSettings({
+    active: nextActive,
+    panelOpen: nextActive ? (options?.openPanel ?? true) : false,
+    scanningEnabled: nextActive ? (options?.autoScan ?? true) : false,
+    ...(nextActive ? {} : { sideSelection: null, autoPlayStatus: 'idle' }),
+  });
+}
+
 export function toggleBrawlActive(explicit?: boolean): BrawlSettings {
   const cur = getBrawlSettings();
   const nextActive = explicit !== undefined ? explicit : !cur.active;
-  return updateBrawlSettings({
-    active: nextActive,
-    panelOpen: nextActive,
-    scanningEnabled: nextActive ? cur.scanningEnabled || true : false,
-    ...(nextActive ? {} : { sideSelection: null, autoPlayStatus: 'idle' }),
-  });
+  return setBrawlMasterActive(nextActive, { openPanel: nextActive, autoScan: nextActive });
 }
 
 export function clampFloatingCoord(

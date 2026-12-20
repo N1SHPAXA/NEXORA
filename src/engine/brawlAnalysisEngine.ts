@@ -61,7 +61,7 @@ export function computeAdaptiveTimeBudget(params: {
   personality: BrawlPersonality;
   legalMovesCount: number;
 }): TimeBudgetPlan {
-  const target = Math.max(250, Math.min(15000, Math.round(params.requestedBudgetMs || 1000)));
+  const target = Math.max(250, Math.min(3000, Math.round(params.requestedBudgetMs || 1000)));
 
   let effectiveTarget = target;
   if (typeof params.remainingClockSec === 'number' && params.remainingClockSec > 0) {
@@ -75,9 +75,17 @@ export function computeAdaptiveTimeBudget(params: {
   effectiveTarget = Math.max(250, Math.round(effectiveTarget));
   // Reserve a small margin so deadline returns the best validated move collected in time.
   const engineThinkMs = Math.max(180, effectiveTarget - 35);
-  // Never deliberately cap search depth lower just because the user selected 0.25s.
-  // Stockfish runs iterative deepening and stops cleanly at engineThinkMs.
-  const maxDepth = effectiveTarget >= 5000 ? 22 : effectiveTarget >= 2000 ? 20 : 18;
+  // Scale depth ceiling cleanly with budget so higher response times genuinely search deeper.
+  const maxDepth =
+    effectiveTarget >= 2500
+      ? 22
+      : effectiveTarget >= 1500
+        ? 20
+        : effectiveTarget >= 900
+          ? 18
+          : effectiveTarget >= 450
+            ? 15
+            : 12;
 
   const multiPv =
     params.personality !== 'balanced' && effectiveTarget >= 250 && params.legalMovesCount > 1
@@ -531,8 +539,9 @@ class BrawlAnalysisEngine {
     if (line.startsWith('bestmove ')) {
       const parts = line.split(/\s+/);
       const bm = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
-      const lines = Array.from(job.lines.values());
-      const top = lines[0] || null;
+      const sortedEntries = Array.from(job.lines.entries()).sort((a, b) => a[0] - b[0]);
+      const lines = sortedEntries.map((entry) => entry[1]);
+      const top = job.lines.get(1) || lines[0] || null;
       this.activeJob = null;
       window.clearTimeout(job.timeoutId);
       const finalDepth = top?.depth ?? 1;
@@ -832,8 +841,9 @@ class BrawlAnalysisEngine {
             if (this.activeJob && this.activeJob.epoch === epoch) {
               const j = this.activeJob;
               this.activeJob = null;
-              const lines = Array.from(j.lines.values());
-              const top = lines[0] || null;
+              const sortedEntries = Array.from(j.lines.entries()).sort((a, b) => a[0] - b[0]);
+              const lines = sortedEntries.map((entry) => entry[1]);
+              const top = j.lines.get(1) || lines[0] || null;
               resolve({
                 bestUci: top?.uci || null,
                 scoreCp: top?.scoreCp ?? null,
@@ -889,7 +899,15 @@ class BrawlAnalysisEngine {
     let chosenMate = result.mateIn;
     let chosenPvUci = result.pvUci;
 
-    if (personality !== 'balanced' && result.lines.length > 1) {
+    if (blunderRate > 0.08 && result.lines.length > 1 && Math.random() < blunderRate) {
+      const alt = result.lines[Math.min(result.lines.length - 1, Math.random() < 0.6 ? 1 : 2)];
+      if (alt?.uci) {
+        chosenUci = alt.uci;
+        chosenScore = alt.scoreCp;
+        chosenMate = alt.mateIn;
+        chosenPvUci = alt.pv;
+      }
+    } else if (personality !== 'balanced' && result.lines.length > 1) {
       const top = result.lines[0];
       let bestPersonalityCand = top;
       let bestPersonalityScore = -1e12;
@@ -905,14 +923,6 @@ class BrawlAnalysisEngine {
         chosenScore = bestPersonalityCand.scoreCp;
         chosenMate = bestPersonalityCand.mateIn;
         chosenPvUci = bestPersonalityCand.pv;
-      }
-    } else if (blunderRate > 0.08 && result.lines.length > 1 && Math.random() < blunderRate) {
-      const alt = result.lines[Math.min(result.lines.length - 1, Math.random() < 0.6 ? 1 : 2)];
-      if (alt?.uci) {
-        chosenUci = alt.uci;
-        chosenScore = alt.scoreCp;
-        chosenMate = alt.mateIn;
-        chosenPvUci = alt.pv;
       }
     }
 

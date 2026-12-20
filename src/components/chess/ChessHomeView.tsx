@@ -23,6 +23,7 @@ import { arcadeAudio } from '../../engine/arcadeAudio';
 import { INFINIT_ENTITY, getFinalBossBot } from '../../data/chessBots';
 import { useChessPreferences } from '../../services/chessPreferences';
 import { toggleBrawlActive, useBrawlSettings } from '../../services/brawlPreferences';
+import { BrawlMark } from '../brawl/BrawlLogo';
 import { TIME_CONTROLS, type ChessBotProfile } from '../../types/chess';
 import { CHESS_VOID_HERO_IMAGE } from '../GameThumbnail';
 import { BotAvatarSvg } from './BotAvatarSvg';
@@ -172,14 +173,15 @@ export function ChessHomeView({ onNavigate, onLaunchPlay, onOpenChessModal }: Pr
                   arcadeAudio.playClick();
                   toggleBrawlActive();
                 }}
-                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold whitespace-nowrap ${
+                aria-pressed={brawlSettings.active}
+                className={`brawl-glass-btn group/brawl inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-extrabold tracking-wide whitespace-nowrap ${
                   brawlSettings.active
-                    ? 'border-violet-400 bg-violet-600/30 text-white shadow-[0_0_20px_-4px_rgba(139,92,246,0.75)]'
-                    : 'border-violet-400/35 bg-violet-500/12 text-violet-200 hover:bg-violet-500/25'
+                    ? 'border-purple-300/80 bg-gradient-to-r from-violet-600/40 via-purple-600/35 to-indigo-600/30 text-white shadow-[0_0_22px_-4px_rgba(168,85,247,0.85)]'
+                    : 'border-purple-400/35 bg-purple-500/12 text-purple-100 hover:border-purple-300/65 hover:bg-purple-500/22'
                 }`}
               >
-                <Sparkles className="h-4 w-4" />
-                <span>Brawl</span>
+                <BrawlMark size="xs" active={brawlSettings.active} animated={brawlSettings.active} />
+                <span>BRAWL · {brawlSettings.active ? 'ON' : 'OFF'}</span>
               </button>
             </div>
           </div>

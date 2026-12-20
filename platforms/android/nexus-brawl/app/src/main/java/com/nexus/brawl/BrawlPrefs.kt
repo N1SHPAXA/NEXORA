@@ -44,9 +44,9 @@ class BrawlPrefs(context: Context) {
         private const val LEGACY_SERVER_URL = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app"
 
         const val MIN_RESPONSE_DELAY_MS = 250L
-        const val MAX_RESPONSE_DELAY_MS = 15000L
+        const val MAX_RESPONSE_DELAY_MS = 3000L
         const val RESPONSE_DELAY_STEP_MS = 50L
-        val RESPONSE_DELAY_OPTIONS_MS = longArrayOf(250L, 500L, 1000L, 2000L, 3000L, 5000L, 10000L, 15000L)
+        val RESPONSE_DELAY_OPTIONS_MS = longArrayOf(250L, 500L, 1000L, 1500L, 2000L, 3000L)
 
         fun clampResponseDelayMs(rawMs: Long): Long {
             val clamped = rawMs.coerceIn(MIN_RESPONSE_DELAY_MS, MAX_RESPONSE_DELAY_MS)

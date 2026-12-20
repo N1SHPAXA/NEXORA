@@ -402,6 +402,12 @@ export function FloatingBrawlShell() {
     getNexusFloatingBridge()?.minimizePanel?.();
   }, []);
 
+  const handleToggleMasterActive = useCallback((nextActive: boolean) => {
+    if (!nextActive) {
+      getNexusFloatingBridge()?.requestDisableFloating?.();
+    }
+  }, []);
+
   const handleNativeHeaderDrag = useCallback((dragPhase: 'start' | 'move' | 'end', rawX: number, rawY: number) => {
     getNexusFloatingBridge()?.onHeaderDrag?.(dragPhase, rawX, rawY);
   }, []);
@@ -430,6 +436,7 @@ export function FloatingBrawlShell() {
         onChangeWhichPlay={handleChangeWhichPlay}
         onSwitchEngine={handleSwitchEngine}
         onChangeResponseDelay={handleChangeResponseDelay}
+        onToggleMasterActive={handleToggleMasterActive}
         onMinimize={handleMinimize}
         onNativeHeaderDrag={handleNativeHeaderDrag}
       />

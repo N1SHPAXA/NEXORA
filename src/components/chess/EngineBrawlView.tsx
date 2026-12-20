@@ -79,7 +79,9 @@ import {
   useAutonomousBoardControl,
   type ControlledSide,
 } from '../../services/autonomousBoardController';
-import { updateBrawlSettings, useBrawlSettings } from '../../services/brawlPreferences';
+import { setBrawlMasterActive, useBrawlSettings } from '../../services/brawlPreferences';
+import { BrawlControlHub } from '../brawl/BrawlControlHub';
+import { BrawlMark } from '../brawl/BrawlLogo';
 import { useChessPreferences } from '../../services/chessPreferences';
 import {
   NO_TIME_CONTROL,
@@ -93,7 +95,6 @@ import {
   type ChessBotProfile,
   type InfinitCapabilities,
 } from '../../types/chess';
-import { NexusMark } from '../NexusLogo';
 import { useToast } from '../ToastContext';
 import { BotAvatarSvg } from './BotAvatarSvg';
 import { BrawlAudioMixer } from './BrawlAudioMixer';
@@ -2462,25 +2463,19 @@ export function EngineBrawlView({
           <button
             type="button"
             onClick={() => {
-              if (!brawlSettings.active) {
-                updateBrawlSettings({ active: true, panelOpen: true, scanningEnabled: true });
-              } else if (!brawlSettings.panelOpen) {
-                updateBrawlSettings({ panelOpen: true });
-              } else {
-                updateBrawlSettings({ panelOpen: false });
-              }
+              setBrawlMasterActive(!brawlSettings.active, { openPanel: true, autoScan: true });
             }}
-            title="NEXUS Chess Intelligence · Assistant & Bots"
-            aria-label="Open Brawl"
-            aria-pressed={brawlSettings.active && brawlSettings.panelOpen}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors ${
+            title="Toggle BRAWL floating chess assistant"
+            aria-label={brawlSettings.active ? 'Deactivate BRAWL' : 'Activate BRAWL'}
+            aria-pressed={brawlSettings.active}
+            className={`brawl-glass-btn inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-extrabold tracking-wide whitespace-nowrap transition-all ${
               brawlSettings.active
-                ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
-                : 'border-white/10 bg-[#070910] text-slate-200 hover:border-violet-400/45 hover:text-white'
+                ? 'border-purple-300/80 bg-gradient-to-r from-violet-600/35 to-indigo-600/25 text-white shadow-[0_0_20px_-4px_rgba(168,85,247,0.85)]'
+                : 'border-white/12 bg-[#070910] text-slate-300 hover:border-purple-400/55 hover:text-white'
             }`}
           >
-            <NexusMark size="sm" animated={brawlSettings.active} />
-            <span>Brawl</span>
+            <BrawlMark size="xs" active={brawlSettings.active} animated={brawlSettings.active} />
+            <span>BRAWL · {brawlSettings.active ? 'ON' : 'OFF'}</span>
           </button>
 
           {onBackToChessHome && (
@@ -2494,6 +2489,9 @@ export function EngineBrawlView({
           )}
         </div>
       </section>
+
+      {/* Unified NEXUS BRAWL Master Control Hub (ACTIVE / INACTIVE + 4 Purple Boxes) */}
+      <BrawlControlHub />
 
       {/* Expandable Audio & Voice Mixer */}
       {showAudioMixer && (
