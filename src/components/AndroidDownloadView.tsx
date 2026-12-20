@@ -132,7 +132,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
   }
 
   const isAvailable = Boolean(release?.available);
-  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v2.6.0 (build 260)';
+  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v2.7.0 (build 270)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
@@ -351,7 +351,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">02</span>
-              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '2.6.0'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
+              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '2.7.0'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">03</span>

@@ -53,8 +53,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.io.IOException
 
 class MainActivity : AppCompatActivity() {
 
@@ -79,13 +77,13 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "2.6.0"
+    private var appVersionLabel: String = "2.7.0"
 
     companion object {
         const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
         const val EXTRA_START_ROUTE = "com.nexus.brawl.START_ROUTE"
-        private const val ASSET_HOST = "appassets.androidplatform.net"
-        private const val BUNDLED_START_URL = "https://$ASSET_HOST/"
+        private const val ASSET_HOST = NexusAssetServer.ASSET_HOST
+        private const val BUNDLED_START_URL = NexusAssetServer.BUNDLED_START_URL
         private const val STATE_ORB_OPEN = "orb_open"
         private const val VOID_BG_RED = 7
         private const val VOID_BG_GREEN = 9
@@ -353,13 +351,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkBundledWebApp(): Boolean {
-        return try {
-            assets.open("www/index.html").use { true }
-        } catch (_: IOException) {
-            false
-        }
-    }
+    private fun checkBundledWebApp(): Boolean = NexusAssetServer.hasBundledWebApp(this)
 
     private fun resolveVersionName(): String {
         return runCatching {
@@ -369,8 +361,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "2.6.0"
-        }.getOrDefault("2.6.0")
+            pkgInfo.versionName ?: "2.7.0"
+        }.getOrDefault("2.7.0")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {
@@ -588,131 +580,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun mimeTypeForPath(path: String): String {
-        val ext = path.substringAfterLast('.', "").lowercase()
-        return when (ext) {
-            "html", "htm" -> "text/html"
-            "js", "mjs" -> "application/javascript"
-            "css" -> "text/css"
-            "json" -> "application/json"
-            "wasm" -> "application/wasm"
-            "svg" -> "image/svg+xml"
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            "ico" -> "image/x-icon"
-            "woff2" -> "font/woff2"
-            "woff" -> "font/woff"
-            "ttf" -> "font/ttf"
-            "mp3" -> "audio/mpeg"
-            "wav" -> "audio/wav"
-            "ogg" -> "audio/ogg"
-            "txt" -> "text/plain"
-            else -> "application/octet-stream"
-        }
-    }
-
-    private fun buildBundledIndexResponse(): WebResourceResponse? {
-        return try {
-            val rawHtml = assets.open("www/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val configuredBase = prefs.load().serverUrl.trim().trimEnd('/')
-            val injectScript = if (configuredBase.startsWith("https://")) {
-                val wsBase = configuredBase.replaceFirst(Regex("^https://"), "wss://")
-                "<script>window.__NEXUS_API_BASE__=${JSONObject.quote(configuredBase)};" +
-                    "window.__NEXUS_WS_BASE__=${JSONObject.quote(wsBase)};</script>"
-            } else {
-                ""
-            }
-            val patched = if (injectScript.isNotEmpty() && rawHtml.contains("</head>", ignoreCase = true)) {
-                rawHtml.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$injectScript</head>")
-            } else {
-                rawHtml
-            }
-            val bytes = patched.toByteArray(Charsets.UTF_8)
-            val headers = mapOf("Cache-Control" to "no-store")
-            WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, ByteArrayInputStream(bytes))
-        } catch (_: IOException) {
-            null
-        }
-    }
-
-    private fun serveBundledAsset(uri: Uri): WebResourceResponse? {
-        val rawPath = uri.path ?: "/"
-        if (rawPath.contains("..") || rawPath.contains('\\')) {
-            return WebResourceResponse(
-                "text/plain",
-                "UTF-8",
-                403,
-                "Forbidden",
-                emptyMap(),
-                ByteArrayInputStream("Forbidden".toByteArray(Charsets.UTF_8))
-            )
-        }
-
-        val normalized = if (rawPath.isBlank() || rawPath == "/") "/index.html" else rawPath
-
-        // Serve Stockfish 17.1 WASM + JS from assets/brawl without duplicating the 7 MB file in the APK
-        if (normalized.startsWith("/stockfish/")) {
-            val filename = normalized.removePrefix("/stockfish/")
-            if (Regex("^[A-Za-z0-9._-]+$").matches(filename)) {
-                return try {
-                    val stream = assets.open("brawl/$filename")
-                    val mime = mimeTypeForPath(filename)
-                    val enc = if (mime.startsWith("text/") || mime == "application/javascript" || mime == "application/json") "UTF-8" else null
-                    val headers = mapOf(
-                        "Cache-Control" to "public, max-age=31536000, immutable",
-                        "Access-Control-Allow-Origin" to "*"
-                    )
-                    WebResourceResponse(mime, enc, 200, "OK", headers, stream)
-                } catch (_: IOException) {
-                    null
-                }
-            }
-        }
-
-        // Return clean JSON error if anything hits relative /api/* on the local asset origin
-        if (normalized.startsWith("/api/")) {
-            val body = """{"error":"Live NEXUS backend is currently unreachable."}""".toByteArray(Charsets.UTF_8)
-            return WebResourceResponse(
-                "application/json",
-                "UTF-8",
-                503,
-                "Service Unavailable",
-                emptyMap(),
-                ByteArrayInputStream(body)
-            )
-        }
-
-        val relAssetPath = normalized.trimStart('/')
-        if (relAssetPath == "index.html") {
-            return buildBundledIndexResponse()
-        }
-
-        // Try exact file inside assets/www/
-        try {
-            val stream = assets.open("www/$relAssetPath")
-            val mime = mimeTypeForPath(relAssetPath)
-            val enc = if (mime.startsWith("text/") || mime == "application/javascript" || mime == "application/json" || mime == "image/svg+xml") {
-                "UTF-8"
-            } else {
-                null
-            }
-            val cacheControl = if (normalized.startsWith("/assets/")) {
-                "public, max-age=31536000, immutable"
-            } else {
-                "no-cache"
-            }
-            return WebResourceResponse(mime, enc, 200, "OK", mapOf("Cache-Control" to cacheControl), stream)
-        } catch (_: IOException) {
-            // If path has no file extension, fall back to SPA index.html (e.g. /chess-void, /bots, /wallet)
-            val lastSeg = normalized.substringAfterLast('/')
-            if (!lastSeg.contains('.')) {
-                return buildBundledIndexResponse()
-            }
-            return null
-        }
-    }
+    private fun serveBundledAsset(uri: Uri): WebResourceResponse? =
+        NexusAssetServer.serveBundledAsset(this, prefs, uri)
 
     private fun isDeviceOnline(): Boolean {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true

@@ -56,6 +56,7 @@ import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
+import { FloatingBrawlShell } from './components/brawl/FloatingBrawlShell';
 import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
 import { AndroidDownloadView } from './components/AndroidDownloadView';
 import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from './services/brawlPreferences';
@@ -1449,6 +1450,14 @@ function NexusChessVoidApp() {
 }
 
 export function App() {
+  const isFloatingBrawlRoute =
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '') === '/floating-brawl';
+
+  if (isFloatingBrawlRoute) {
+    return <FloatingBrawlShell />;
+  }
+
   return (
     <ToastProvider>
       <NexusChessVoidApp />

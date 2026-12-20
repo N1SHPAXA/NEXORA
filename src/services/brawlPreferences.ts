@@ -12,6 +12,7 @@ import {
   type BrawlTimeControlClass,
   type BrawlWhichPlay,
 } from '../types/brawl';
+import { getNexusFloatingBridge, snapToResponseTimeOption } from './brawlLogic';
 
 interface NativeBrawlSyncBridge {
   getBrawlSyncState?: () => string;
@@ -26,9 +27,7 @@ function getNativeSyncBridge(): NativeBrawlSyncBridge | null {
 }
 
 export function snapResponseDelayMs(raw: unknown): number {
-  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : DEFAULT_BRAWL_SETTINGS.responseDelayMs;
-  const clamped = Math.max(250, Math.min(3000, n));
-  return Math.max(250, Math.min(3000, Math.round(clamped / 250) * 250));
+  return snapToResponseTimeOption(raw, DEFAULT_BRAWL_SETTINGS.responseDelayMs);
 }
 
 const STORAGE_KEY = 'nexus_brawl_settings_v3';
@@ -251,22 +250,29 @@ export function updateBrawlSettings(
     }
     syncChannel?.postMessage({ type: 'settings', payload: next });
     if (!meta?.fromNative) {
+      const payload = JSON.stringify({
+        selectedBotId: next.selectedBotId,
+        personality: next.personality,
+        whichPlay: next.whichPlay,
+        responseDelayMs: next.responseDelayMs,
+        timeLoopMs: next.timeLoopMs,
+        overlayEnabled: next.overlay.enabled,
+        overlayOpacity: next.overlay.opacity,
+      });
       const bridge = getNativeSyncBridge();
       if (bridge && typeof bridge.syncBrawlSettingsFromWeb === 'function') {
         try {
-          bridge.syncBrawlSettingsFromWeb(
-            JSON.stringify({
-              selectedBotId: next.selectedBotId,
-              personality: next.personality,
-              whichPlay: next.whichPlay,
-              responseDelayMs: next.responseDelayMs,
-              timeLoopMs: next.timeLoopMs,
-              overlayEnabled: next.overlay.enabled,
-              overlayOpacity: next.overlay.opacity,
-            })
-          );
+          bridge.syncBrawlSettingsFromWeb(payload);
         } catch {
           // ignore bridge sync errors
+        }
+      }
+      const floatingBridge = getNexusFloatingBridge();
+      if (floatingBridge && typeof floatingBridge.syncSettingsFromFloating === 'function') {
+        try {
+          floatingBridge.syncSettingsFromFloating(payload);
+        } catch {
+          // ignore floating bridge sync errors
         }
       }
     }

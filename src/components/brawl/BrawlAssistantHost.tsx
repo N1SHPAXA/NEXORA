@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getBotById } from '../../data/chessBots';
 import { mapBotStyleToPersonality } from '../../../shared/chessBotCatalog';
-import { fenToState, generateLegalMoves } from '../../../shared/chessRules';
 import { brawlAnalysisEngine } from '../../engine/brawlAnalysisEngine';
+import {
+  buildBoardStateKey,
+  resolveEffectiveFen,
+  snapToResponseTimeOption,
+} from '../../services/brawlLogic';
 import {
   detectBoardFromCanvasFrame,
   getDetectedBoardElement,
@@ -28,29 +32,6 @@ import type { ChessBotProfile } from '../../types/chess';
 import { BrawlCompactPanel } from './BrawlCompactPanel';
 import { BrawlFloatingButton, type BrawlMiniNotice } from './BrawlFloatingButton';
 import { FloatingDetectedBoardOverlay } from './PurpleMoveOverlay';
-
-function resolveEffectiveFen(board: DetectedBoardInfo | null, whichPlay: BrawlWhichPlay): string | null {
-  if (!board || !board.fen || board.isLivePvpLocked) return null;
-  if (board.source === 'nexus_dom') {
-    if (board.turn !== whichPlay) return null;
-    const st = fenToState(board.fen);
-    if (!st || generateLegalMoves(st).length === 0) return null;
-    return board.fen;
-  }
-
-  // External DOM boards (without authoritative FEN turn) & screen-capture frames honor WHICH PLAY? directly
-  const parts = board.fen.trim().split(/\s+/);
-  if (parts.length < 4) return null;
-  parts[1] = whichPlay;
-  const forcedFen = parts.join(' ');
-  const st = fenToState(forcedFen);
-  if (!st || generateLegalMoves(st).length === 0) return null;
-  return forcedFen;
-}
-
-function buildBoardStateKey(board: DetectedBoardInfo): string {
-  return `${board.id}|${board.fen}|${board.orientation}|${board.turn}|${board.isLivePvpLocked}|${board.legalMovesCount}`;
-}
 
 interface BrawlAssistantHostProps {
   onChallengeBot?: (bot: ChessBotProfile, color: 'w' | 'b') => void;
@@ -260,7 +241,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         450,
         Math.min(2500, cfg.timeLoopMs > 400 ? cfg.timeLoopMs - 100 : 450)
       );
-      const targetDelayMs = Math.max(250, Math.min(3000, cfg.responseDelayMs ?? 1000));
+      const targetDelayMs = snapToResponseTimeOption(cfg.responseDelayMs);
       const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
       setAnalyzing(true);

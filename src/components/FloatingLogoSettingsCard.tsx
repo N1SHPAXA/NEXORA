@@ -102,7 +102,7 @@ export function FloatingLogoSettingsCard() {
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <span>NEXUS Floating Logo</span>
               <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
-                v{status?.version || '2.6.0'}
+                v{status?.version || '2.7.0'}
               </span>
             </h2>
             <p className="text-xs text-slate-400">

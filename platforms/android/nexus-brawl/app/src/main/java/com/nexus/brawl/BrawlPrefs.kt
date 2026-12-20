@@ -37,14 +37,19 @@ class BrawlPrefs(context: Context) {
     companion object {
         const val DEFAULT_SERVER_URL = "https://ais-pre-b3vhk4spsnmyljhdjzs6f7-847575034983.asia-east1.run.app"
         private const val LEGACY_SERVER_URL = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app"
-        const val MIN_RESPONSE_DELAY_MS = 250L
-        const val MAX_RESPONSE_DELAY_MS = 3000L
-        const val RESPONSE_DELAY_STEP_MS = 250L
+        val RESPONSE_DELAY_OPTIONS_MS = longArrayOf(250L, 500L, 1000L, 1500L, 2000L, 3000L)
 
         fun snapResponseDelayMs(rawMs: Long): Long {
-            val clamped = rawMs.coerceIn(MIN_RESPONSE_DELAY_MS, MAX_RESPONSE_DELAY_MS)
-            val steps = ((clamped + RESPONSE_DELAY_STEP_MS / 2L) / RESPONSE_DELAY_STEP_MS)
-            return (steps * RESPONSE_DELAY_STEP_MS).coerceIn(MIN_RESPONSE_DELAY_MS, MAX_RESPONSE_DELAY_MS)
+            var best = 1000L
+            var bestDiff = Long.MAX_VALUE
+            for (opt in RESPONSE_DELAY_OPTIONS_MS) {
+                val diff = kotlin.math.abs(opt - rawMs)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    best = opt
+                }
+            }
+            return best
         }
     }
 

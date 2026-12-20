@@ -2,11 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Clock,
+  Minus,
   Radar,
   ShieldAlert,
   Square,
 } from 'lucide-react';
 import { CHESS_BOTS, INFINIT_ENTITY, formatBotRating, getBotById } from '../../data/chessBots';
+import {
+  BRAWL_RESPONSE_TIME_OPTIONS,
+  formatResponseTimeLabel,
+} from '../../services/brawlLogic';
 import { clampFloatingCoord, updateBrawlSettings } from '../../services/brawlPreferences';
 import type {
   BrawlLifecycleState,
@@ -37,6 +42,9 @@ interface BrawlCompactPanelProps {
   onChangeTimeLoop: (ms: number) => void;
   onChangeResponseDelay: (ms: number) => void;
   onWhichPiece: () => void;
+  embeddedOverlayMode?: boolean;
+  onMinimize?: () => void;
+  onNativeHeaderDrag?: (phase: 'start' | 'move' | 'end', deltaX: number, deltaY: number) => void;
 }
 
 const TIME_LOOP_OPTIONS = [
@@ -100,6 +108,9 @@ export function BrawlCompactPanel({
   onChangeTimeLoop,
   onChangeResponseDelay,
   onWhichPiece,
+  embeddedOverlayMode = false,
+  onMinimize,
+  onNativeHeaderDrag,
 }: BrawlCompactPanelProps) {
   const [drawer, setDrawer] = useState<ActiveDrawer>('none');
   const [measuredHeight, setMeasuredHeight] = useState(372);
@@ -151,7 +162,37 @@ export function BrawlCompactPanel({
   const dragOverrideRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; ox: number; oy: number } | null>(null);
 
+  const nativeDragRef = useRef<{ pointerId: number; startScreenX: number; startScreenY: number; dpr: number } | null>(null);
+
   useEffect(() => {
+    if (!embeddedOverlayMode) return;
+    const onMove = (e: PointerEvent) => {
+      const nd = nativeDragRef.current;
+      if (!nd || nd.pointerId !== e.pointerId) return;
+      const dx = Math.round((e.screenX - nd.startScreenX) * nd.dpr);
+      const dy = Math.round((e.screenY - nd.startScreenY) * nd.dpr);
+      onNativeHeaderDrag?.('move', dx, dy);
+    };
+    const onUp = (e: PointerEvent) => {
+      const nd = nativeDragRef.current;
+      if (!nd || nd.pointerId !== e.pointerId) return;
+      nativeDragRef.current = null;
+      const dx = Math.round((e.screenX - nd.startScreenX) * nd.dpr);
+      const dy = Math.round((e.screenY - nd.startScreenY) * nd.dpr);
+      onNativeHeaderDrag?.('end', dx, dy);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [embeddedOverlayMode, onNativeHeaderDrag]);
+
+  useEffect(() => {
+    if (embeddedOverlayMode) return;
     const onMove = (e: PointerEvent) => {
       if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
       const d = dragRef.current;
@@ -183,7 +224,7 @@ export function BrawlCompactPanel({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [viewport.w]);
+  }, [embeddedOverlayMode, viewport.w]);
 
   const activeBot = useMemo(
     () => getBotById(settings.selectedBotId) || getBotById('bot_strategist_1800')!,
@@ -206,20 +247,39 @@ export function BrawlCompactPanel({
       data-brawl-panel="true"
       data-brawl-internal="true"
       aria-label="BRAWL Chess Intelligence"
-      style={{
-        transform: `translate3d(${finalX}px, ${finalY}px, 0)`,
-        left: 0,
-        top: 0,
-        width: `${panelWidth}px`,
-        zIndex: 54,
-      }}
-      className="animate-panel-enter fixed overflow-hidden rounded-2xl border border-violet-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_28px_72px_-16px_rgba(59,7,100,0.72)] backdrop-blur-2xl"
+      style={
+        embeddedOverlayMode
+          ? { width: '100%' }
+          : {
+              transform: `translate3d(${finalX}px, ${finalY}px, 0)`,
+              left: 0,
+              top: 0,
+              width: `${panelWidth}px`,
+              zIndex: 54,
+            }
+      }
+      className={
+        embeddedOverlayMode
+          ? 'w-full overflow-hidden rounded-2xl border border-violet-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_18px_42px_-12px_rgba(59,7,100,0.72)] backdrop-blur-2xl'
+          : 'animate-panel-enter fixed overflow-hidden rounded-2xl border border-violet-400/25 bg-[#05050B]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.12),0_28px_72px_-16px_rgba(59,7,100,0.72)] backdrop-blur-2xl'
+      }
     >
       {/* Obsidian Header — Touch & Mouse Draggable Surface */}
       <header
         onPointerDown={(e) => {
+          if ((e.target as HTMLElement | null)?.closest('button')) return;
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           e.preventDefault();
+          if (embeddedOverlayMode && onNativeHeaderDrag) {
+            nativeDragRef.current = {
+              pointerId: e.pointerId,
+              startScreenX: e.screenX,
+              startScreenY: e.screenY,
+              dpr: window.devicePixelRatio || 1,
+            };
+            onNativeHeaderDrag('start', 0, 0);
+            return;
+          }
           dragRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -229,7 +289,7 @@ export function BrawlCompactPanel({
           };
         }}
         style={{ touchAction: 'none' }}
-        className="flex cursor-move select-none items-center justify-between gap-3 border-b border-violet-400/15 bg-gradient-to-r from-[#090612] via-[#0C081B] to-[#080B19] px-4 py-3"
+        className="flex cursor-move select-none items-center justify-between gap-2.5 border-b border-violet-400/15 bg-gradient-to-r from-[#090612] via-[#0C081B] to-[#080B19] px-4 py-3"
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <NexusMark size="sm" animated={phase === 'scanning' || analyzing} />
@@ -250,22 +310,37 @@ export function BrawlCompactPanel({
             <div className="truncate text-[11px] text-slate-400">
               {phase === 'not_found'
                 ? 'Waiting for board'
-                : detectedBoard
-                  ? detectedBoard.label
-                  : settings.scanningEnabled
-                    ? 'Continuous monitoring'
-                    : 'Auto-scan paused'}
+                : phase === 'uncertain'
+                  ? 'Confirm board alignment'
+                  : detectedBoard
+                    ? detectedBoard.label
+                    : settings.scanningEnabled
+                      ? 'Continuous monitoring'
+                      : 'Auto-scan paused'}
             </div>
           </div>
         </div>
 
-        <span
-          className={`shrink-0 font-mono text-[10px] font-semibold tracking-wider uppercase tabular-nums ${
-            settings.scanningEnabled ? 'text-purple-300' : 'text-slate-500'
-          }`}
-        >
-          {formatStateLabel(lifecycleState)}
-        </span>
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            className={`font-mono text-[10px] font-semibold tracking-wider uppercase tabular-nums ${
+              settings.scanningEnabled ? 'text-purple-300' : 'text-slate-500'
+            }`}
+          >
+            {formatStateLabel(lifecycleState)}
+          </span>
+          {embeddedOverlayMode && onMinimize && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              aria-label="Minimize BRAWL"
+              title="Minimize to floating logo"
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-200 hover:border-violet-400/50 hover:text-white"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </header>
 
       <div className="max-h-[72vh] divide-y divide-white/[0.06] overflow-y-auto px-4 py-3.5">
@@ -305,8 +380,19 @@ export function BrawlCompactPanel({
                 </div>
                 <p className="text-[11px] leading-relaxed text-slate-400">
                   {statusMessage ||
-                    'Open a NEXUS board here, use the BRAWL browser extension on Chess.com, or launch the Android/Windows companion for cross-app overlays.'}
+                    'No chessboard detected. Open a chessboard and try again.'}
                 </p>
+              </div>
+            ) : phase === 'uncertain' ? (
+              <div className="flex items-start gap-2.5 text-xs text-amber-200">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <div>
+                  <div className="font-semibold">Uncertain Board Detection</div>
+                  <p className="mt-0.5 text-[11px] text-amber-200/80">
+                    {statusMessage ||
+                      'Make sure the full 8×8 chessboard is clearly visible, then tap Scan again.'}
+                  </p>
+                </div>
               </div>
             ) : !settings.scanningEnabled ? (
               <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
@@ -479,7 +565,7 @@ export function BrawlCompactPanel({
               <Clock className="h-4 w-4 text-indigo-300" />
               <span className="text-[11px] font-semibold tracking-wide whitespace-nowrap">DELAY</span>
               <span className="font-mono text-[10px] text-indigo-300 tabular-nums">
-                {(settings.responseDelayMs / 1000).toFixed(2)}s
+                {formatResponseTimeLabel(settings.responseDelayMs)}
               </span>
             </button>
 
@@ -562,36 +648,42 @@ export function BrawlCompactPanel({
           </section>
         )}
 
-        {/* TIME DRAWER — RESPONSE DELAY SLIDER (SYNCED) & LOOP INTERVAL */}
+        {/* TIME DRAWER — EXACT 6 RESPONSE TIME OPTIONS (SYNCED) & LOOP INTERVAL */}
         {drawer === 'timeloop' && (
           <section className="mt-3 space-y-3 pt-3">
             <div className="rounded-xl border border-indigo-400/25 bg-[#090817] p-2.5">
-              <div className="mb-1.5 flex items-center justify-between">
+              <div className="mb-2 flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-white">
-                  Response Time (Move Delay)
+                  Response Time
                 </span>
                 <span className="font-mono text-xs font-bold text-cyan-300 tabular-nums">
-                  {(settings.responseDelayMs / 1000).toFixed(2)}s
+                  {formatResponseTimeLabel(settings.responseDelayMs)}
                 </span>
               </div>
-              <input
-                type="range"
-                min={250}
-                max={3000}
-                step={250}
-                value={settings.responseDelayMs}
-                onChange={(e) => onChangeResponseDelay(Number(e.target.value))}
-                aria-label="Response Time Delay"
-                className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-indigo-950 accent-violet-400"
-              />
-              <div className="mt-1 flex justify-between font-mono text-[9.5px] text-slate-400 tabular-nums">
-                <span>0.25s</span>
-                <span>1.00s</span>
-                <span>2.00s</span>
-                <span>3.00s</span>
+              <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Response Time">
+                {BRAWL_RESPONSE_TIME_OPTIONS.map((opt) => {
+                  const selected = settings.responseDelayMs === opt.ms;
+                  return (
+                    <button
+                      key={opt.ms}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => onChangeResponseDelay(opt.ms)}
+                      className={`min-h-[42px] rounded-lg border px-2 py-1.5 text-center transition-colors ${
+                        selected
+                          ? 'border-cyan-400/75 bg-cyan-500/20 text-white shadow-[0_0_12px_-4px_rgba(34,211,238,0.65)]'
+                          : 'border-white/[0.08] bg-[#0B0916] text-slate-300 hover:border-cyan-400/40'
+                      }`}
+                    >
+                      <div className="font-mono text-xs font-semibold tabular-nums">{opt.label}</div>
+                      <div className="text-[10px] text-slate-400">{opt.desc}</div>
+                    </button>
+                  );
+                })}
               </div>
-              <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
-                Waits only until this delay completes — never reduces chess accuracy. Synced with Floating BRAWL.
+              <p className="mt-2 text-[10px] leading-snug text-slate-400">
+                Uses the same engine and accuracy — waits only until the selected delay completes. Synced with Floating BRAWL.
               </p>
             </div>
 
