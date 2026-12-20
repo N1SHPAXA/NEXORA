@@ -69,6 +69,8 @@ export function FloatingBrawlShell() {
   const lastBoardKeyRef = useRef('');
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const phaseRef = useRef<BrawlScanPhase>(phase);
+  phaseRef.current = phase;
   const detectedBoardRef = useRef(detectedBoard);
   detectedBoardRef.current = detectedBoard;
 
@@ -96,13 +98,6 @@ export function FloatingBrawlShell() {
     };
   }, []);
 
-  // Keep panel mounted in overlay mode
-  useEffect(() => {
-    if (!settings.active || !settings.panelOpen) {
-      updateBrawlSettings({ active: true, panelOpen: true }, { fromNative: true });
-    }
-  }, [settings.active, settings.panelOpen]);
-
   // Report live panel height to Android WindowManager so touch passes through outside the card
   useEffect(() => {
     const el = shellRef.current;
@@ -117,14 +112,21 @@ export function FloatingBrawlShell() {
     };
     sendHeight();
 
+    let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(sendHeight);
+      ro = new ResizeObserver(sendHeight);
       ro.observe(el);
-      return () => ro.disconnect();
     }
-    const id = window.setInterval(sendHeight, 300);
-    return () => window.clearInterval(id);
-  }, [phase, suggestion, analyzing, detectedBoard]);
+    const mo =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(() => window.requestAnimationFrame(sendHeight)) : null;
+    mo?.observe(el, { childList: true, subtree: true, attributes: true });
+    const id = window.setInterval(sendHeight, 350);
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+      window.clearInterval(id);
+    };
+  }, []);
 
   const notifyNativeSuggestion = useCallback((next: BrawlSuggestion | null) => {
     const bridge = getNexusFloatingBridge();
@@ -222,10 +224,8 @@ export function FloatingBrawlShell() {
     (raw: NativeFloatingBoardPayload | null) => {
       if (!raw) return;
 
-      if (typeof raw.scanning === 'boolean') {
-        if (raw.scanning !== settingsRef.current.scanningEnabled) {
-          updateBrawlSettings({ scanningEnabled: raw.scanning }, { fromNative: true });
-        }
+      if (typeof raw.scanning === 'boolean' && raw.scanning !== settingsRef.current.scanningEnabled) {
+        updateBrawlSettings({ scanningEnabled: raw.scanning }, { fromNative: true });
       }
 
       if (!raw.found) {
@@ -257,7 +257,7 @@ export function FloatingBrawlShell() {
       }
 
       const key = buildBoardStateKey(nextBoard);
-      if (key !== lastBoardKeyRef.current || phase !== 'ready') {
+      if (key !== lastBoardKeyRef.current || phaseRef.current !== 'ready') {
         lastBoardKeyRef.current = key;
         setDetectedBoard(nextBoard);
         setStatusMessage(null);
@@ -266,10 +266,10 @@ export function FloatingBrawlShell() {
 
       void runAnalysisIfNeeded(nextBoard, false);
     },
-    [clearCurrentAnalysis, phase, runAnalysisIfNeeded]
+    [clearCurrentAnalysis, runAnalysisIfNeeded]
   );
 
-  // Pull initial state & subscribe to live native board updates from BrawlOverlayService
+  // Pull initial state & subscribe once to live native board updates from BrawlOverlayService
   useEffect(() => {
     const syncFromNative = () => {
       const bridge = getNexusFloatingBridge();
@@ -279,7 +279,7 @@ export function FloatingBrawlShell() {
           const raw = bridge.getFloatingState();
           if (raw) {
             const parsed = JSON.parse(raw) as Record<string, unknown>;
-            const patch: Record<string, unknown> = { active: true, panelOpen: true };
+            const patch: Record<string, unknown> = {};
             if (typeof parsed.sessionId === 'string' && parsed.sessionId.trim()) {
               patch.sessionId = parsed.sessionId.trim();
             }
@@ -296,8 +296,12 @@ export function FloatingBrawlShell() {
             if (typeof parsed.responseDelayMs === 'number') {
               patch.responseDelayMs = clampResponseTimeMs(parsed.responseDelayMs);
             }
-            if (typeof parsed.scanning === 'boolean') patch.scanningEnabled = parsed.scanning;
-            updateBrawlSettings(patch, { fromNative: true });
+            if (typeof parsed.scanning === 'boolean') {
+              patch.scanningEnabled = parsed.scanning;
+            }
+            if (Object.keys(patch).length > 0) {
+              updateBrawlSettings(patch, { fromNative: true });
+            }
           }
         } catch {
           // ignore malformed state
@@ -358,11 +362,11 @@ export function FloatingBrawlShell() {
   ]);
 
   const handleScan = useCallback(() => {
-    updateBrawlSettings({ scanningEnabled: true });
-    setPhase('scanning');
-    setStatusMessage(null);
     const bridge = getNexusFloatingBridge();
     if (bridge && typeof bridge.startScreenScan === 'function') {
+      updateBrawlSettings({ scanningEnabled: true }, { fromNative: true });
+      setPhase('scanning');
+      setStatusMessage(null);
       bridge.startScreenScan();
     } else {
       // Browser preview fallback when inspecting `/floating-brawl` outside Android
@@ -375,7 +379,7 @@ export function FloatingBrawlShell() {
     clearCurrentAnalysis();
     setStatusMessage(null);
     setPhase('idle');
-    updateBrawlSettings({ scanningEnabled: false });
+    updateBrawlSettings({ scanningEnabled: false }, { fromNative: true });
     getNexusFloatingBridge()?.stopScreenScan?.();
   }, [clearCurrentAnalysis]);
 

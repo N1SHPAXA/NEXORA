@@ -13,6 +13,7 @@ import {
   type PieceType,
 } from '../../shared/chessRules';
 import { getBotById, isInfinitBot } from '../data/chessBots';
+import { resolveApiUrl } from '../services/api';
 import type { ChessBotProfile } from '../types/chess';
 import type {
   BrawlPersonality,
@@ -698,7 +699,7 @@ class BrawlAnalysisEngine {
       const timeoutMs = Math.max(850, Math.min(16000, budget.targetBudgetMs + 900));
       const abortTimer = window.setTimeout(() => ctrl.abort(), timeoutMs);
       try {
-        const resp = await fetch('/api/chess/brawl/suggest', {
+        const resp = await fetch(resolveApiUrl('/api/chess/brawl/suggest'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,

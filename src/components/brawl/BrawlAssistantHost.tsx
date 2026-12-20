@@ -18,6 +18,7 @@ import { getLiveNexusBoard } from '../../services/brawlBoardAutomation';
 import { observeDomBoards, scanDomBoards } from '../../services/brawlBoardDetector';
 import { initBrawlExtensionBridge } from '../../services/brawlExtensionBridge';
 import {
+  isNativeFloatingOrbActive,
   pushLastAnalysisToNative,
   updateBrawlSettings,
   useBrawlSettings,
@@ -60,6 +61,22 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
   );
   const [miniNotice, setMiniNotice] = useState<BrawlMiniNotice | null>(null);
+  const [nativeOrbActive, setNativeOrbActive] = useState<boolean>(() => isNativeFloatingOrbActive());
+
+  useEffect(() => {
+    const syncNativeOrb = () => {
+      setNativeOrbActive(isNativeFloatingOrbActive());
+    };
+    syncNativeOrb();
+    window.addEventListener('nexus-native-status-changed', syncNativeOrb);
+    window.addEventListener('focus', syncNativeOrb);
+    return () => {
+      window.removeEventListener('nexus-native-status-changed', syncNativeOrb);
+      window.removeEventListener('focus', syncNativeOrb);
+    };
+  }, []);
+
+  const effectiveActive = settings.active && !nativeOrbActive;
 
   const scanTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -369,7 +386,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
 
   // Manage active lifecycle, continuous observers & unified scan loop (persists when minimized)
   useEffect(() => {
-    if (!settings.active) {
+    if (!effectiveActive) {
       prevActiveRef.current = false;
       prevScanningRef.current = false;
       setShowDisableConfirm(false);
@@ -490,7 +507,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       }
     };
   }, [
-    settings.active,
+    effectiveActive,
     settings.scanningEnabled,
     startVisualScan,
     performScanTick,
@@ -500,7 +517,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
 
   // Minimize panel when clicking outside (preserves engine + active scan)
   useEffect(() => {
-    if (!settings.active || !settings.panelOpen || deactivating || showDisableConfirm || showCapturePermission) {
+    if (!effectiveActive || !settings.panelOpen || deactivating || showDisableConfirm || showCapturePermission) {
       return;
     }
 
@@ -517,14 +534,14 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     return () => {
       window.removeEventListener('pointerdown', onOutsidePointerDown, true);
     };
-  }, [settings.active, settings.panelOpen, deactivating, showDisableConfirm, showCapturePermission]);
+  }, [effectiveActive, settings.panelOpen, deactivating, showDisableConfirm, showCapturePermission]);
 
   // Re-analyze immediately when Which Piece?, Bot, or Response Time changes
   useEffect(() => {
-    if (!settings.active || !settings.scanningEnabled || phase !== 'ready') return;
+    if (!effectiveActive || !settings.scanningEnabled || phase !== 'ready') return;
     void runAnalysisIfNeeded(detectedBoardRef.current, true);
   }, [
-    settings.active,
+    effectiveActive,
     settings.scanningEnabled,
     settings.whichPlay,
     settings.selectedBotId,
@@ -626,7 +643,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     updateBrawlSettings({ responseDelayMs: clampResponseTimeMs(ms) });
   }, []);
 
-  if (!settings.active) return null;
+  if (!effectiveActive) return null;
 
   const lifecycleState = resolveBrawlLifecycleState({
     active: settings.active,

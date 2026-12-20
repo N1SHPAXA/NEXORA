@@ -24,12 +24,60 @@ interface NativeBrawlSyncBridge {
   syncLastAnalysisFromWeb?: (json: string) => void;
   openBrawlPanel?: () => void;
   disableFloatingLogo?: () => void;
+  getFloatingLogoStatus?: () => string;
+}
+
+export interface NativeFloatingLogoStatus {
+  enabled: boolean;
+  tempHidden: boolean;
+  hasOverlayPermission: boolean;
+  serviceRunning: boolean;
+}
+
+export function isFloatingOverlayRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname.replace(/\/+$/, '') === '/floating-brawl';
 }
 
 function getNativeSyncBridge(): NativeBrawlSyncBridge | null {
   if (typeof window === 'undefined') return null;
   const bridge = (window as Window & { NexusAndroid?: NativeBrawlSyncBridge }).NexusAndroid;
   return bridge || null;
+}
+
+export function getNativeFloatingLogoStatus(): NativeFloatingLogoStatus | null {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.getFloatingLogoStatus !== 'function') return null;
+  try {
+    const raw = bridge.getFloatingLogoStatus();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeFloatingLogoStatus>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      tempHidden: Boolean(parsed.tempHidden),
+      hasOverlayPermission: Boolean(parsed.hasOverlayPermission),
+      serviceRunning: Boolean(parsed.serviceRunning),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isNativeFloatingOrbActive(): boolean {
+  const st = getNativeFloatingLogoStatus();
+  if (!st) return false;
+  return Boolean(st.hasOverlayPermission && !st.tempHidden && (st.serviceRunning || st.enabled));
+}
+
+export function openNativeBrawlPanel(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.openBrawlPanel !== 'function') return false;
+  try {
+    bridge.openBrawlPanel();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function snapResponseDelayMs(raw: unknown): number {
@@ -76,6 +124,42 @@ const VALID_AUTO_PLAY_STATUSES = new Set<BrawlAutoPlayStatus>([
 let cachedSettings: BrawlSettings | null = null;
 const listeners = new Set<(next: BrawlSettings, meta?: { fromExtension?: boolean; fromNative?: boolean }) => void>();
 
+/**
+ * Merges only shared engine/config fields from another window or native process
+ * so opening `/floating-brawl` never forces `MainActivity` to mount a second logo/scanner.
+ */
+function mergeSharedConfigOnly(cur: BrawlSettings, incoming: BrawlSettings): BrawlSettings {
+  return sanitizeBrawlSettings({
+    ...cur,
+    sessionId: incoming.sessionId,
+    updatedAt: incoming.updatedAt,
+    selectedBotId: incoming.selectedBotId,
+    personality: incoming.personality,
+    whichPlay: incoming.whichPlay,
+    responseDelayMs: incoming.responseDelayMs,
+    timeLoopMs: incoming.timeLoopMs,
+    difficultyEloOverride: incoming.difficultyEloOverride,
+    timeControlClass: incoming.timeControlClass,
+    highlightMode: incoming.highlightMode,
+    autoDetectBoard: incoming.autoDetectBoard,
+    showNotification: incoming.showNotification,
+    overlay: { ...incoming.overlay },
+  });
+}
+
+function hasSharedConfigDiff(a: BrawlSettings, b: BrawlSettings): boolean {
+  return (
+    a.sessionId !== b.sessionId ||
+    a.selectedBotId !== b.selectedBotId ||
+    a.personality !== b.personality ||
+    a.whichPlay !== b.whichPlay ||
+    a.responseDelayMs !== b.responseDelayMs ||
+    a.timeLoopMs !== b.timeLoopMs ||
+    a.overlay.enabled !== b.overlay.enabled ||
+    Math.abs(a.overlay.opacity - b.overlay.opacity) > 0.001
+  );
+}
+
 let syncChannel: BroadcastChannel | null = null;
 if (typeof BroadcastChannel !== 'undefined') {
   try {
@@ -86,13 +170,33 @@ if (typeof BroadcastChannel !== 'undefined') {
         if (cachedSettings && incoming.updatedAt < cachedSettings.updatedAt) {
           return;
         }
-        cachedSettings = incoming;
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(incoming));
-        } catch {
-          // ignore storage quota errors
+        // Inside Android's floating overlay or main app shell, only sync shared engine config
+        // across windows — never hijack shell visibility/position/scanner state from the other window.
+        const isolateShell = isFloatingOverlayRoute() || getNativeSyncBridge() !== null;
+        const merged =
+          isolateShell && cachedSettings
+            ? mergeSharedConfigOnly(cachedSettings, incoming)
+            : incoming;
+        if (
+          cachedSettings &&
+          merged.updatedAt === cachedSettings.updatedAt &&
+          !hasSharedConfigDiff(cachedSettings, merged) &&
+          (isolateShell ||
+            (merged.active === cachedSettings.active &&
+              merged.panelOpen === cachedSettings.panelOpen &&
+              merged.scanningEnabled === cachedSettings.scanningEnabled))
+        ) {
+          return;
         }
-        listeners.forEach((fn) => fn(incoming));
+        cachedSettings = merged;
+        if (!isFloatingOverlayRoute()) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        listeners.forEach((fn) => fn(merged, { fromNative: true }));
       }
     });
   } catch {
@@ -279,13 +383,16 @@ export function updateBrawlSettings(
   const next = sanitizeBrawlSettings(merged);
   cachedSettings = next;
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage errors
+    const onOverlayRoute = isFloatingOverlayRoute();
+    if (!onOverlayRoute) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
     }
-    syncChannel?.postMessage({ type: 'settings', payload: next });
     if (!meta?.fromNative) {
+      syncChannel?.postMessage({ type: 'settings', payload: next });
       const payload = JSON.stringify({
         sessionId: next.sessionId,
         updatedAt: next.updatedAt,
@@ -334,33 +441,48 @@ export function pullNativeBrawlSync(): void {
     }
 
     const patch: BrawlSettingsPatch = {};
-    if (typeof data.sessionId === 'string' && data.sessionId.trim()) {
+    if (typeof data.sessionId === 'string' && data.sessionId.trim() && data.sessionId.trim() !== cur.sessionId) {
       patch.sessionId = data.sessionId.trim();
+    }
+    if (typeof data.selectedBotId === 'string' && VALID_BOT_IDS.has(data.selectedBotId) && data.selectedBotId !== cur.selectedBotId) {
+      patch.selectedBotId = data.selectedBotId;
+    }
+    if (typeof data.personality === 'string' && VALID_PERSONALITIES.has(data.personality as BrawlPersonality) && data.personality !== cur.personality) {
+      patch.personality = data.personality as BrawlPersonality;
+    }
+    if (typeof data.whichPlay === 'string') {
+      const normalizedSide = normalizeWhichPlay(data.whichPlay, cur.whichPlay);
+      if (normalizedSide !== cur.whichPlay) {
+        patch.whichPlay = normalizedSide;
+      }
+    }
+    if (typeof data.responseDelayMs === 'number' && Number.isFinite(data.responseDelayMs)) {
+      const clampedDelay = clampResponseTimeMs(data.responseDelayMs);
+      if (clampedDelay !== cur.responseDelayMs) {
+        patch.responseDelayMs = clampedDelay;
+      }
+    }
+    const overlayPatch: Partial<BrawlSettings['overlay']> = {};
+    if (typeof data.overlayEnabled === 'boolean' && data.overlayEnabled !== cur.overlay.enabled) {
+      overlayPatch.enabled = data.overlayEnabled;
+    }
+    if (typeof data.overlayOpacity === 'number' && Number.isFinite(data.overlayOpacity)) {
+      const nextOpacity = clamp(data.overlayOpacity, 0.25, 1.0, 0.94);
+      if (Math.abs(nextOpacity - cur.overlay.opacity) > 0.001) {
+        overlayPatch.opacity = nextOpacity;
+      }
+    }
+    if (Object.keys(overlayPatch).length > 0) {
+      patch.overlay = overlayPatch;
+    }
+    // Skip no-op updates to eliminate cross-WebView sync ping-pong
+    if (Object.keys(patch).length === 0) {
+      return;
     }
     if (remoteUpdatedAt > 0) {
       patch.updatedAt = remoteUpdatedAt;
     }
-    if (typeof data.selectedBotId === 'string' && VALID_BOT_IDS.has(data.selectedBotId)) {
-      patch.selectedBotId = data.selectedBotId;
-    }
-    if (typeof data.personality === 'string' && VALID_PERSONALITIES.has(data.personality as BrawlPersonality)) {
-      patch.personality = data.personality as BrawlPersonality;
-    }
-    if (typeof data.whichPlay === 'string') {
-      patch.whichPlay = normalizeWhichPlay(data.whichPlay, cur.whichPlay);
-    }
-    if (typeof data.responseDelayMs === 'number' && Number.isFinite(data.responseDelayMs)) {
-      patch.responseDelayMs = clampResponseTimeMs(data.responseDelayMs);
-    }
-    if (typeof data.overlayEnabled === 'boolean' || typeof data.overlayOpacity === 'number') {
-      patch.overlay = {
-        ...(typeof data.overlayEnabled === 'boolean' ? { enabled: data.overlayEnabled } : {}),
-        ...(typeof data.overlayOpacity === 'number' ? { opacity: clamp(data.overlayOpacity, 0.25, 1.0, 0.94) } : {}),
-      };
-    }
-    if (Object.keys(patch).length > 0) {
-      updateBrawlSettings(patch, { fromNative: true });
-    }
+    updateBrawlSettings(patch, { fromNative: true });
   } catch {
     // ignore malformed native sync payload
   }
@@ -454,8 +576,13 @@ export function useBrawlSettings(): BrawlSettings {
       if (evt.key === STORAGE_KEY && evt.newValue) {
         try {
           const parsed = sanitizeBrawlSettings(JSON.parse(evt.newValue));
-          cachedSettings = parsed;
-          setSettings(parsed);
+          const isolateShell = isFloatingOverlayRoute() || getNativeSyncBridge() !== null;
+          const next =
+            isolateShell && cachedSettings
+              ? mergeSharedConfigOnly(cachedSettings, parsed)
+              : parsed;
+          cachedSettings = next;
+          setSettings(next);
         } catch {
           // ignore
         }

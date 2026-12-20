@@ -39,17 +39,22 @@ class ScreenCaptureRequestActivity : AppCompatActivity() {
         } else {
             Toast.makeText(
                 this,
-                "Screen capture denied. You can still use Manual FEN inside BRAWL.",
+                "Screen capture denied. Tap Scan anytime to allow permission.",
                 Toast.LENGTH_SHORT
             ).show()
-            val notifyIntent = Intent(this, BrawlOverlayService::class.java).apply {
-                action = BrawlOverlayService.ACTION_OPEN_PANEL
-            }
-            if (BrawlOverlayService.isServiceRunning) {
-                runCatching { startService(notifyIntent) }
-            }
+            notifyOverlayScanCancelled()
         }
         finishSilently()
+    }
+
+    private fun notifyOverlayScanCancelled() {
+        val notifyIntent = Intent(this, BrawlOverlayService::class.java).apply {
+            action = BrawlOverlayService.ACTION_OPEN_PANEL
+            putExtra(BrawlOverlayService.EXTRA_SCAN_CANCELLED, true)
+        }
+        if (BrawlOverlayService.isServiceRunning) {
+            runCatching { startService(notifyIntent) }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,9 +91,11 @@ class ScreenCaptureRequestActivity : AppCompatActivity() {
                 launchSystemCaptureDialog()
             }
             .setNegativeButton("Cancel") { _, _ ->
+                notifyOverlayScanCancelled()
                 finishSilently()
             }
             .setOnCancelListener {
+                notifyOverlayScanCancelled()
                 finishSilently()
             }
             .show()

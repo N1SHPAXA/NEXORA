@@ -59,7 +59,13 @@ import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
 import { FloatingBrawlShell } from './components/brawl/FloatingBrawlShell';
 import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
 import { AndroidDownloadView } from './components/AndroidDownloadView';
-import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from './services/brawlPreferences';
+import {
+  isNativeFloatingOrbActive,
+  openNativeBrawlPanel,
+  toggleBrawlActive,
+  updateBrawlSettings,
+  useBrawlSettings,
+} from './services/brawlPreferences';
 import type { AppView, GameRecord, UserProfile } from './types';
 
 const PATH_TO_VIEW: Record<string, AppView> = {
@@ -789,10 +795,15 @@ function NexusChessVoidApp() {
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
+                if (isInsideAndroidApp && openNativeBrawlPanel()) {
+                  updateBrawlSettings({ active: false, panelOpen: false, scanningEnabled: false });
+                  pushToast('Opening Floating BRAWL. Hold the floating logo for 3s to disable.', 'info');
+                  return;
+                }
                 const next = toggleBrawlActive();
                 pushToast(
                   next.active
-                    ? 'BRAWL is now ACTIVE. Hold the floating logo for 5s anytime to close.'
+                    ? 'BRAWL is now ACTIVE. Hold the floating logo for 3s anytime to close.'
                     : 'BRAWL is now INACTIVE.',
                   'info'
                 );
@@ -800,7 +811,7 @@ function NexusChessVoidApp() {
               onMouseEnter={() => arcadeAudio.playHover()}
               title="Toggle Brawl floating chess assistant"
               className={`hidden md:inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
-                brawlSettings.active
+                brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())
                   ? 'border-violet-400 bg-violet-600/25 text-violet-100 shadow-[0_0_16px_-4px_rgba(139,92,246,0.7)]'
                   : 'border-white/15 bg-[#101320] text-slate-300 hover:border-violet-400/45 hover:text-white'
               }`}
@@ -916,10 +927,16 @@ function NexusChessVoidApp() {
               type="button"
               onClick={() => {
                 arcadeAudio.playClick();
+                setMobileMenuOpen(false);
+                if (isInsideAndroidApp && openNativeBrawlPanel()) {
+                  updateBrawlSettings({ active: false, panelOpen: false, scanningEnabled: false });
+                  pushToast('Opening Floating BRAWL. Hold the floating logo for 3s to disable.', 'info');
+                  return;
+                }
                 toggleBrawlActive();
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
-                brawlSettings.active
+                brawlSettings.active || (isInsideAndroidApp && isNativeFloatingOrbActive())
                   ? 'bg-violet-600 text-white'
                   : 'bg-[#101320] text-slate-200 border border-white/10'
               }`}

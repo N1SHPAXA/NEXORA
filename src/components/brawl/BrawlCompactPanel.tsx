@@ -253,7 +253,7 @@ export function BrawlCompactPanel({
       {/* Header — Draggable Obsidian Bar */}
       <header
         onPointerDown={(e) => {
-          if ((e.target as HTMLElement | null)?.closest('button')) return;
+          if ((e.target as HTMLElement | null)?.closest('button, input, select, label, a')) return;
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           e.preventDefault();
           if (embeddedOverlayMode && onNativeHeaderDrag) {
@@ -304,7 +304,7 @@ export function BrawlCompactPanel({
             type="button"
             onClick={() => (settings.scanningEnabled ? onStop() : onScan())}
             aria-label={settings.scanningEnabled ? 'Stop Scanning' : 'Start Scanning'}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+            className={`inline-flex h-7 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${
               settings.scanningEnabled
                 ? 'border-rose-400/45 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
                 : 'border-purple-400/60 bg-gradient-to-r from-violet-600 to-purple-600 text-white hover:from-violet-500 hover:to-purple-500'
@@ -329,7 +329,7 @@ export function BrawlCompactPanel({
               onClick={onMinimize}
               aria-label="Minimize BRAWL"
               title="Minimize to floating logo"
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:border-purple-400/50 hover:text-white"
+              className="flex h-7 w-7 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:border-purple-400/50 hover:text-white"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
@@ -474,7 +474,7 @@ export function BrawlCompactPanel({
               role="radio"
               aria-checked={settings.whichPlay === 'w'}
               onClick={() => onChangeWhichPlay('w')}
-              className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold tracking-wide transition-colors ${
+              className={`inline-flex min-h-[40px] touch-manipulation items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold tracking-wide transition-colors ${
                 settings.whichPlay === 'w'
                   ? 'border border-purple-400/70 bg-gradient-to-r from-violet-600/40 to-purple-600/30 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.85)]'
                   : 'border border-transparent text-slate-400 hover:text-white'
@@ -488,7 +488,7 @@ export function BrawlCompactPanel({
               role="radio"
               aria-checked={settings.whichPlay === 'b'}
               onClick={() => onChangeWhichPlay('b')}
-              className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold tracking-wide transition-colors ${
+              className={`inline-flex min-h-[40px] touch-manipulation items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold tracking-wide transition-colors ${
                 settings.whichPlay === 'b'
                   ? 'border border-purple-400/70 bg-gradient-to-r from-violet-600/40 to-purple-600/30 text-white shadow-[0_0_16px_-6px_rgba(168,85,247,0.85)]'
                   : 'border border-transparent text-slate-400 hover:text-white'
@@ -512,7 +512,7 @@ export function BrawlCompactPanel({
             type="button"
             onClick={() => setBotPickerOpen((open) => !open)}
             aria-expanded={botPickerOpen}
-            className={`flex min-h-[46px] w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+            className={`flex min-h-[46px] w-full touch-manipulation items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
               botPickerOpen
                 ? 'border-purple-400/70 bg-[#120D22]'
                 : 'border-white/[0.08] bg-[#0B0914] hover:border-purple-400/45'
@@ -533,7 +533,7 @@ export function BrawlCompactPanel({
           </button>
 
           {botPickerOpen && (
-            <div className="mt-1.5 max-h-[196px] space-y-1 overflow-y-auto rounded-xl border border-purple-400/20 bg-[#080611] p-1.5">
+            <div className="mt-1.5 max-h-[196px] space-y-1 overflow-y-auto overscroll-contain rounded-xl border border-purple-400/20 bg-[#080611] p-1.5">
               {officialBots.map((bot) => {
                 const selected = settings.selectedBotId === bot.id;
                 return (
@@ -584,20 +584,25 @@ export function BrawlCompactPanel({
           </div>
 
           <div className="rounded-xl border border-white/[0.08] bg-[#0B0914] px-3 py-2.5">
-            <input
-              id="brawl-response-time-slider"
-              type="range"
-              min={MIN_RESPONSE_TIME_MS}
-              max={MAX_RESPONSE_TIME_MS}
-              step={RESPONSE_TIME_STEP_MS}
-              value={responseDelayMs}
-              onChange={(e) => onChangeResponseDelay(clampResponseTimeMs(Number(e.target.value)))}
-              aria-label="Response Time"
-              style={{
-                background: `linear-gradient(to right, #7C3AED 0%, #A855F7 ${sliderPct}%, rgba(255,255,255,0.12) ${sliderPct}%, rgba(255,255,255,0.12) 100%)`,
-              }}
-              className="h-1.5 w-full cursor-pointer appearance-none rounded-full accent-purple-400"
-            />
+            <div className="py-1.5">
+              <input
+                id="brawl-response-time-slider"
+                type="range"
+                min={MIN_RESPONSE_TIME_MS}
+                max={MAX_RESPONSE_TIME_MS}
+                step={RESPONSE_TIME_STEP_MS}
+                value={responseDelayMs}
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onChange={(e) => onChangeResponseDelay(clampResponseTimeMs(Number(e.target.value)))}
+                aria-label="Response Time"
+                style={{
+                  touchAction: 'none',
+                  background: `linear-gradient(to right, #7C3AED 0%, #A855F7 ${sliderPct}%, rgba(255,255,255,0.12) ${sliderPct}%, rgba(255,255,255,0.12) 100%)`,
+                }}
+                className="h-2 w-full cursor-pointer appearance-none rounded-full accent-purple-400"
+              />
+            </div>
 
             <div className="mt-2.5 flex items-center justify-between gap-0.5">
               {BRAWL_RESPONSE_TIME_OPTIONS.map((opt) => {

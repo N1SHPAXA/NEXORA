@@ -495,7 +495,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
                     webView.evaluateJavascript(
-                        "window.dispatchEvent(new Event('nexus-brawl-native-sync'));",
+                        "window.dispatchEvent(new Event('nexus-brawl-native-sync'));window.dispatchEvent(new Event('nexus-native-status-changed'));",
                         null
                     )
                 }

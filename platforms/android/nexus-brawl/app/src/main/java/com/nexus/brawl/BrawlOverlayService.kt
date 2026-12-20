@@ -39,6 +39,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -46,8 +47,10 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -94,6 +97,8 @@ class BrawlOverlayService : Service() {
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
         const val EXTRA_AUTO_SCAN_ONCE = "autoScanOnce"
+        const val EXTRA_SCAN_CANCELLED = "scanCancelled"
+        private const val TAG = "NexusFloatingBrawl"
         private const val CHANNEL_ID = "nexus_brawl_overlay_channel"
         private const val NOTIF_ID = 7071
         private const val HOLD_TO_DEACTIVATE_MS = 3000L
@@ -172,7 +177,7 @@ class BrawlOverlayService : Service() {
                 lastSentBoardSig = ""
                 updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
                 if (state.scanning) {
-                    stopAutoScanLoop()
+                    stopAutoScanLoop(releaseProjection = true)
                 } else {
                     updateNotification()
                 }
@@ -272,7 +277,7 @@ class BrawlOverlayService : Service() {
 
         @JavascriptInterface
         fun stopScreenScan() {
-            mainHandler.post { stopAutoScanLoop() }
+            mainHandler.post { stopAutoScanLoop(releaseProjection = false) }
         }
 
         @JavascriptInterface
@@ -567,10 +572,25 @@ class BrawlOverlayService : Service() {
             ACTION_OPEN_PANEL -> {
                 restoreFloatingLogo()
                 showFloatingPanel()
+                if (intent.getBooleanExtra(EXTRA_SCAN_CANCELLED, false)) {
+                    state = state.copy(scanning = false)
+                    prefs.save(state)
+                    orbView?.setScanning(false)
+                    updateNotification()
+                    pushBoardResultToWeb(
+                        JSONObject().apply {
+                            put("found", false)
+                            put("scanning", false)
+                            put("hasPermission", mediaProjection != null)
+                            put("reason", "Screen capture permission was not granted. Tap Scan to try again.")
+                        }
+                    )
+                    notifyFloatingWebStateSync()
+                }
                 return START_STICKY
             }
             ACTION_TOGGLE_SCAN -> {
-                if (state.scanning) stopAutoScanLoop() else handleStartScanRequest()
+                if (state.scanning) stopAutoScanLoop(releaseProjection = false) else handleStartScanRequest()
                 updateNotification()
                 return START_STICKY
             }
@@ -582,6 +602,7 @@ class BrawlOverlayService : Service() {
             attachFloatingOrb()
         }
         updateNotification()
+        onStateSynced?.invoke()
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
@@ -589,15 +610,37 @@ class BrawlOverlayService : Service() {
         @Suppress("DEPRECATION")
         val resultData: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         if (resultCode == Activity.RESULT_OK && resultData != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val fgOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching { startForegroundCompat(hasProjection = true) }
+                    .onFailure { Log.w(TAG, "Foreground mediaProjection start failed", it) }
+                    .isSuccess
+            } else {
+                true
             }
-            setupMediaProjection(resultCode, resultData)
+            val projOk = fgOk && runCatching { setupMediaProjection(resultCode, resultData) }
+                .onFailure { Log.w(TAG, "setupMediaProjection failed", it) }
+                .getOrDefault(false)
             restoreFloatingLogo()
             showFloatingPanel()
-            if (autoScanOnce) {
+            if (!projOk) {
+                state = state.copy(scanning = false)
+                prefs.save(state)
+                orbView?.setScanning(false)
+                updateNotification()
+                pushBoardResultToWeb(
+                    JSONObject().apply {
+                        put("found", false)
+                        put("scanning", false)
+                        put("hasPermission", false)
+                        put("reason", "Screen capture could not start on this device. Tap Scan to try again.")
+                    }
+                )
+                notifyFloatingWebStateSync()
+            } else if (autoScanOnce) {
                 startAutoScanLoop()
                 mainHandler.postDelayed({ captureBoardFrameOnce() }, 280L)
+            } else {
+                notifyFloatingWebStateSync()
             }
         }
         return START_STICKY
@@ -632,7 +675,7 @@ class BrawlOverlayService : Service() {
         edgeSnapAnimator = null
         super.onDestroy()
         runCatching { unregisterReceiver(screenReceiver) }
-        stopAutoScanLoop()
+        stopAutoScanLoop(releaseProjection = true)
         detachAllOverlays(destroyWebView = true)
         worker.shutdownNow()
     }
@@ -646,10 +689,24 @@ class BrawlOverlayService : Service() {
 
     private fun handleStartScanRequest() {
         if (mediaProjection == null || !state.screenVisionConsentAccepted) {
+            // Temporarily hide floating panel so it never covers Android's screen-capture permission dialog
+            hideFloatingPanel(keepAlive = true)
             val req = Intent(this, ScreenCaptureRequestActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             runCatching { startActivity(req) }
+                .onFailure {
+                    Log.w(TAG, "Failed to launch ScreenCaptureRequestActivity", it)
+                    showFloatingPanel()
+                    pushBoardResultToWeb(
+                        JSONObject().apply {
+                            put("found", false)
+                            put("scanning", false)
+                            put("hasPermission", false)
+                            put("reason", "Could not open screen-capture permission dialog. Tap Scan again.")
+                        }
+                    )
+                }
             return
         }
         startAutoScanLoop()
@@ -658,6 +715,9 @@ class BrawlOverlayService : Service() {
 
     private fun startAutoScanLoop() {
         if (mediaProjection == null) {
+            state = state.copy(scanning = false)
+            prefs.save(state)
+            orbView?.setScanning(false)
             pushBoardResultToWeb(
                 JSONObject().apply {
                     put("found", false)
@@ -679,34 +739,41 @@ class BrawlOverlayService : Service() {
         }
     }
 
-    private fun stopAutoScanLoop() {
+    private fun stopAutoScanLoop(releaseProjection: Boolean = false) {
         state = state.copy(scanning = false)
         prefs.save(state)
         scanTimerRunning = false
         mainHandler.removeCallbacks(scanRunnable)
-        teardownMediaProjection()
+        if (releaseProjection) {
+            teardownMediaProjection()
+        }
         activeBoard = null
+        activeOverlayFen = null
         activeOverlayFrom = null
         activeOverlayTo = null
+        lastSentBoardSig = ""
         orbView?.setScanning(false)
         updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
         updateNotification()
+        val hasPerm = mediaProjection != null
         lastBoardPayloadJson = JSONObject().apply {
             put("found", false)
             put("scanning", false)
-            put("hasPermission", false)
+            put("hasPermission", hasPerm)
             put("reason", "Auto-scan paused. Overlays cleared.")
         }.toString()
         notifyFloatingWebStateSync()
+        pushBoardResultToWeb(JSONObject(lastBoardPayloadJson))
     }
 
-    private fun setupMediaProjection(resultCode: Int, data: Intent) {
+    private fun setupMediaProjection(resultCode: Int, data: Intent): Boolean {
         teardownMediaProjection()
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = mgr.getMediaProjection(resultCode, data) ?: return
+        val projection = mgr.getMediaProjection(resultCode, data) ?: return false
         projection.registerCallback(projectionCallback, mainHandler)
         mediaProjection = projection
         recreateOrResizeVirtualDisplay()
+        return virtualDisplay != null
     }
 
     private fun recreateOrResizeVirtualDisplay() {
@@ -799,6 +866,7 @@ class BrawlOverlayService : Service() {
                         if (emptySig != lastSentBoardSig) {
                             lastSentBoardSig = emptySig
                             activeBoard = null
+                            activeOverlayFen = null
                             activeOverlayFrom = null
                             activeOverlayTo = null
                             updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
@@ -931,7 +999,15 @@ class BrawlOverlayService : Service() {
         val widthPx = min((PANEL_WIDTH_DP * dp).toInt(), (metrics.widthPixels * 0.94f).toInt())
         val heightPx = min((DEFAULT_PANEL_HEIGHT_DP * dp).toInt(), (metrics.heightPixels * 0.78f).toInt())
 
-        val container = FrameLayout(this).apply {
+        val container = object : FrameLayout(this) {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent?): Boolean {
+                if (event?.keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP && panelOpen) {
+                    hideFloatingPanel(keepAlive = true)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
 
@@ -940,6 +1016,9 @@ class BrawlOverlayService : Service() {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
             overScrollMode = View.OVER_SCROLL_NEVER
             addJavascriptInterface(FloatingBridge(), "NexusFloatingBridge")
 
@@ -959,13 +1038,23 @@ class BrawlOverlayService : Service() {
                 }
             }
 
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.w(TAG, "JS[${consoleMessage.lineNumber()}]: ${consoleMessage.message()}")
+                    }
+                    return true
+                }
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
                     val uri = request?.url ?: return null
-                    if (uri.scheme.equals("https", ignoreCase = true) &&
+                    if (NexusAssetServer.hasBundledWebApp(this@BrawlOverlayService) &&
+                        uri.scheme.equals("https", ignoreCase = true) &&
                         uri.host.equals(NexusAssetServer.ASSET_HOST, ignoreCase = true)
                     ) {
                         return NexusAssetServer.serveBundledAsset(this@BrawlOverlayService, prefs, uri)
@@ -1009,7 +1098,7 @@ class BrawlOverlayService : Service() {
             widthPx,
             heightPx,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
@@ -1025,7 +1114,12 @@ class BrawlOverlayService : Service() {
         webViewReady = false
 
         runCatching { windowManager.addView(container, lp) }
-        wv.loadUrl(NexusAssetServer.FLOATING_BRAWL_URL)
+        val targetUrl = if (NexusAssetServer.hasBundledWebApp(this)) {
+            NexusAssetServer.FLOATING_BRAWL_URL
+        } else {
+            "${prefs.load().serverUrl.trim().trimEnd('/')}/floating-brawl"
+        }
+        wv.loadUrl(targetUrl)
     }
 
     private fun toggleFloatingPanel() {
@@ -1038,6 +1132,7 @@ class BrawlOverlayService : Service() {
         val container = panelContainer ?: return
         container.visibility = View.VISIBLE
         panelOpen = true
+        panelWebView?.requestFocus()
         notifyFloatingWebStateSync()
     }
 
@@ -1317,6 +1412,7 @@ class BrawlOverlayService : Service() {
         orbParams = null
         isBubbleVisible = false
         updateNotification()
+        onStateSynced?.invoke()
     }
 
     private fun restoreFloatingLogo() {
@@ -1326,6 +1422,7 @@ class BrawlOverlayService : Service() {
             attachFloatingOrb()
         }
         updateNotification()
+        onStateSynced?.invoke()
     }
 
     private fun showMiniToast(text: String) {
@@ -1486,7 +1583,7 @@ class BrawlOverlayService : Service() {
 
     private fun deactivateCompletely() {
         dismissDisableConfirmOverlay()
-        stopAutoScanLoop()
+        stopAutoScanLoop(releaseProjection = true)
         state = state.copy(
             active = false,
             scanning = false,
@@ -1499,6 +1596,7 @@ class BrawlOverlayService : Service() {
         detachAllOverlays(destroyWebView = true)
         isBubbleVisible = false
         isServiceRunning = false
+        onStateSynced?.invoke()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
