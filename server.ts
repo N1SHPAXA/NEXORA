@@ -2895,7 +2895,7 @@ function getLocalAndroidApkInfo(githubRepo: string): AndroidApkReleaseInfo | nul
       downloadUrl: '/api/brawl/download/nexus-brawl.apk',
       directAssetUrl: null,
       releaseUrl: `https://github.com/${githubRepo}/releases`,
-      workflowUrl: `https://github.com/${githubRepo}/actions/workflows/build-nexus-brawl-android.yml`,
+      workflowUrl: `https://github.com/${githubRepo}/actions/workflows/android-release.yml`,
       githubRepo,
       localFilePath: filePath,
       reason: null,
@@ -2907,7 +2907,7 @@ function getLocalAndroidApkInfo(githubRepo: string): AndroidApkReleaseInfo | nul
 
 async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidApkReleaseInfo> {
   const githubRepo = sanitizeGithubRepo(String(process.env.NEXUS_BRAWL_GITHUB_REPO || ANDROID_DEFAULT_GITHUB_REPO));
-  const workflowUrl = `https://github.com/${githubRepo}/actions/workflows/build-nexus-brawl-android.yml`;
+  const workflowUrl = `https://github.com/${githubRepo}/actions/workflows/android-release.yml`;
   const releasesPageUrl = `https://github.com/${githubRepo}/releases`;
 
   const local = getLocalAndroidApkInfo(githubRepo);
@@ -3066,7 +3066,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
     workflowUrl,
     githubRepo,
     localFilePath: null,
-    reason: 'The signed NEXUS Android release APK has not been published to GitHub Releases yet. Sync this repository to GitHub, add the 4 release signing secrets, and run the Build NEXUS Android Release APK workflow.',
+    reason: 'The signed NEXUS Android release APK has not been published to GitHub Releases yet. Push these changes to GitHub, confirm your 4 signing secrets are added, and run the "Build & Publish NEXUS Android Release APK" workflow in Actions.',
   };
   remoteApkCache = { key: cacheKey, fetchedAt: Date.now(), info: unavailable };
   return unavailable;

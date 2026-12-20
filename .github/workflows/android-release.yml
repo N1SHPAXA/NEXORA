@@ -1,4 +1,4 @@
-name: Build NEXUS Android Release APK
+name: Build & Publish NEXUS Android Release APK
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
     paths:
       - "platforms/android/nexus-brawl/**"
       - "public/stockfish/stockfish-17.1-lite-single-03e3232.*"
-      - ".github/workflows/build-nexus-brawl-android.yml"
+      - ".github/workflows/android-release.yml"
   workflow_dispatch:
     inputs:
       create_release:
@@ -22,25 +22,37 @@ permissions:
   contents: write
 
 concurrency:
-  group: nexus-brawl-android-release
+  group: nexus-android-release
   cancel-in-progress: false
 
 env:
   ANDROID_PROJECT_DIR: platforms/android/nexus-brawl
-  APP_VERSION: "2.3.0"
-  APP_VERSION_CODE: "230"
   APP_ID: "com.nexus.brawl"
-  APK_NAME: "NEXUS-2.3.0.apk"
 
 jobs:
   build-release-apk:
-    name: Build, Sign & Verify Release APK
+    name: Build, Sign, Verify & Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read app version from Gradle config
+        id: version
+        run: |
+          APP_VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' "$ANDROID_PROJECT_DIR/app/build.gradle.kts" | head -n1 | cut -d'"' -f2)"
+          APP_VERSION_CODE="$(grep -oE 'versionCode\s*=\s*[0-9]+' "$ANDROID_PROJECT_DIR/app/build.gradle.kts" | head -n1 | grep -oE '[0-9]+')"
+          if [ -z "$APP_VERSION" ] || [ -z "$APP_VERSION_CODE" ]; then
+            echo "::error::Failed to read versionName or versionCode from $ANDROID_PROJECT_DIR/app/build.gradle.kts"
+            exit 1
+          fi
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$APP_VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "apk_name=NEXUS-${APP_VERSION}.apk" >> "$GITHUB_OUTPUT"
+          echo "tag_name=nexus-android-v${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release build for NEXUS v${APP_VERSION} (build ${APP_VERSION_CODE})"
 
       - name: Set up Temurin JDK 17
         uses: actions/setup-java@v4
@@ -84,20 +96,31 @@ jobs:
           [ -z "$NEXUS_KEY_PASSWORD" ] && missing="$missing NEXUS_KEY_PASSWORD"
           if [ -n "$missing" ]; then
             echo "::error::Missing required GitHub Actions secrets:$missing"
-            echo "Generate a persistent release keystore locally and store these four secrets in Settings > Secrets and variables > Actions."
+            echo "Add all four secrets under Repository Settings > Secrets and variables > Actions."
             exit 1
           fi
-          KS_PATH="$RUNNER_TEMP/nexus-brawl-release.jks"
-          printf '%s' "$NEXUS_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
-          chmod 600 "$KS_PATH"
-          if [ ! -s "$KS_PATH" ]; then
-            echo "::error::Decoded keystore is empty. Verify NEXUS_KEYSTORE_BASE64 was copied correctly."
-            exit 1
-          fi
-          keytool -list -keystore "$KS_PATH" -storepass:env NEXUS_KEYSTORE_PASSWORD -alias "$NEXUS_KEY_ALIAS" > /dev/null
-          echo "keystore_path=$KS_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Compile signed release APK (low-memory Gradle)
+          KS_PATH="$RUNNER_TEMP/nexus-release-signing.jks"
+          if ! printf '%s' "$NEXUS_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"; then
+            echo "::error::NEXUS_KEYSTORE_BASE64 is not valid Base64 data. Re-encode your keystore file cleanly and update the secret."
+            exit 1
+          fi
+          chmod 600 "$KS_PATH"
+
+          if [ ! -s "$KS_PATH" ]; then
+            echo "::error::Decoded keystore file is empty. Verify NEXUS_KEYSTORE_BASE64 was copied completely."
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KS_PATH" -storepass:env NEXUS_KEYSTORE_PASSWORD -alias "$NEXUS_KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error::Keystore verification failed. Check that NEXUS_KEYSTORE_PASSWORD and NEXUS_KEY_ALIAS match your keystore."
+            exit 1
+          fi
+
+          echo "keystore_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+          echo "Signing keystore verified successfully (contents and passwords withheld)."
+
+      - name: Compile signed release APK
         env:
           NEXUS_KEYSTORE_FILE: ${{ steps.signing.outputs.keystore_path }}
           NEXUS_KEYSTORE_PASSWORD: ${{ secrets.NEXUS_KEYSTORE_PASSWORD }}
@@ -112,30 +135,33 @@ jobs:
             -Dkotlin.compiler.execution.strategy=in-process \
             assembleRelease
 
-      - name: Verify APK signature, package metadata & checksum
+      - name: Verify APK signature, manifest metadata & checksum
         id: verify
         run: |
           RAW_APK="$ANDROID_PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$RAW_APK" ]; then
-            echo "::error::Expected signed APK at $RAW_APK but it was not produced."
+            echo "::error::Expected signed APK at $RAW_APK but it was not generated."
             exit 1
           fi
+
+          APP_VERSION="${{ steps.version.outputs.version }}"
+          APP_VERSION_CODE="${{ steps.version.outputs.version_code }}"
+          APK_NAME="${{ steps.version.outputs.apk_name }}"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
-          OUT_DIR="$RUNNER_TEMP/nexus-brawl-release"
+          OUT_DIR="$RUNNER_TEMP/nexus-android-release"
           mkdir -p "$OUT_DIR"
           OUT_APK="$OUT_DIR/$APK_NAME"
-
           cp -f "$RAW_APK" "$OUT_APK"
 
-          echo "=== Verifying APK Signature ==="
+          echo "=== Verifying APK Signature (v1/v2/v3) ==="
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
 
-          echo "=== Verifying APK Badging ==="
+          echo "=== Verifying Package Metadata ==="
           BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$OUT_APK")"
           echo "$BADGING" | head -n 5
           echo "$BADGING" | grep -q "name='$APP_ID'" || { echo "::error::Package ID mismatch (expected $APP_ID)"; exit 1; }
-          echo "$BADGING" | grep -q "versionName='$APP_VERSION'" || { echo "::error::Version name mismatch (expected $APP_VERSION)"; exit 1; }
-          echo "$BADGING" | grep -q "versionCode='$APP_VERSION_CODE'" || { echo "::error::Version code mismatch (expected $APP_VERSION_CODE)"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='$APP_VERSION'" || { echo "::error::versionName mismatch (expected $APP_VERSION)"; exit 1; }
+          echo "$BADGING" | grep -q "versionCode='$APP_VERSION_CODE'" || { echo "::error::versionCode mismatch (expected $APP_VERSION_CODE)"; exit 1; }
 
           SHA256="$(sha256sum "$OUT_APK" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$OUT_APK")"
@@ -154,11 +180,12 @@ jobs:
             "certSha256": "$CERT_SHA256",
             "minSdk": 26,
             "targetSdk": 34,
-            "minAndroid": "8.0 (Oreo)",
+            "minAndroid": "Android 8.0+",
             "signed": true,
             "builtAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
           EOF
+
           echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
@@ -166,11 +193,11 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexus-android-v2.3.0
+          name: nexus-android-v${{ steps.version.outputs.version }}
           path: |
-            ${{ runner.temp }}/nexus-brawl-release/NEXUS-2.3.0.apk
-            ${{ runner.temp }}/nexus-brawl-release/NEXUS-2.3.0.apk.sha256
-            ${{ runner.temp }}/nexus-brawl-release/release-metadata.json
+            ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}
+            ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}.sha256
+            ${{ runner.temp }}/nexus-android-release/release-metadata.json
           retention-days: 90
           if-no-files-found: error
 
@@ -178,24 +205,24 @@ jobs:
         if: github.event_name == 'push' || inputs.create_release != 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: nexus-android-v2.3.0
-          name: NEXUS Android v2.3.0
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: NEXUS Android v${{ steps.version.outputs.version }}
           body: |
-            Standalone signed Android release APK for **NEXUS** (`com.nexus.brawl`).
+            Official signed Android release APK for **NEXUS** (`com.nexus.brawl`).
 
-            - **Version**: `2.3.0` (build `230`)
+            - **Version**: `${{ steps.version.outputs.version }}` (build `${{ steps.version.outputs.version_code }}`)
             - **Minimum Android**: Android 8.0 (API 26)
             - **SHA-256**: `${{ steps.verify.outputs.sha256 }}`
             - **Size**: `${{ steps.verify.outputs.size_bytes }}` bytes
-            - **Includes**: Full NEXUS platform (CHESS VOID, bots, DEATHBATTEL, BRAWL, wallet, accounts, multiplayer) plus native floating draggable BRAWL orb and offline Stockfish 17.1 WASM.
+            - **Includes**: Full NEXUS platform (CHESS VOID, 25 bots, DEATHBATTEL, multiplayer, friends, wallet, customization, sounds) plus native floating draggable BRAWL orb and offline Stockfish 17.1 WASM.
           files: |
-            ${{ runner.temp }}/nexus-brawl-release/NEXUS-2.3.0.apk
-            ${{ runner.temp }}/nexus-brawl-release/NEXUS-2.3.0.apk.sha256
-            ${{ runner.temp }}/nexus-brawl-release/release-metadata.json
+            ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}
+            ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}.sha256
+            ${{ runner.temp }}/nexus-android-release/release-metadata.json
           draft: false
           prerelease: false
           make_latest: "true"
 
       - name: Clean up decoded keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/nexus-brawl-release.jks"
+        run: rm -f "$RUNNER_TEMP/nexus-release-signing.jks"

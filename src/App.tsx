@@ -57,6 +57,7 @@ import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
 import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
+import { AndroidDownloadView } from './components/AndroidDownloadView';
 import { toggleBrawlActive, updateBrawlSettings, useBrawlSettings } from './services/brawlPreferences';
 import type { AppView, GameRecord, UserProfile } from './types';
 
@@ -78,6 +79,8 @@ const PATH_TO_VIEW: Record<string, AppView> = {
   '/friends': 'friends',
   '/wallet': 'wallet',
   '/profile': 'profile',
+  '/download': 'download',
+  '/android': 'download',
 };
 
 const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
@@ -97,6 +100,7 @@ const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
   friends: '/friends',
   wallet: '/wallet',
   profile: '/profile',
+  download: '/download',
 };
 
 const CHESS_WORLD_VIEWS = new Set<AppView>([
@@ -203,7 +207,6 @@ function NexusChessVoidApp() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [downloadingBrawlApk, setDownloadingBrawlApk] = useState(false);
   const brawlSettings = useBrawlSettings();
 
   const inChessWorld = CHESS_WORLD_VIEWS.has(view);
@@ -476,45 +479,9 @@ function NexusChessVoidApp() {
     setUser((prev) => (prev ? { ...prev, credits: nextCredits } : null));
   }
 
-  async function handleDownloadBrawlApk() {
-    if (downloadingBrawlApk) return;
+  function handleOpenDownloadPage() {
     arcadeAudio.playClick();
-    setDownloadingBrawlApk(true);
-    try {
-      const res = await fetch('/api/brawl/android/release', { cache: 'no-store' });
-      const data = (await res.json().catch(() => null)) as {
-        available?: boolean;
-        downloadUrl?: string | null;
-        filename?: string | null;
-        reason?: string | null;
-      } | null;
-
-      if (
-        res.ok &&
-        data?.available &&
-        typeof data.downloadUrl === 'string' &&
-        (data.downloadUrl.startsWith('/api/brawl/download/') || data.downloadUrl.startsWith('https://'))
-      ) {
-        const anchor = document.createElement('a');
-        anchor.href = data.downloadUrl;
-        anchor.download = data.filename || 'NEXUS-2.3.0.apk';
-        anchor.rel = 'noopener';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        pushToast('Downloading NEXUS Android APK...', 'success');
-      } else {
-        pushToast(
-          data?.reason ||
-            'The signed NEXUS Android APK is not published yet. Trigger the GitHub Actions release build to enable direct download.',
-          'info'
-        );
-      }
-    } catch {
-      pushToast('Could not check NEXUS Android APK release right now. Please try again.', 'error');
-    } finally {
-      setDownloadingBrawlApk(false);
-    }
+    navigate('download');
   }
 
   function syncUrlForPlay(slug: string, mode?: 'solo' | 'multiplayer', roomCode?: string | null) {
@@ -785,18 +752,21 @@ function NexusChessVoidApp() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => void handleDownloadBrawlApk()}
+                onClick={handleOpenDownloadPage}
                 onMouseEnter={() => arcadeAudio.playHover()}
-                disabled={downloadingBrawlApk}
                 title="Download NEXUS for Android (APK)"
-                aria-label="Download NEXUS (Android only)"
-                className="inline-flex items-center gap-1 rounded-xl border border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 disabled:opacity-70 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all"
+                aria-label="Download NEXUS for Android"
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all ${
+                  view === 'download'
+                    ? 'border-cyan-300 bg-gradient-to-r from-cyan-600 via-indigo-600 to-violet-600'
+                    : 'border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500'
+                }`}
               >
                 <Download className="h-3.5 w-3.5 shrink-0" />
-                <span>{downloadingBrawlApk ? 'Checking...' : 'Download NEXUS'}</span>
+                <span>Download NEXUS</span>
               </button>
-              <span className="text-[10px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap leading-none">
-                Android only
+              <span className="hidden xl:inline text-[10px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap leading-none">
+                Android
               </span>
             </div>
             <button
@@ -949,6 +919,18 @@ function NexusChessVoidApp() {
               <UserIcon className="h-4 w-4" />
               <span>Account</span>
             </button>
+            <button
+              type="button"
+              onClick={handleOpenDownloadPage}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
+                view === 'download'
+                  ? 'bg-gradient-to-r from-violet-600 to-cyan-600 text-white'
+                  : 'bg-[#101320] text-violet-200 border border-violet-400/35'
+              }`}
+            >
+              <Download className="h-4 w-4" />
+              <span>Android APK</span>
+            </button>
           </div>
         )}
       </header>
@@ -963,6 +945,14 @@ function NexusChessVoidApp() {
             onOpenWallet={() => navigate('wallet')}
             onOpenFriends={() => navigate('friends')}
             onOpenAccount={() => navigate('profile')}
+            onOpenDownload={handleOpenDownloadPage}
+          />
+        )}
+
+        {view === 'download' && (
+          <AndroidDownloadView
+            onBackHome={() => navigate('home')}
+            onEnterChessWorld={() => navigate('chess-home')}
           />
         )}
 
@@ -1336,11 +1326,21 @@ function NexusChessVoidApp() {
             <NexusLogo size="sm" animated={false} />
             {inChessWorld && <span className="font-mono text-[11px] text-violet-300">CHESS VOID</span>}
           </button>
-          <p>
-            {inChessWorld
-              ? 'NEXUS CHESS WORLD · CHESS VOID Arena · Stockfish 17.1 WASM'
-              : 'NEXUS Multi-Gaming Platform · Nepexo Ecosystem & Friends'}
-          </p>
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={handleOpenDownloadPage}
+              className="inline-flex items-center gap-1.5 font-semibold text-violet-300 hover:text-cyan-300 transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Download Android APK</span>
+            </button>
+            <p>
+              {inChessWorld
+                ? 'NEXUS CHESS WORLD · CHESS VOID Arena · Stockfish 17.1 WASM'
+                : 'NEXUS Multi-Gaming Platform · Nepexo Ecosystem & Friends'}
+            </p>
+          </div>
         </div>
       </footer>
 

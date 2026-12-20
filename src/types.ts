@@ -251,5 +251,6 @@ export type AppView =
   | 'customize'
   | 'friends'
   | 'wallet'
-  | 'profile';
+  | 'profile'
+  | 'download';
 

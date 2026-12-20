@@ -11,17 +11,23 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -38,6 +44,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -58,6 +67,21 @@ class MainActivity : AppCompatActivity() {
     private var activeTab: Int = TAB_NEXUS
     private var lastLoadedUrl: String = ""
     private var pendingScreenCaptureAfterNotif = false
+    private var isPageInErrorState = false
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread {
+                if (isPageInErrorState && !isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    isPageInErrorState = false
+                    offlineCard.visibility = View.GONE
+                    loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
+                }
+            }
+        }
+    }
 
     companion object {
         private const val TAB_NEXUS = 0
@@ -94,6 +118,12 @@ class MainActivity : AppCompatActivity() {
         setTheme(R.style.Theme_NexusBrawl)
         super.onCreate(savedInstanceState)
 
+        // Keep dark system bar icons legible against the NEXUS void background
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         prefs = BrawlPrefs(this)
         val saved = prefs.load()
         val bots = BrawlChessCore.loadBotsFromAssets(this)
@@ -108,6 +138,17 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+        }
+
+        // Respect status bar, display cutout, IME, and navigation bar insets
+        ViewCompat.setOnApplyWindowInsetsListener(shell) { view, insets ->
+            val sysBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomPad = maxOf(sysBars.bottom, ime.bottom)
+            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            insets
         }
 
         // Compact mobile header + 2-tab switcher
@@ -194,31 +235,79 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        registerNetworkCallback()
         selectTab(activeTab, animate = false)
         updateStatusLabel()
-        val restored = savedInstanceState != null && webView.restoreState(savedInstanceState) != null
-        if (!restored) {
+
+        val deepLink = sanitizeIncomingIntentUrl(intent)
+        val restored = deepLink == null && savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+        if (deepLink != null) {
+            loadNexusUrl(deepLink)
+        } else if (!restored) {
             loadNexusUrl(saved.serverUrl)
         } else {
             lastLoadedUrl = webView.url ?: saved.serverUrl
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun buildWebContainer(dp: Float, initialUrl: String): FrameLayout {
-        val container = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(Color.rgb(6, 7, 16))
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val deepLink = sanitizeIncomingIntentUrl(intent)
+        if (deepLink != null && ::webView.isInitialized) {
+            selectTab(TAB_NEXUS)
+            loadNexusUrl(deepLink)
         }
+    }
 
-        webView = WebView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+    private fun sanitizeIncomingIntentUrl(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        if (data.scheme?.lowercase() != "https") return null
+        val allowedHost = runCatching { Uri.parse(prefs.load().serverUrl).host }.getOrNull()
+        val host = data.host ?: return null
+        return if (host.equals(allowedHost, ignoreCase = true)) data.toString() else null
+    }
+
+    private fun isSafeAppUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        return trimmed.startsWith("https://") ||
+            trimmed.startsWith("http://localhost") ||
+            trimmed.startsWith("http://127.0.0.1") ||
+            trimmed.startsWith("http://10.0.2.2")
+    }
+
+    private fun isDeviceOnline(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            connectivityManager = cm
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+            // Device may restrict default network callbacks in rare states
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (networkCallbackRegistered) {
+            try {
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
+            } catch (_: Exception) {
+                // Already unregistered
+            }
+            networkCallbackRegistered = false
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView(target: WebView) {
+        target.apply {
             setBackgroundColor(Color.rgb(6, 7, 16))
             isVerticalScrollBarEnabled = true
             isHorizontalScrollBarEnabled = false
@@ -236,11 +325,21 @@ class MainActivity : AppCompatActivity() {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = false
+                allowContentAccess = false
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
             }
 
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
             cookieManager.setAcceptThirdPartyCookies(this, true)
+
+            setDownloadListener { url, _, _, _, _ ->
+                if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                }
+            }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -251,12 +350,43 @@ class MainActivity : AppCompatActivity() {
                         webProgress.visibility = View.GONE
                     }
                 }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?
+                ): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val popupWebView = WebView(this@MainActivity).apply {
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                pv: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val targetUri = request?.url ?: return false
+                                val scheme = targetUri.scheme?.lowercase() ?: return true
+                                if (scheme == "https" || scheme == "http") {
+                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, targetUri)) }
+                                }
+                                pv?.destroy()
+                                return true
+                            }
+                        }
+                    }
+                    transport.webView = popupWebView
+                    resultMsg.sendToTarget()
+                    return true
+                }
             }
 
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     CookieManager.getInstance().flush()
+                    if (!url.isNullOrBlank() && !isPageInErrorState && url.startsWith("https://")) {
+                        lastLoadedUrl = url
+                    }
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -273,13 +403,17 @@ class MainActivity : AppCompatActivity() {
                     val targetHost = uri.host
                     val isNexusOrAuth =
                         targetHost.equals(allowedHost, ignoreCase = true) ||
-                            targetHost?.endsWith("run.app", ignoreCase = true) == true ||
+                            targetHost.equals("localhost", ignoreCase = true) ||
+                            targetHost.equals("10.0.2.2", ignoreCase = true) ||
+                            targetHost?.endsWith(".run.app", ignoreCase = true) == true ||
                             targetHost?.endsWith("firebaseapp.com", ignoreCase = true) == true ||
-                            targetHost?.endsWith("google.com", ignoreCase = true) == true ||
+                            targetHost?.endsWith("web.app", ignoreCase = true) == true ||
+                            targetHost?.endsWith("googleapis.com", ignoreCase = true) == true ||
                             targetHost?.endsWith("googleusercontent.com", ignoreCase = true) == true
                     if (isNexusOrAuth) {
                         return false
                     }
+                    // Open unknown external links safely in the device browser
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     return true
                 }
@@ -291,13 +425,70 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
+                        isPageInErrorState = true
                         offlineReasonText.text =
-                            "Could not reach NEXUS (${error?.description ?: "offline"}). You can retry or switch to the offline Floating Orb with local Stockfish 17.1."
+                            "Could not reach NEXUS (${error?.description ?: "offline"}). We'll reconnect automatically when you're back online — or open the offline Floating Orb with local Stockfish 17.1."
                         offlineCard.visibility = View.VISIBLE
                     }
                 }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    val code = errorResponse?.statusCode ?: return
+                    if (request?.isForMainFrame == true && code >= 500) {
+                        isPageInErrorState = true
+                        offlineReasonText.text =
+                            "NEXUS server returned HTTP $code. Tap Retry Connection or switch to the offline Floating Orb."
+                        offlineCard.visibility = View.VISIBLE
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    if (view != null && view === webView) {
+                        val parent = view.parent as? ViewGroup
+                        val index = parent?.indexOfChild(view) ?: 0
+                        parent?.removeView(view)
+                        view.destroy()
+                        val recreated = WebView(this@MainActivity).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                        configureWebView(recreated)
+                        webView = recreated
+                        parent?.addView(recreated, index)
+                        loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
+                    }
+                    return true
+                }
             }
         }
+    }
+
+    private fun buildWebContainer(dp: Float, initialUrl: String): FrameLayout {
+        val container = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.rgb(6, 7, 16))
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        configureWebView(webView)
 
         webProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -336,6 +527,7 @@ class MainActivity : AppCompatActivity() {
             })
             addView(offlineReasonText)
             addView(styledButton("Retry Connection", Color.rgb(109, 40, 217)) {
+                isPageInErrorState = false
                 offlineCard.visibility = View.GONE
                 loadNexusUrl(lastLoadedUrl.ifEmpty { initialUrl })
             })
@@ -485,7 +677,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         col.addView(TextView(this).apply {
-            text = "NEXUS Platform & Engine Server URL"
+            text = "NEXUS Platform & Engine Server URL (HTTPS required)"
             textSize = 11.5f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, (18 * dp).toInt(), 0, (6 * dp).toInt())
@@ -579,12 +771,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadNexusUrl(rawUrl: String) {
         val trimmed = rawUrl.trim().trimEnd('/')
-        val safeUrl = if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
-            trimmed
-        } else {
-            BrawlState().serverUrl
-        }
+        val safeUrl = if (isSafeAppUrl(trimmed)) trimmed else BrawlPrefs.DEFAULT_SERVER_URL
         lastLoadedUrl = safeUrl
+        if (!isDeviceOnline()) {
+            isPageInErrorState = true
+            offlineReasonText.text =
+                "No internet connection detected. We'll reconnect automatically when you're back online — or use the offline Floating Orb with local Stockfish 17.1."
+            offlineCard.visibility = View.VISIBLE
+            return
+        }
+        isPageInErrorState = false
         offlineCard.visibility = View.GONE
         webView.loadUrl(safeUrl)
     }
@@ -615,12 +811,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE && ::webView.isInitialized) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && ::webView.isInitialized) {
             webView.clearCache(false)
         }
     }
 
     override fun onDestroy() {
+        unregisterNetworkCallback()
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.stopLoading()
@@ -640,7 +837,7 @@ class MainActivity : AppCompatActivity() {
     private fun persistInputs() {
         val url = serverInput.text.toString().trim().trimEnd('/')
         val cur = prefs.load()
-        val safeUrl = if (url.startsWith("https://") || url.startsWith("http://")) url else cur.serverUrl
+        val safeUrl = if (isSafeAppUrl(url)) url else cur.serverUrl
         prefs.save(
             cur.copy(
                 serverUrl = safeUrl,
@@ -666,7 +863,9 @@ class MainActivity : AppCompatActivity() {
         if (!::statusText.isInitialized || !::consentBox.isInitialized) return
         val hasOverlay = Settings.canDrawOverlays(this)
         val hasConsent = consentBox.isChecked
+        val online = isDeviceOnline()
         statusText.text = buildString {
+            append("Connection:         ${if (online) "ONLINE" else "OFFLINE"}\n")
             append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
             append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}\n")
             append("Offline Engine:     Stockfish WASM + Kotlin Core")

@@ -10,7 +10,7 @@ enum class WhichPlay {
 }
 
 data class BrawlState(
-    val serverUrl: String = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app",
+    val serverUrl: String = BrawlPrefs.DEFAULT_SERVER_URL,
     val serverFallbackEnabled: Boolean = false,
     val active: Boolean = false,
     val scanning: Boolean = false,
@@ -30,14 +30,32 @@ data class BrawlState(
 )
 
 class BrawlPrefs(context: Context) {
+    companion object {
+        const val DEFAULT_SERVER_URL = "https://ais-pre-b3vhk4spsnmyljhdjzs6f7-847575034983.asia-east1.run.app"
+        private const val LEGACY_SERVER_URL = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app"
+    }
+
     private val prefs: SharedPreferences =
         context.getSharedPreferences("nexus_brawl_prefs_v2", Context.MODE_PRIVATE)
 
     fun load(): BrawlState {
         val sideName = prefs.getString("whichPlay", WhichPlay.AUTO_SIDE.name) ?: WhichPlay.AUTO_SIDE.name
         val side = runCatching { WhichPlay.valueOf(sideName) }.getOrDefault(WhichPlay.AUTO_SIDE)
+        val storedUrl = prefs.getString("serverUrl", DEFAULT_SERVER_URL)?.trim()?.trimEnd('/')
+        val resolvedUrl = when {
+            storedUrl.isNullOrBlank() -> DEFAULT_SERVER_URL
+            storedUrl.equals(LEGACY_SERVER_URL, ignoreCase = true) -> {
+                prefs.edit().putString("serverUrl", DEFAULT_SERVER_URL).apply()
+                DEFAULT_SERVER_URL
+            }
+            storedUrl.startsWith("https://") ||
+                storedUrl.startsWith("http://localhost") ||
+                storedUrl.startsWith("http://127.0.0.1") ||
+                storedUrl.startsWith("http://10.0.2.2") -> storedUrl
+            else -> DEFAULT_SERVER_URL
+        }
         return BrawlState(
-            serverUrl = prefs.getString("serverUrl", "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app") ?: "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app",
+            serverUrl = resolvedUrl,
             serverFallbackEnabled = prefs.getBoolean("serverFallbackEnabled", false),
             active = prefs.getBoolean("active", false),
             scanning = prefs.getBoolean("scanning", false),

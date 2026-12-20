@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ArrowRight, Coins, LogIn, ShieldCheck, Sparkles, UserPlus, Users } from 'lucide-react';
+import { ArrowRight, Coins, Download, LogIn, ShieldCheck, Sparkles, UserPlus, Users } from 'lucide-react';
 import nexusHeroImg from '../assets/images/nexus_universe_hero_1796981021969.jpg';
 import chessPortalImg from '../assets/images/chess_brawl_portal_1796981022218.jpg';
 import { arcadeAudio } from '../engine/arcadeAudio';
@@ -13,6 +13,7 @@ interface Props {
   onOpenWallet: () => void;
   onOpenFriends: () => void;
   onOpenAccount: () => void;
+  onOpenDownload: () => void;
 }
 
 export function NexusLandingView({
@@ -22,6 +23,7 @@ export function NexusLandingView({
   onOpenWallet,
   onOpenFriends,
   onOpenAccount,
+  onOpenDownload,
 }: Props) {
   const heroRef = useRef<HTMLElement | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -130,6 +132,19 @@ export function NexusLandingView({
                 <span>Explore Gaming Worlds</span>
                 <ArrowRight className="h-4 w-4" />
               </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  arcadeAudio.playClick();
+                  onOpenDownload();
+                }}
+                onMouseEnter={() => arcadeAudio.playHover()}
+                className="inline-flex items-center gap-2 rounded-xl border border-violet-300/40 bg-[#101320]/90 hover:border-cyan-400/60 hover:bg-[#171C30] px-5 py-3.5 text-sm font-bold text-white whitespace-nowrap"
+              >
+                <Download className="h-4 w-4 text-violet-300" />
+                <span>Download NEXUS for Android</span>
+              </button>
 
               {!user && (
                 <button
