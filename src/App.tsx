@@ -488,6 +488,18 @@ function NexusChessVoidApp() {
     navigate('download');
   }
 
+  function handleDirectApkDownload() {
+    arcadeAudio.playClick();
+    const anchor = document.createElement('a');
+    anchor.href = '/api/brawl/download/nexus-brawl.apk';
+    anchor.download = 'NEXUS-latest.apk';
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    pushToast('Downloading latest NEXUS Android APK...', 'success');
+  }
+
   function syncUrlForPlay(slug: string, mode?: 'solo' | 'multiplayer', roomCode?: string | null) {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
@@ -757,15 +769,11 @@ function NexusChessVoidApp() {
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={handleOpenDownloadPage}
+                  onClick={handleDirectApkDownload}
                   onMouseEnter={() => arcadeAudio.playHover()}
-                  title="Download NEXUS for Android (APK)"
+                  title="Download latest NEXUS for Android (APK)"
                   aria-label="Download NEXUS for Android"
-                  className={`inline-flex items-center gap-1 rounded-xl border px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all ${
-                    view === 'download'
-                      ? 'border-cyan-300 bg-gradient-to-r from-cyan-600 via-indigo-600 to-violet-600'
-                      : 'border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500'
-                  }`}
+                  className="inline-flex items-center gap-1 rounded-xl border border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0" />
                   <span className="sm:hidden">APK</span>
@@ -932,15 +940,11 @@ function NexusChessVoidApp() {
             {!isInsideAndroidApp && (
               <button
                 type="button"
-                onClick={handleOpenDownloadPage}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
-                  view === 'download'
-                    ? 'bg-gradient-to-r from-violet-600 to-cyan-600 text-white'
-                    : 'bg-[#101320] text-violet-200 border border-violet-400/35'
-                }`}
+                onClick={handleDirectApkDownload}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-3.5 py-2 text-xs font-bold text-white"
               >
                 <Download className="h-4 w-4" />
-                <span>Android APK</span>
+                <span>Download APK</span>
               </button>
             )}
           </div>

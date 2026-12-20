@@ -2791,10 +2791,10 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '2.3.1';
-const ANDROID_DEFAULT_VERSION_CODE = 231;
+const ANDROID_DEFAULT_VERSION = '2.3.2';
+const ANDROID_DEFAULT_VERSION_CODE = 232;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
-const ANDROID_APK_CACHE_TTL_MS = 5 * 60 * 1000;
+const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 
 interface AndroidApkReleaseInfo {
   available: boolean;
@@ -2976,6 +2976,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
           digest?: string;
         }>;
       }>;
+      let bestCandidate: AndroidApkReleaseInfo | null = null;
       for (const rel of releases) {
         if (rel.draft || !Array.isArray(rel.assets)) continue;
         const apkAsset = rel.assets.find(
@@ -2993,7 +2994,8 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
         }
         let certSha256: string | null = null;
         let version = apkAsset.name!.match(/(\d+\.\d+\.\d+)/)?.[1] || rel.tag_name?.match(/(\d+\.\d+\.\d+)/)?.[1] || ANDROID_DEFAULT_VERSION;
-        let versionCode = ANDROID_DEFAULT_VERSION_CODE;
+        const verParts = version.split('.').map((n) => Number(n) || 0);
+        let versionCode = (verParts[0] || 0) * 100 + (verParts[1] || 0) * 10 + (verParts[2] || 0);
 
         const metaAsset = rel.assets.find(
           (a) => a.name === 'release-metadata.json' && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://')
@@ -3016,7 +3018,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
           }
         }
 
-        const info: AndroidApkReleaseInfo = {
+        const candidate: AndroidApkReleaseInfo = {
           available: true,
           source: 'github-release',
           appName: 'NEXUS',
@@ -3038,8 +3040,13 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
           localFilePath: null,
           reason: null,
         };
-        remoteApkCache = { key: cacheKey, fetchedAt: Date.now(), info };
-        return info;
+        if (!bestCandidate || candidate.versionCode > bestCandidate.versionCode) {
+          bestCandidate = candidate;
+        }
+      }
+      if (bestCandidate) {
+        remoteApkCache = { key: cacheKey, fetchedAt: Date.now(), info: bestCandidate };
+        return bestCandidate;
       }
     }
   } catch {

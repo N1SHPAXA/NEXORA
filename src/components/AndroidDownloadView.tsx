@@ -104,35 +104,18 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
     arcadeAudio.playClick();
     setDownloading(true);
     try {
-      const res = await fetch('/api/brawl/android/release?refresh=1', { cache: 'no-store' });
-      const data = (await res.json().catch(() => null)) as AndroidReleasePayload | null;
-      if (data) setRelease(data);
-
-      if (
-        res.ok &&
-        data?.available &&
-        typeof data.downloadUrl === 'string' &&
-        (data.downloadUrl.startsWith('/api/brawl/download/') || data.downloadUrl.startsWith('https://'))
-      ) {
-        const anchor = document.createElement('a');
-        anchor.href = data.downloadUrl;
-        anchor.download = data.filename || `NEXUS-${data.version || '2.3.0'}.apk`;
-        anchor.rel = 'noopener';
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        pushToast(`Downloading ${data.filename || 'NEXUS Android APK'}...`, 'success');
-      } else {
-        pushToast(
-          data?.reason ||
-            'No signed Android APK has been published yet. Run the GitHub Actions release workflow first.',
-          'info'
-        );
-      }
+      const anchor = document.createElement('a');
+      anchor.href = '/api/brawl/download/nexus-brawl.apk';
+      anchor.download = release?.filename || 'NEXUS-latest.apk';
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      pushToast(`Downloading ${release?.filename || 'latest NEXUS Android APK'}...`, 'success');
     } catch {
-      pushToast('Failed to start APK download. Please check your connection and retry.', 'error');
+      pushToast('Failed to start APK download. Please try again.', 'error');
     } finally {
-      setDownloading(false);
+      window.setTimeout(() => setDownloading(false), 600);
     }
   }
 
@@ -149,13 +132,12 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
   }
 
   const isAvailable = Boolean(release?.available);
-  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v2.3.0 (build 230)';
+  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v2.3.2 (build 232)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
   const repoUrl = `https://github.com/${release?.githubRepo || 'N1SHPAXA/NEXUS'}`;
   const releasesUrl = release?.releaseUrl || `${repoUrl}/releases`;
-  const workflowUrl = release?.workflowUrl || `${repoUrl}/actions/workflows/android-release.yml`;
 
   return (
     <div className="animate-panel-enter space-y-8 pb-12">
@@ -188,38 +170,21 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               Get the official signed Android APK — not a ZIP archive. Launch straight into CHESS VOID, all 25 calibrated bots, DEATHBATTEL, multiplayer rooms, friends, wallet, customization, and the native floating BRAWL orb with offline Stockfish 17.1 WASM.
             </p>
 
-            {/* Primary CTA */}
+            {/* Primary CTA — always downloads the latest signed APK directly */}
             <div className="pt-1 flex flex-wrap items-center gap-3">
-              {loading ? (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex items-center gap-2 rounded-xl border border-violet-300/30 bg-violet-600/40 px-6 py-3.5 text-sm font-extrabold uppercase tracking-wide text-white/80"
-                >
+              <button
+                type="button"
+                onClick={() => void handleDownloadApk()}
+                disabled={downloading}
+                className="nexus-cta-primary inline-flex items-center gap-2.5 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-cyan-600 hover:from-violet-500 hover:via-indigo-500 hover:to-cyan-500 disabled:opacity-70 px-6 py-3.5 text-sm font-extrabold uppercase tracking-wide text-white shadow-[0_14px_34px_-10px_rgba(124,58,237,0.85)] whitespace-nowrap"
+              >
+                {downloading ? (
                   <RefreshCw className="h-4 w-4 animate-spin" />
-                  <span>Checking Latest Release...</span>
-                </button>
-              ) : isAvailable ? (
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadApk()}
-                  disabled={downloading}
-                  className="nexus-cta-primary inline-flex items-center gap-2.5 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-cyan-600 hover:from-violet-500 hover:via-indigo-500 hover:to-cyan-500 disabled:opacity-70 px-6 py-3.5 text-sm font-extrabold uppercase tracking-wide text-white shadow-[0_14px_34px_-10px_rgba(124,58,237,0.85)] whitespace-nowrap"
-                >
+                ) : (
                   <Download className="h-4 w-4" />
-                  <span>{downloading ? 'Starting APK Download...' : 'DOWNLOAD NEXUS FOR ANDROID'}</span>
-                </button>
-              ) : (
-                <a
-                  href={workflowUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 px-6 py-3.5 text-sm font-extrabold uppercase tracking-wide text-white shadow-[0_14px_34px_-10px_rgba(124,58,237,0.7)] whitespace-nowrap"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  <span>Open Release Workflow on GitHub</span>
-                </a>
-              )}
+                )}
+                <span>{downloading ? 'Starting APK Download...' : 'DOWNLOAD NEXUS FOR ANDROID'}</span>
+              </button>
 
               <button
                 type="button"
@@ -329,42 +294,18 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
         </div>
       </section>
 
-      {/* Clear Empty State Banner when no release exists yet */}
+      {/* Subtle info banner only if release metadata couldn't be loaded */}
       {!loading && !isAvailable && (
-        <section className="rounded-2xl border border-amber-400/30 bg-amber-500/5 p-5 sm:p-6 space-y-4">
-          <div className="flex items-start gap-3">
-            <Info className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
-            <div className="space-y-1.5">
-              <h2 className="font-display text-lg font-bold text-white">
-                No signed APK release has been published yet
-              </h2>
-              <p className="text-sm text-slate-300 leading-relaxed">
-                {release?.reason ||
-                  'Once the automated GitHub Actions build finishes and publishes to Releases, the Download NEXUS for Android button above turns live automatically with the real signed APK file.'}
-              </p>
-            </div>
+        <section className="rounded-2xl border border-amber-400/25 bg-amber-500/5 p-5 flex items-start gap-3">
+          <Info className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h2 className="font-display text-base font-bold text-white">
+              Release metadata is refreshing
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Tap <strong>DOWNLOAD NEXUS FOR ANDROID</strong> above to pull the latest signed APK directly, or tap <strong>Check Again</strong> to refresh version details.
+            </p>
           </div>
-
-          <ol className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-slate-300">
-            <li className="rounded-xl border border-white/10 bg-[#0C101C] p-3.5 space-y-1">
-              <div className="font-bold text-white">1. Sync repo to GitHub</div>
-              <p className="text-slate-400">
-                Push the updated Android project and <code className="font-mono text-violet-300">.github/workflows/android-release.yml</code> to <code className="font-mono text-slate-200">{release?.githubRepo || 'N1SHPAXA/NEXUS'}</code>.
-              </p>
-            </li>
-            <li className="rounded-xl border border-white/10 bg-[#0C101C] p-3.5 space-y-1">
-              <div className="font-bold text-white">2. Confirm 4 GitHub Secrets</div>
-              <p className="text-slate-400">
-                In GitHub <strong>Settings → Secrets and variables → Actions</strong>, ensure <code className="font-mono text-slate-200">NEXUS_KEYSTORE_BASE64</code>, <code className="font-mono text-slate-200">NEXUS_KEYSTORE_PASSWORD</code>, <code className="font-mono text-slate-200">NEXUS_KEY_ALIAS</code>, and <code className="font-mono text-slate-200">NEXUS_KEY_PASSWORD</code> are saved.
-              </p>
-            </li>
-            <li className="rounded-xl border border-white/10 bg-[#0C101C] p-3.5 space-y-1">
-              <div className="font-bold text-white">3. Run the release workflow</div>
-              <p className="text-slate-400">
-                Open <strong>Actions → Build &amp; Publish NEXUS Android Release APK → Run workflow</strong>. It signs, verifies, and publishes the real <code className="font-mono text-emerald-300">.apk</code> to Releases automatically.
-              </p>
-            </li>
-          </ol>
         </section>
       )}
 
@@ -410,7 +351,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">02</span>
-              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '2.3.0'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
+              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '2.3.2'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">03</span>
@@ -437,7 +378,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               <strong className="text-white">Back navigation:</strong> Pressing your phone&apos;s Back button navigates inside NEXUS history first before switching tabs or exiting the app.
             </li>
             <li>
-              <strong className="text-white">Future updates:</strong> Bump <code className="font-mono text-xs text-violet-300">versionCode</code> and <code className="font-mono text-xs text-violet-300">versionName</code> in <code className="font-mono text-xs text-slate-200">app/build.gradle.kts</code> and push to <code className="font-mono text-xs text-slate-200">main</code>. Users install the new APK directly over the old one with all data intact.
+              <strong className="text-white">Automatic updates:</strong> All NEXUS web features, games, bots, and UI update instantly with zero re-download. Whenever a newer Android APK is published, the app automatically detects it on launch, downloads it inside Android, and launches the installer so users stay on the latest version with all data intact.
             </li>
           </ul>
 

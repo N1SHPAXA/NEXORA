@@ -56,6 +56,7 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: BrawlPrefs
+    private lateinit var updateChecker: BrawlUpdateChecker
     private lateinit var serverInput: EditText
     private lateinit var consentBox: CheckBox
     private lateinit var statusText: TextView
@@ -189,6 +190,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         prefs = BrawlPrefs(this)
+        updateChecker = BrawlUpdateChecker(this)
         val saved = prefs.load()
         val bots = BrawlChessCore.loadBotsFromAssets(this)
         activeTab = savedInstanceState?.getInt(STATE_ACTIVE_TAB, TAB_NEXUS) ?: TAB_NEXUS
@@ -374,6 +376,9 @@ class MainActivity : AppCompatActivity() {
             lastLoadedUrl = webView.url ?: saved.serverUrl
             syncKeepScreenOn(lastLoadedUrl)
         }
+
+        // Automatically check for newer signed NEXUS APK releases in the background
+        updateChecker.checkForUpdate(saved.serverUrl, manual = false)
     }
 
     private fun setTopBarCollapsed(collapsed: Boolean) {
@@ -914,6 +919,13 @@ class MainActivity : AppCompatActivity() {
             selectTab(TAB_NEXUS)
         })
 
+        col.addView(styledButton("Check for App Update", Color.rgb(26, 36, 68)) {
+            persistInputs()
+            updateChecker.checkForUpdate(prefs.load().serverUrl, manual = true) { msg ->
+                statusText.text = msg
+            }
+        })
+
         col.addView(TextView(this).apply {
             text = "Battery & Privacy: Frames are analyzed locally on-device with Stockfish 17.1 WASM & Kotlin chess rules, and scanning automatically suspends whenever your screen turns off. If your phone aggressively stops background apps, allow unrestricted battery usage for NEXUS in Android App Info."
             textSize = 11f
@@ -1041,6 +1053,9 @@ class MainActivity : AppCompatActivity() {
             webView.onResume()
             webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
         }
+        if (::updateChecker.isInitialized && ::prefs.isInitialized) {
+            updateChecker.checkForUpdate(prefs.load().serverUrl, manual = false)
+        }
         updateStatusLabel()
     }
 
@@ -1065,6 +1080,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::updateChecker.isInitialized) {
+            updateChecker.destroy()
+        }
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
         unregisterNetworkCallback()
