@@ -17,6 +17,7 @@ import {
 import { apiRequest } from '../services/api';
 import { arcadeAudio } from '../engine/arcadeAudio';
 import { useToast } from './ToastContext';
+import { FloatingLogoSettingsCard } from './FloatingLogoSettingsCard';
 import type { ChessProfileResponse, LeaderboardCategory } from './chess/ChessLeaderboardView';
 import type { ActivityVisibility, GameRecord, UserProfile } from '../types';
 
@@ -115,19 +116,22 @@ export function ProfileSettingsView({
 
   if (!user) {
     return (
-      <div className="animate-panel-enter rounded-2xl border border-white/10 bg-[#121827] p-8 text-center max-w-xl mx-auto space-y-4">
-        <UserIcon className="h-10 w-10 text-cyan-400 mx-auto" />
-        <h1 className="font-display text-2xl font-bold text-white">Chess Profile &amp; Account Settings</h1>
-        <p className="text-sm text-slate-400">
-          Sign in to view your CHESS VOID ratings, game history, rating progression, and NEXUS privacy settings.
-        </p>
-        <button
-          type="button"
-          onClick={onOpenAuth}
-          className="rounded-xl bg-cyan-500 hover:bg-cyan-400 px-6 py-2.5 text-sm font-bold text-slate-950"
-        >
-          Sign In
-        </button>
+      <div className="animate-panel-enter max-w-2xl mx-auto space-y-5">
+        <FloatingLogoSettingsCard />
+        <div className="rounded-2xl border border-white/10 bg-[#121827] p-8 text-center space-y-4">
+          <UserIcon className="h-10 w-10 text-cyan-400 mx-auto" />
+          <h1 className="font-display text-2xl font-bold text-white">Chess Profile &amp; Account Settings</h1>
+          <p className="text-sm text-slate-400">
+            Sign in to view your CHESS VOID ratings, game history, rating progression, and NEXUS privacy settings.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="rounded-xl bg-cyan-500 hover:bg-cyan-400 px-6 py-2.5 text-sm font-bold text-slate-950"
+          >
+            Sign In
+          </button>
+        </div>
       </div>
     );
   }
@@ -210,6 +214,9 @@ export function ProfileSettingsView({
           Sign Out
         </button>
       </div>
+
+      {/* Android-only system-wide Floating Logo controls */}
+      <FloatingLogoSettingsCard />
 
       {/* Chess Ratings & Progression Chart */}
       <div className="rounded-2xl border border-white/10 bg-[#121827] p-6 space-y-5">

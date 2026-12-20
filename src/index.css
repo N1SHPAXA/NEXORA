@@ -8,10 +8,14 @@
   }
 
   html {
-    scroll-behavior: smooth;
+    min-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior-y: auto;
+    -webkit-text-size-adjust: 100%;
   }
 
-  html, body {
+  body {
+    min-height: 100%;
     font-family: var(--font-sans);
     background-color: #070910;
     background-image:
@@ -19,9 +23,27 @@
       radial-gradient(ellipse 48% 36% at 10% 10%, rgba(59, 130, 246, 0.11), transparent 70%),
       radial-gradient(ellipse 42% 32% at 92% 18%, rgba(168, 85, 247, 0.08), transparent 70%);
     color: #F3F5F9;
-    overflow-x: hidden;
-    overscroll-behavior-y: contain;
+    overflow-x: clip;
+    overflow-y: visible;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 
   h1, h2, h3, .font-display {

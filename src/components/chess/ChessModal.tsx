@@ -260,7 +260,7 @@ export function ChessModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-5 overflow-y-auto overscroll-contain"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -268,7 +268,7 @@ export function ChessModal({
       aria-modal="true"
       aria-label="NEXUS Chess AI Challenge Modal"
     >
-      <div className="animate-modal-enter relative w-full max-w-6xl max-h-[92vh] overflow-y-auto rounded-3xl border border-violet-400/25 bg-[#070910] shadow-[0_32px_100px_-20px_rgba(124,58,237,0.65)]">
+      <div className="animate-modal-enter relative w-full max-w-6xl max-h-[92vh] overflow-y-auto overscroll-contain rounded-3xl border border-violet-400/25 bg-[#070910] shadow-[0_32px_100px_-20px_rgba(124,58,237,0.65)]">
         {/* Top Ambient Rim */}
         <div
           aria-hidden="true"

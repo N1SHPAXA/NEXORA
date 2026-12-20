@@ -26,7 +26,9 @@ data class BrawlState(
     val buttonXPercent: Float = -1f,
     val buttonYPercent: Float = -1f,
     val panelWidthDp: Int = 316,
-    val panelHeightDp: Int = 460
+    val panelHeightDp: Int = 460,
+    val floatingLogoEnabled: Boolean = false,
+    val floatingLogoTempHidden: Boolean = false
 )
 
 class BrawlPrefs(context: Context) {
@@ -80,7 +82,9 @@ class BrawlPrefs(context: Context) {
             buttonXPercent = prefs.getFloat("buttonXPercent", -1f),
             buttonYPercent = prefs.getFloat("buttonYPercent", -1f),
             panelWidthDp = prefs.getInt("panelWidthDp", 316).coerceIn(280, 480),
-            panelHeightDp = prefs.getInt("panelHeightDp", 460).coerceIn(340, 680)
+            panelHeightDp = prefs.getInt("panelHeightDp", 460).coerceIn(340, 680),
+            floatingLogoEnabled = prefs.getBoolean("floatingLogoEnabled", false),
+            floatingLogoTempHidden = prefs.getBoolean("floatingLogoTempHidden", false)
         )
     }
 
@@ -103,6 +107,16 @@ class BrawlPrefs(context: Context) {
             .putFloat("buttonYPercent", state.buttonYPercent)
             .putInt("panelWidthDp", state.panelWidthDp.coerceIn(280, 480))
             .putInt("panelHeightDp", state.panelHeightDp.coerceIn(340, 680))
+            .putBoolean("floatingLogoEnabled", state.floatingLogoEnabled)
+            .putBoolean("floatingLogoTempHidden", state.floatingLogoTempHidden)
+            .apply()
+    }
+
+    fun setFloatingLogoPrefs(enabled: Boolean, tempHidden: Boolean) {
+        prefs.edit()
+            .putBoolean("floatingLogoEnabled", enabled)
+            .putBoolean("floatingLogoTempHidden", tempHidden)
+            .putBoolean("active", enabled)
             .apply()
     }
 

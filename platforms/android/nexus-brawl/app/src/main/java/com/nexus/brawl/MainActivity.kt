@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -81,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private var appVersionLabel: String = "2.3.3"
 
     companion object {
+        const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val BUNDLED_START_URL = "https://$ASSET_HOST/"
         private const val STATE_ORB_OPEN = "orb_open"
@@ -115,6 +117,65 @@ class MainActivity : AppCompatActivity() {
                     showOrbSettings(true)
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun enableFloatingLogo() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    enableFloatingLogoNative()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun disableFloatingLogo() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    disableFloatingLogoNative()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun hideFloatingLogoTemporarily() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    hideFloatingLogoTempNative()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun restoreFloatingLogo() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    restoreFloatingLogoNative()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openOverlayPermissionSettings() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    startActivityOrLaunchOverlay()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openBatteryOptimizationSettings() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    openBatterySettingsNative()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getFloatingLogoStatus(): String {
+            return buildFloatingLogoStatusJson()
         }
 
         @JavascriptInterface
@@ -248,6 +309,9 @@ class MainActivity : AppCompatActivity() {
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val bottomPad = maxOf(sysBars.bottom, ime.bottom)
             view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            if (::webView.isInitialized) {
+                webView.requestLayout()
+            }
             insets
         }
 
@@ -303,6 +367,15 @@ class MainActivity : AppCompatActivity() {
 
         // Automatic background update check (tries configured server, falls back to public GitHub Releases)
         updateChecker.checkForUpdate(saved.serverUrl, manual = false)
+
+        // Restore persistent Floating Logo automatically if enabled & permitted
+        if (intent?.getBooleanExtra(EXTRA_RESTORE_FLOATING_LOGO, false) == true ||
+            (saved.floatingLogoEnabled && !saved.floatingLogoTempHidden && !BrawlOverlayService.isServiceRunning)
+        ) {
+            if (Settings.canDrawOverlays(this)) {
+                restoreFloatingLogoNative()
+            }
+        }
     }
 
     private fun showOrbSettings(open: Boolean) {
@@ -518,7 +591,11 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.rgb(VOID_BG_RED, VOID_BG_GREEN, VOID_BG_BLUE))
             isVerticalScrollBarEnabled = true
             isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isNestedScrollingEnabled = true
+            isScrollContainer = true
+            isFocusable = true
+            isFocusableInTouchMode = true
             scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
             addJavascriptInterface(NexusNativeBridge(), "NexusAndroid")
 
@@ -528,6 +605,7 @@ class MainActivity : AppCompatActivity() {
                 databaseEnabled = true
                 loadWithOverviewMode = true
                 useWideViewPort = true
+                layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
                 textZoom = 100
                 builtInZoomControls = false
                 displayZoomControls = false
@@ -967,12 +1045,24 @@ class MainActivity : AppCompatActivity() {
             startOverlayService(Activity.RESULT_CANCELED, null)
         })
 
-        col.addView(styledButton("Disable Floating BRAWL", Color.rgb(65, 18, 36)) {
-            val stopIntent = Intent(this, BrawlOverlayService::class.java).apply {
-                action = BrawlOverlayService.ACTION_DISABLE
-            }
-            startService(stopIntent)
-            statusText.text = "BRAWL floating orb stopped cleanly."
+        col.addView(styledButton("Enable Floating Logo", Color.rgb(109, 40, 217)) {
+            enableFloatingLogoNative()
+        })
+
+        col.addView(styledButton("Hide Temporarily", Color.rgb(30, 41, 59)) {
+            hideFloatingLogoTempNative()
+        })
+
+        col.addView(styledButton("Restore Floating Logo", Color.rgb(20, 42, 62)) {
+            restoreFloatingLogoNative()
+        })
+
+        col.addView(styledButton("Disable Floating Logo", Color.rgb(65, 18, 36)) {
+            disableFloatingLogoNative()
+        })
+
+        col.addView(styledButton("Battery Optimization Settings", Color.rgb(26, 36, 68)) {
+            openBatterySettingsNative()
         })
 
         col.addView(styledButton("Check for App Update", Color.rgb(26, 36, 68)) {
@@ -1025,7 +1115,10 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (::webView.isInitialized) {
             webView.onResume()
-            webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('nexus-native-status-changed'));",
+                null
+            )
         }
         if (::updateChecker.isInitialized && ::prefs.isInitialized) {
             updateChecker.checkForUpdate(prefs.load().serverUrl, manual = false)
@@ -1069,6 +1162,133 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun isBatteryUnrestricted(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } else {
+            true
+        }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun notifyWebNativeStatus() {
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new Event('nexus-native-status-changed'));",
+                null
+            )
+        }
+        updateStatusLabel()
+    }
+
+    private fun buildFloatingLogoStatusJson(): String {
+        val saved = prefs.load()
+        return JSONObject().apply {
+            put("enabled", saved.floatingLogoEnabled)
+            put("tempHidden", saved.floatingLogoTempHidden)
+            put("hasOverlayPermission", Settings.canDrawOverlays(this@MainActivity))
+            put("hasNotificationPermission", hasNotificationPermission())
+            put("batteryUnrestricted", isBatteryUnrestricted())
+            put("serviceRunning", BrawlOverlayService.isServiceRunning)
+            put("version", appVersionLabel)
+        }.toString()
+    }
+
+    private fun enableFloatingLogoNative() {
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow Display Over Other Apps")
+                .setMessage(
+                    "To keep the NEXUS Floating Logo visible on your home screen and over other apps, please enable \"Allow display over other apps\" for NEXUS."
+                )
+                .setPositiveButton("Open Settings") { _, _ -> startActivityOrLaunchOverlay() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission()) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
+        val intent = Intent(this, BrawlOverlayService::class.java).apply {
+            action = BrawlOverlayService.ACTION_START
+        }
+        runCatching { ContextCompat.startForegroundService(this, intent) }
+        notifyWebNativeStatus()
+    }
+
+    private fun hideFloatingLogoTempNative() {
+        prefs.setFloatingLogoPrefs(enabled = prefs.load().floatingLogoEnabled, tempHidden = true)
+        if (BrawlOverlayService.isServiceRunning) {
+            val intent = Intent(this, BrawlOverlayService::class.java).apply {
+                action = BrawlOverlayService.ACTION_HIDE_TEMP
+            }
+            runCatching { startService(intent) }
+        }
+        notifyWebNativeStatus()
+    }
+
+    private fun restoreFloatingLogoNative() {
+        if (!Settings.canDrawOverlays(this)) {
+            enableFloatingLogoNative()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission()) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
+        val intent = Intent(this, BrawlOverlayService::class.java).apply {
+            action = BrawlOverlayService.ACTION_RESTORE
+        }
+        runCatching { ContextCompat.startForegroundService(this, intent) }
+        notifyWebNativeStatus()
+    }
+
+    private fun disableFloatingLogoNative() {
+        prefs.setFloatingLogoPrefs(enabled = false, tempHidden = false)
+        if (BrawlOverlayService.isServiceRunning) {
+            val stopIntent = Intent(this, BrawlOverlayService::class.java).apply {
+                action = BrawlOverlayService.ACTION_DISABLE
+            }
+            runCatching { startService(stopIntent) }
+        }
+        if (::statusText.isInitialized) {
+            statusText.text = "NEXUS Floating Logo disabled and removed everywhere."
+        }
+        notifyWebNativeStatus()
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openBatterySettingsNative() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isBatteryUnrestricted()) {
+            val req = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            if (runCatching { startActivity(req) }.isSuccess) return
+        }
+        val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        if (runCatching { startActivity(listIntent) }.isFailure) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
+    }
+
     private fun startActivityOrLaunchOverlay() {
         val intent = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -1090,6 +1310,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startOverlayService(resultCode: Int, data: Intent?) {
+        prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
         val intent = Intent(this, BrawlOverlayService::class.java).apply {
             action = BrawlOverlayService.ACTION_START
             if (resultCode == Activity.RESULT_OK && data != null) {
@@ -1098,20 +1319,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
         ContextCompat.startForegroundService(this, intent)
-        updateStatusLabel()
+        notifyWebNativeStatus()
         moveTaskToBack(true)
     }
 
     private fun updateStatusLabel() {
         if (!::statusText.isInitialized || !::consentBox.isInitialized) return
+        val saved = prefs.load()
         val hasOverlay = Settings.canDrawOverlays(this)
         val hasConsent = consentBox.isChecked
         val online = isDeviceOnline()
+        val logoState = when {
+            !saved.floatingLogoEnabled -> "DISABLED"
+            saved.floatingLogoTempHidden -> "HIDDEN TEMPORARILY"
+            else -> "ACTIVE"
+        }
         statusText.text = buildString {
-            append("App Mode:           ${if (hasBundledWebApp) "Bundled NEXUS (1:1)" else "Remote Web"}\n")
-            append("Version:            v$appVersionLabel\n")
-            append("Connection:         ${if (online) "ONLINE" else "OFFLINE"}\n")
+            append("Floating Logo:      $logoState\n")
             append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
+            append("Notifications:      ${if (hasNotificationPermission()) "GRANTED" else "RECOMMENDED"}\n")
+            append("Battery Mode:       ${if (isBatteryUnrestricted()) "UNRESTRICTED" else "OPTIMIZED"}\n")
+            append("Connection:         ${if (online) "ONLINE" else "OFFLINE"}\n")
             append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}")
         }
     }

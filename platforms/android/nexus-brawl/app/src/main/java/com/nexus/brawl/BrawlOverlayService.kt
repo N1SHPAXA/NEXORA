@@ -1,5 +1,6 @@
 package com.nexus.brawl
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -42,8 +43,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -61,12 +66,17 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         const val ACTION_START = "com.nexus.brawl.START"
         const val ACTION_OPEN_PANEL = "com.nexus.brawl.OPEN_PANEL"
         const val ACTION_TOGGLE_SCAN = "com.nexus.brawl.TOGGLE_SCAN"
+        const val ACTION_HIDE_TEMP = "com.nexus.brawl.HIDE_TEMP"
+        const val ACTION_RESTORE = "com.nexus.brawl.RESTORE"
+        const val ACTION_OPEN_NEXUS = "com.nexus.brawl.OPEN_NEXUS"
         const val ACTION_DISABLE = "com.nexus.brawl.DISABLE"
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
         private const val CHANNEL_ID = "nexus_brawl_overlay_channel"
         private const val NOTIF_ID = 7071
         private const val HOLD_TO_DEACTIVATE_MS = 5000L
+        @Volatile
+        var isServiceRunning: Boolean = false
     }
 
     private lateinit var windowManager: WindowManager
@@ -80,10 +90,13 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     private var orbView: BrawlOrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
     private var toastView: TextView? = null
+    private var quickMenuContainer: FrameLayout? = null
+    private var quickMenuBackdrop: View? = null
     private var panelContainer: FrameLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var outsideDismissView: View? = null
     private var moveOverlayView: PurpleMoveOverlayView? = null
+    private var edgeSnapAnimator: ValueAnimator? = null
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -172,9 +185,10 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = BrawlPrefs(this)
-        state = prefs.load().copy(active = true)
+        state = prefs.load().copy(active = true, floatingLogoEnabled = true)
         prefs.save(state)
 
         bots = BrawlChessCore.loadBotsFromAssets(this)
@@ -184,6 +198,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         startForegroundCompat()
 
         if (!Settings.canDrawOverlays(this)) {
+            isServiceRunning = false
             stopSelf()
             return
         }
@@ -199,8 +214,9 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        attachPurpleMoveOverlay()
-        attachFloatingOrb()
+        if (!state.floatingLogoTempHidden) {
+            attachFloatingOrb()
+        }
 
         if (state.serverFallbackEnabled) {
             worker.execute {
@@ -228,12 +244,31 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Settings.canDrawOverlays(this)) {
+            deactivateCompletely()
+            return START_NOT_STICKY
+        }
+
         when (intent?.action) {
             ACTION_DISABLE -> {
                 deactivateCompletely()
                 return START_NOT_STICKY
             }
+            ACTION_HIDE_TEMP -> {
+                hideTemporarily()
+                return START_STICKY
+            }
+            ACTION_RESTORE -> {
+                restoreFloatingLogo()
+                return START_STICKY
+            }
+            ACTION_OPEN_NEXUS -> {
+                dismissQuickMenu(animate = false)
+                launchMainNexusApp()
+                return START_STICKY
+            }
             ACTION_OPEN_PANEL -> {
+                restoreFloatingLogo()
                 openCompactPanel()
                 return START_STICKY
             }
@@ -243,6 +278,13 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 return START_STICKY
             }
         }
+
+        state = state.copy(active = true, floatingLogoEnabled = true)
+        prefs.save(state)
+        if (!state.floatingLogoTempHidden && orbView == null) {
+            attachFloatingOrb()
+        }
+        updateNotification()
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
@@ -261,6 +303,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 }
             }
             setupMediaProjection(resultCode, resultData)
+            restoreFloatingLogo()
         }
 
         if (state.scanning && !scanTimerRunning) {
@@ -289,6 +332,9 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
+        edgeSnapAnimator?.cancel()
+        edgeSnapAnimator = null
         super.onDestroy()
         runCatching { unregisterReceiver(screenReceiver) }
         stopAutoScanLoop()
@@ -361,6 +407,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     private fun attachPurpleMoveOverlay() {
+        if (moveOverlayView != null) return
         val view = PurpleMoveOverlayView(this)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -372,41 +419,71 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             PixelFormat.TRANSLUCENT
         )
         moveOverlayView = view
-        windowManager.addView(view, lp)
+        runCatching { windowManager.addView(view, lp) }
+    }
+
+    private fun detachMoveOverlay() {
+        moveOverlayView?.let { runCatching { windowManager.removeView(it) } }
+        moveOverlayView = null
+    }
+
+    private fun updateMoveOverlaySafely(
+        detectedBoard: DetectedBoard?,
+        move: BrawlSuggestion?,
+        enabled: Boolean,
+        overlayOpacity: Float
+    ) {
+        if (!enabled || detectedBoard == null || move == null || state.floatingLogoTempHidden) {
+            detachMoveOverlay()
+            return
+        }
+        attachPurpleMoveOverlay()
+        moveOverlayView?.updateOverlay(detectedBoard, move, enabled, overlayOpacity)
     }
 
     private fun attachFloatingOrb() {
+        if (orbView != null) return
         val metrics = getRealMetrics()
         val dp = metrics.density
         val sizePx = (56 * dp).toInt()
+        val edgeMargin = (10 * dp).toInt()
+        val safeTop = (32 * dp).toInt()
+        val safeBottom = (48 * dp).toInt()
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
+        val maxX = max(edgeMargin, screenW - sizePx - edgeMargin)
+        val maxY = max(safeTop, screenH - sizePx - safeBottom)
 
         val initialX = if (state.buttonXPercent >= 0f) {
-            (state.buttonXPercent * (screenW - sizePx)).toInt()
+            val raw = (state.buttonXPercent * maxX).toInt()
+            if (raw < screenW / 2) edgeMargin else maxX
         } else {
-            screenW - sizePx - (16 * dp).toInt()
+            maxX
         }
         val initialY = if (state.buttonYPercent >= 0f) {
-            (state.buttonYPercent * (screenH - sizePx)).toInt()
+            (state.buttonYPercent * (screenH - sizePx)).toInt().coerceIn(safeTop, maxY)
         } else {
-            (screenH * 0.56f).toInt()
+            (screenH * 0.56f).toInt().coerceIn(safeTop, maxY)
         }
 
         val lp = WindowManager.LayoutParams(
             sizePx,
             sizePx,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = initialX.coerceIn(0, max(0, screenW - sizePx))
-            y = initialY.coerceIn(0, max(0, screenH - sizePx))
+            x = initialX.coerceIn(edgeMargin, maxX)
+            y = initialY
         }
 
         val orb = BrawlOrbView(this)
         orb.setScanning(state.scanning)
+        orb.alpha = 0f
+        orb.scaleX = 0.65f
+        orb.scaleY = 0.65f
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var downRawX = 0f; var downRawY = 0f
@@ -431,16 +508,21 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
         orb.setOnTouchListener { _, event ->
             val curMetrics = getRealMetrics()
-            val curW = max(0, curMetrics.widthPixels - sizePx)
-            val curH = max(0, curMetrics.heightPixels - sizePx)
+            val curEdge = (10 * curMetrics.density).toInt()
+            val curTop = (32 * curMetrics.density).toInt()
+            val curBottom = (48 * curMetrics.density).toInt()
+            val curMaxX = max(curEdge, curMetrics.widthPixels - sizePx - curEdge)
+            val curMaxY = max(curTop, curMetrics.heightPixels - sizePx - curBottom)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    edgeSnapAnimator?.cancel()
                     downRawX = event.rawX; downRawY = event.rawY
                     startX = lp.x; startY = lp.y
                     moved = false
                     holdStart = System.currentTimeMillis()
-                    mainHandler.postDelayed(holdRunnable, 240L)
+                    mainHandler.postDelayed(holdRunnable, 280L)
+                    orb.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90L).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -451,11 +533,12 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                         holdStart = 0L
                         orb.setHoldProgress(0f)
                         mainHandler.removeCallbacks(holdRunnable)
+                        dismissQuickMenu(animate = false)
                     }
                     if (moved) {
-                        lp.x = (startX + dx.toInt()).coerceIn(0, curW)
-                        lp.y = (startY + dy.toInt()).coerceIn(0, curH)
-                        windowManager.updateViewLayout(orb, lp)
+                        lp.x = (startX + dx.toInt()).coerceIn(0, max(0, curMetrics.widthPixels - sizePx))
+                        lp.y = (startY + dy.toInt()).coerceIn(curTop, curMaxY)
+                        runCatching { windowManager.updateViewLayout(orb, lp) }
                     }
                     true
                 }
@@ -463,13 +546,30 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                     mainHandler.removeCallbacks(holdRunnable)
                     orb.setHoldProgress(0f)
                     holdStart = 0L
+                    orb.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
                     if (moved) {
-                        val xp = if (curW > 0) lp.x.toFloat() / curW.toFloat() else 0.9f
-                        val yp = if (curH > 0) lp.y.toFloat() / curH.toFloat() else 0.56f
+                        val center = lp.x + sizePx / 2
+                        val targetX = if (center < curMetrics.widthPixels / 2) curEdge else curMaxX
+                        val startSnapX = lp.x
+                        edgeSnapAnimator?.cancel()
+                        edgeSnapAnimator = ValueAnimator.ofInt(startSnapX, targetX).apply {
+                            duration = 220L
+                            interpolator = DecelerateInterpolator()
+                            addUpdateListener { anim ->
+                                val curOrb = orbView ?: return@addUpdateListener
+                                lp.x = anim.animatedValue as Int
+                                runCatching { windowManager.updateViewLayout(curOrb, lp) }
+                            }
+                            start()
+                        }
+                        val xp = if (curMaxX > 0) targetX.toFloat() / curMaxX.toFloat() else 1f
+                        val yp = if (curMetrics.heightPixels - sizePx > 0) {
+                            lp.y.toFloat() / (curMetrics.heightPixels - sizePx).toFloat()
+                        } else 0.56f
                         state = state.copy(buttonXPercent = xp, buttonYPercent = yp)
                         prefs.saveOrbPercent(xp, yp)
                     } else if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        toggleCompactPanel()
+                        if (panelOpen) minimizePanel() else toggleQuickMenu()
                     }
                     true
                 }
@@ -479,24 +579,254 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
         orbView = orb
         orbParams = lp
-        windowManager.addView(orb, lp)
+        runCatching {
+            windowManager.addView(orb, lp)
+            orb.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     private fun repositionOrbForCurrentScreen() {
         val orb = orbView ?: return
         val lp = orbParams ?: return
         val metrics = getRealMetrics()
-        val sizePx = (56 * metrics.density).toInt()
-        val maxW = max(0, metrics.widthPixels - sizePx)
-        val maxH = max(0, metrics.heightPixels - sizePx)
+        val dp = metrics.density
+        val sizePx = (56 * dp).toInt()
+        val edgeMargin = (10 * dp).toInt()
+        val safeTop = (32 * dp).toInt()
+        val safeBottom = (48 * dp).toInt()
+        val maxX = max(edgeMargin, metrics.widthPixels - sizePx - edgeMargin)
+        val maxY = max(safeTop, metrics.heightPixels - sizePx - safeBottom)
         if (state.buttonXPercent >= 0f && state.buttonYPercent >= 0f) {
-            lp.x = (state.buttonXPercent * maxW).toInt().coerceIn(0, maxW)
-            lp.y = (state.buttonYPercent * maxH).toInt().coerceIn(0, maxH)
+            lp.x = if (state.buttonXPercent < 0.5f) edgeMargin else maxX
+            lp.y = (state.buttonYPercent * (metrics.heightPixels - sizePx)).toInt().coerceIn(safeTop, maxY)
         } else {
-            lp.x = lp.x.coerceIn(0, maxW)
-            lp.y = lp.y.coerceIn(0, maxH)
+            lp.x = maxX
+            lp.y = lp.y.coerceIn(safeTop, maxY)
         }
         runCatching { windowManager.updateViewLayout(orb, lp) }
+        dismissQuickMenu(animate = false)
+    }
+
+    private fun toggleQuickMenu() {
+        if (quickMenuContainer != null) dismissQuickMenu(animate = true) else openQuickMenu()
+    }
+
+    private fun openQuickMenu() {
+        if (quickMenuContainer != null || panelOpen) return
+        val metrics = getRealMetrics()
+        val dp = metrics.density
+        val orbLp = orbParams
+
+        val backdrop = View(this).apply {
+            setBackgroundColor(Color.argb(65, 2, 4, 12))
+            setOnClickListener { dismissQuickMenu(animate = true) }
+        }
+        val backdropLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        quickMenuBackdrop = backdrop
+        runCatching { windowManager.addView(backdrop, backdropLp) }
+
+        val cardWidth = min((252 * dp).toInt(), (metrics.widthPixels * 0.86f).toInt())
+        val container = FrameLayout(this)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 20 * dp
+                setColor(Color.argb(244, 8, 10, 20))
+                setStroke((1.5f * dp).toInt(), Color.argb(175, 139, 92, 246))
+            }
+            alpha = 0f
+            scaleX = 0.86f
+            scaleY = 0.86f
+        }
+
+        // Header row with official NEXUS logo
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (10 * dp).toInt())
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt()).apply {
+                rightMargin = (10 * dp).toInt()
+            }
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "NEXUS"
+            textSize = 15f
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        })
+        titleCol.addView(TextView(this).apply {
+            text = if (state.scanning) "BRAWL Scanning Active" else "Quick Launcher"
+            textSize = 10.5f
+            setTextColor(Color.rgb(125, 211, 252))
+        })
+        val closeX = TextView(this).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(Color.rgb(148, 163, 184))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((30 * dp).toInt(), (30 * dp).toInt())
+            setOnClickListener { dismissQuickMenu(animate = true) }
+        }
+        header.addView(logo)
+        header.addView(titleCol)
+        header.addView(closeX)
+        card.addView(header)
+
+        card.addView(quickMenuButton("Open NEXUS BRAWL", Color.rgb(109, 40, 217), Color.rgb(167, 139, 250)) {
+            dismissQuickMenu(animate = false)
+            launchMainNexusApp()
+        })
+        card.addView(quickMenuButton("BRAWL Analysis Panel", Color.rgb(20, 24, 52), Color.rgb(56, 189, 248)) {
+            dismissQuickMenu(animate = false)
+            openCompactPanel()
+        })
+        card.addView(quickMenuButton("Hide Temporarily", Color.rgb(26, 32, 54), Color.argb(120, 148, 163, 255)) {
+            hideTemporarily()
+        })
+        card.addView(quickMenuButton("Minimize", Color.rgb(16, 20, 34), Color.argb(90, 148, 163, 255)) {
+            dismissQuickMenu(animate = true)
+        })
+        card.addView(quickMenuButton("Disable Floating Logo", Color.rgb(65, 18, 36), Color.argb(140, 244, 63, 94)) {
+            dismissQuickMenu(animate = false)
+            deactivateCompletely()
+        })
+
+        container.addView(card, FrameLayout.LayoutParams(cardWidth, FrameLayout.LayoutParams.WRAP_CONTENT))
+
+        val estHeight = (300 * dp).toInt()
+        val posX = if (orbLp != null && orbLp.x < metrics.widthPixels / 2) {
+            (orbLp.x + (12 * dp).toInt()).coerceIn(12, max(12, metrics.widthPixels - cardWidth - 12))
+        } else {
+            (metrics.widthPixels - cardWidth - (16 * dp).toInt()).coerceAtLeast(12)
+        }
+        val posY = if (orbLp != null) {
+            (orbLp.y - estHeight / 3).coerceIn((40 * dp).toInt(), max((40 * dp).toInt(), metrics.heightPixels - estHeight - (56 * dp).toInt()))
+        } else {
+            (metrics.heightPixels - estHeight) / 2
+        }
+
+        val lp = WindowManager.LayoutParams(
+            cardWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = posX
+            y = posY
+        }
+
+        quickMenuContainer = container
+        runCatching {
+            windowManager.addView(container, lp)
+            card.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+    }
+
+    private fun dismissQuickMenu(animate: Boolean) {
+        val container = quickMenuContainer ?: return
+        val backdrop = quickMenuBackdrop
+        quickMenuContainer = null
+        quickMenuBackdrop = null
+        if (animate && container.childCount > 0) {
+            val card = container.getChildAt(0)
+            card.animate()
+                .alpha(0f)
+                .scaleX(0.86f)
+                .scaleY(0.86f)
+                .setDuration(130L)
+                .withEndAction {
+                    runCatching { windowManager.removeView(container) }
+                    backdrop?.let { runCatching { windowManager.removeView(it) } }
+                }
+                .start()
+        } else {
+            runCatching { windowManager.removeView(container) }
+            backdrop?.let { runCatching { windowManager.removeView(it) } }
+        }
+    }
+
+    private fun quickMenuButton(label: String, bgColor: Int, strokeColor: Int, onClick: () -> Unit): Button {
+        val dp = resources.displayMetrics.density
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            gravity = Gravity.CENTER
+            textSize = 12.5f
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            minimumHeight = (40 * dp).toInt()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (40 * dp).toInt()
+            ).apply {
+                topMargin = (7 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 11 * dp
+                setColor(bgColor)
+                setStroke((1 * dp).toInt(), strokeColor)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun launchMainNexusApp() {
+        val launch = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        }
+        runCatching { startActivity(launch) }
+    }
+
+    private fun hideTemporarily() {
+        dismissQuickMenu(animate = false)
+        minimizePanel()
+        dismissMiniToast()
+        detachMoveOverlay()
+        state = state.copy(floatingLogoTempHidden = true)
+        prefs.save(state)
+        orbView?.let { runCatching { windowManager.removeView(it) } }
+        orbView = null
+        orbParams = null
+        updateNotification()
+    }
+
+    private fun restoreFloatingLogo() {
+        state = state.copy(active = true, floatingLogoEnabled = true, floatingLogoTempHidden = false)
+        prefs.save(state)
+        if (orbView == null && Settings.canDrawOverlays(this)) {
+            attachFloatingOrb()
+        }
+        updateNotification()
     }
 
     private fun showMiniToast(text: String) {
@@ -727,7 +1057,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         if (ctx == "pvp_live") {
             activeSuggestion = null
             lastBoardStatus = "FAIR-PLAY LOCK"
-            moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+            updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
         } else if (currentFen.isNotEmpty()) {
             analyzeValidFenAsync(currentFen, activeBoard)
         }
@@ -736,12 +1066,12 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     override fun onToggleOverlayEnabled(enabled: Boolean) {
         state = state.copy(overlayEnabled = enabled)
         prefs.save(state)
-        moveOverlayView?.updateOverlay(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
+        updateMoveOverlaySafely(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
     }
     override fun onChangeOverlayOpacity(opacity: Float) {
         state = state.copy(overlayOpacity = opacity)
         prefs.save(state)
-        moveOverlayView?.updateOverlay(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
+        updateMoveOverlaySafely(activeBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
     }
     override fun onToggleStrictFairPlay(strict: Boolean) {
         state = state.copy(strictFairPlay = strict)
@@ -827,7 +1157,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         activeBoard = null
         lastPositionSig = null
         lastBoardStatus = "STANDBY"
-        moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+        updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
     }
 
     private fun runManualAnalysis(rawFen: String) {
@@ -844,7 +1174,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         currentConfidence = 100
         recognitionSource = "Manual FEN"
         activeBoard = null
-        moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+        updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
         analyzeValidFenAsync(v.fen, null)
     }
 
@@ -858,7 +1188,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
             activeSuggestion = null
             lastBoardStatus = "FAIR-PLAY LOCK"
             statusMessage = fp.reason ?: "Paused under Fair-Play."
-            moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+            updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
             if (panelOpen) rebuildPanelControls()
             return
         }
@@ -907,7 +1237,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                         showMiniToast("${suggestion.san}  ${suggestion.from}→${suggestion.to}  ${suggestion.evaluationText}")
                     }
                 }
-                moveOverlayView?.updateOverlay(board, suggestion, state.overlayEnabled, state.overlayOpacity)
+                updateMoveOverlaySafely(board, suggestion, state.overlayEnabled, state.overlayOpacity)
                 if (panelOpen) rebuildPanelControls()
             }
         }
@@ -918,7 +1248,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
         if (!fp.allowed) {
             lastBoardStatus = if (fp.locked) "FAIR-PLAY LOCK" else "CONSENT REQUIRED"
             statusMessage = fp.reason ?: "Capture paused."
-            moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+            updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
             if (panelOpen) rebuildPanelControls()
             return
         }
@@ -954,7 +1284,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                         currentConfidence = res.confidence
                         activeSuggestion = null
                         activeBoard = null
-                        moveOverlayView?.updateOverlay(null, null, state.overlayEnabled, state.overlayOpacity)
+                        updateMoveOverlaySafely(null, null, state.overlayEnabled, state.overlayOpacity)
                         if (panelOpen) rebuildPanelControls()
                     }
                     return@execute
@@ -971,7 +1301,7 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
                 if (!forceRescan && fullSig == lastPositionSig && activeSuggestion != null) {
                     mainHandler.post {
                         activeBoard = scaledBoard
-                        moveOverlayView?.updateOverlay(scaledBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
+                        updateMoveOverlaySafely(scaledBoard, activeSuggestion, state.overlayEnabled, state.overlayOpacity)
                     }
                     return@execute
                 }
@@ -995,20 +1325,25 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
 
     private fun deactivateCompletely() {
         stopAutoScanLoop()
-        state = state.copy(active = false, scanning = false)
+        state = state.copy(active = false, scanning = false, floatingLogoEnabled = false, floatingLogoTempHidden = false)
         prefs.save(state)
+        dismissQuickMenu(animate = false)
         dismissMiniToast()
         detachAllOverlays()
+        isServiceRunning = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun detachAllOverlays() {
+        dismissQuickMenu(animate = false)
         minimizePanel()
+        edgeSnapAnimator?.cancel()
+        edgeSnapAnimator = null
         orbView?.let { runCatching { windowManager.removeView(it) } }
-        moveOverlayView?.let { runCatching { windowManager.removeView(it) } }
+        detachMoveOverlay()
         orbView = null
-        moveOverlayView = null
+        orbParams = null
     }
 
     private fun overlayWindowType(): Int {
@@ -1038,27 +1373,41 @@ class BrawlOverlayService : Service(), BrawlPanelViewHelper.Callbacks {
     }
 
     private fun buildNotification(): Notification {
-        val openIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_OPEN_PANEL }
-        val openPi = PendingIntent.getService(
-            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val scanIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_TOGGLE_SCAN }
-        val scanPi = PendingIntent.getService(
-            this, 1, scanIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openAppIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_OPEN_NEXUS }
+        val openAppPi = PendingIntent.getService(
+            this, 0, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val disableIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_DISABLE }
         val disablePi = PendingIntent.getService(
             this, 2, disableIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nexus_brawl)
-            .setContentTitle("NEXUS BRAWL Active")
-            .setContentText(if (state.scanning) "Auto-scan active · Tap to open panel" else "Floating orb ready over apps")
-            .setContentIntent(openPi)
+            .setContentIntent(openAppPi)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_media_play, if (state.scanning) "Pause" else "Scan", scanPi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable", disablePi)
-            .build()
+
+        if (state.floatingLogoTempHidden) {
+            val restoreIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_RESTORE }
+            val restorePi = PendingIntent.getService(
+                this, 3, restoreIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder
+                .setContentTitle("NEXUS Floating Logo Hidden")
+                .setContentText("Temporarily hidden · Tap Restore Logo to show it again")
+                .addAction(android.R.drawable.ic_menu_view, "Restore Logo", restorePi)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable", disablePi)
+        } else {
+            val hideIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_HIDE_TEMP }
+            val hidePi = PendingIntent.getService(
+                this, 4, hideIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder
+                .setContentTitle("NEXUS Floating Logo Active")
+                .setContentText(if (state.scanning) "Auto-scan active · Tap to open NEXUS" else "Floating over apps · Drag to move")
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide", hidePi)
+                .addAction(android.R.drawable.ic_delete, "Disable", disablePi)
+        }
+        return builder.build()
     }
 }
 
@@ -1066,37 +1415,19 @@ private class BrawlOrbView(context: Context) : View(context) {
     private var scanning = false
     private var holdProgress = 0f
     private var orbitDeg = 0f
+    private val logoDrawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
+    private val clipPath = Path()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f
+        strokeWidth = 3.6f
     }
     private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4f
+        strokeWidth = 4.2f
         strokeCap = Paint.Cap.ROUND
         color = Color.rgb(56, 189, 248)
-    }
-    private val glyphBluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 5f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = Color.rgb(125, 211, 252)
-    }
-    private val glyphVioletPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 5f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = Color.rgb(192, 132, 252)
-    }
-    private val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2.6f
-        strokeCap = Paint.Cap.ROUND
-        color = Color.rgb(248, 250, 252)
     }
     private val holdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -1138,41 +1469,46 @@ private class BrawlOrbView(context: Context) : View(context) {
         val cy = height / 2f
         val r = (minOf(width, height) / 2f) - 4f
 
+        // Deep void circular backdrop
         bgPaint.shader = RadialGradient(
             cx - r * 0.25f,
             cy - r * 0.28f,
             r * 1.15f,
             intArrayOf(
-                if (scanning) Color.rgb(76, 29, 149) else Color.rgb(28, 20, 62),
+                if (scanning) Color.rgb(76, 29, 149) else Color.rgb(24, 18, 54),
                 Color.rgb(9, 10, 22),
                 Color.rgb(4, 4, 10)
             ),
-            floatArrayOf(0f, 0.56f, 1f),
+            floatArrayOf(0f, 0.6f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, bgPaint)
 
-        ringPaint.color = if (scanning) Color.rgb(216, 180, 254) else Color.rgb(124, 58, 237)
-        canvas.drawCircle(cx, cy, r - 1.5f, ringPaint)
+        // Official NEXUS app icon clipped neatly inside the circular bubble
+        logoDrawable?.let { icon ->
+            val save = canvas.save()
+            val inset = (r * 0.14f)
+            val innerR = r - inset
+            clipPath.reset()
+            clipPath.addCircle(cx, cy, innerR, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+            icon.setBounds(
+                (cx - innerR).toInt(),
+                (cy - innerR).toInt(),
+                (cx + innerR).toInt(),
+                (cy + innerR).toInt()
+            )
+            icon.draw(canvas)
+            canvas.restoreToCount(save)
+        }
 
-        val d = r * 0.44f
-        val leftPath = Path().apply {
-            moveTo(cx - d * 0.72f, cy + d * 0.78f)
-            lineTo(cx - d * 0.72f, cy - d * 0.78f)
-            lineTo(cx, cy + d * 0.1f)
-        }
-        val rightPath = Path().apply {
-            moveTo(cx + d * 0.72f, cy - d * 0.78f)
-            lineTo(cx + d * 0.72f, cy + d * 0.78f)
-            lineTo(cx, cy - d * 0.1f)
-        }
-        canvas.drawPath(leftPath, glyphBluePaint)
-        canvas.drawPath(rightPath, glyphVioletPaint)
-        canvas.drawLine(cx - d * 0.9f, cy + d * 0.28f, cx + d * 0.9f, cy - d * 0.28f, slashPaint)
+        // Violet / cyan luminous outer rim
+        ringPaint.color = if (scanning) Color.rgb(216, 180, 254) else Color.rgb(139, 92, 246)
+        canvas.drawCircle(cx, cy, r - 1.5f, ringPaint)
 
         if (scanning && holdProgress <= 0.01f) {
             val arcRect = RectF(3f, 3f, width - 3f, height - 3f)
-            canvas.drawArc(arcRect, orbitDeg, 72f, false, orbitPaint)
+            canvas.drawArc(arcRect, orbitDeg, 78f, false, orbitPaint)
         }
 
         if (holdProgress > 0.01f) {
