@@ -937,6 +937,21 @@ function NexusChessVoidApp() {
             <div className="sm:hidden">
               <SoundMixerPopover />
             </div>
+            {isInsideAndroidApp &&
+              typeof window !== 'undefined' &&
+              typeof (window as Window & { NexusAndroid?: { openOrbSettings?: () => void } }).NexusAndroid?.openOrbSettings === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    (window as Window & { NexusAndroid?: { openOrbSettings?: () => void } }).NexusAndroid?.openOrbSettings?.();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#101320] border border-violet-400/30 px-3.5 py-2 text-xs font-bold text-violet-200"
+                >
+                  <Swords className="h-4 w-4" />
+                  <span>Orb Settings</span>
+                </button>
+              )}
             {!isInsideAndroidApp && (
               <button
                 type="button"

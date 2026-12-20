@@ -255,6 +255,7 @@ app.use('/api', (req, res, next) => {
       const normalizedOrigin = origin.replace(/\/+$/, '').toLowerCase();
       if (
         originUrl.host.toLowerCase() === hostHeader ||
+        normalizedOrigin === 'https://appassets.androidplatform.net' ||
         EXPLICIT_CORS_ORIGINS.has('*') ||
         EXPLICIT_CORS_ORIGINS.has(normalizedOrigin)
       ) {
@@ -2791,8 +2792,8 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '2.3.2';
-const ANDROID_DEFAULT_VERSION_CODE = 232;
+const ANDROID_DEFAULT_VERSION = '2.3.3';
+const ANDROID_DEFAULT_VERSION_CODE = 233;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 

@@ -132,7 +132,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
   }
 
   const isAvailable = Boolean(release?.available);
-  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v2.3.2 (build 232)';
+  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v2.3.3 (build 233)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
@@ -351,7 +351,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">02</span>
-              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '2.3.2'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
+              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '2.3.3'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">03</span>
@@ -378,7 +378,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               <strong className="text-white">Back navigation:</strong> Pressing your phone&apos;s Back button navigates inside NEXUS history first before switching tabs or exiting the app.
             </li>
             <li>
-              <strong className="text-white">Automatic updates:</strong> All NEXUS web features, games, bots, and UI update instantly with zero re-download. Whenever a newer Android APK is published, the app automatically detects it on launch, downloads it inside Android, and launches the installer so users stay on the latest version with all data intact.
+              <strong className="text-white">Automatic updates:</strong> The Android app bundles the exact full-screen NEXUS website inside the APK (so it opens identically even offline) and automatically checks for newer signed APK releases on launch, downloads them inside Android, and launches the 1-tap installer with all data intact.
             </li>
           </ul>
 

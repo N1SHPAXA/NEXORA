@@ -16,6 +16,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
@@ -34,6 +35,12 @@ data class NexusRemoteRelease(
 )
 
 class BrawlUpdateChecker(private val activity: AppCompatActivity) {
+
+    companion object {
+        private const val GITHUB_RELEASES_API =
+            "https://api.github.com/repos/N1SHPAXA/NEXUS/releases?per_page=10"
+        private const val CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000L
+    }
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -99,21 +106,26 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         onStatus: ((String) -> Unit)? = null
     ) {
         val now = System.currentTimeMillis()
-        if (!manual && lastCheckMs > 0L && now - lastCheckMs < 4 * 60 * 60 * 1000L) {
+        if (!manual && lastCheckMs > 0L && now - lastCheckMs < CHECK_INTERVAL_MS) {
             return
         }
         lastCheckMs = now
         val cleanBase = serverUrl.trim().trimEnd('/')
-        if (!cleanBase.startsWith("https://")) {
-            if (manual) onStatus?.invoke("HTTPS server URL required to check for updates.")
-            return
-        }
-
         val installedCode = getInstalledVersionCode()
         if (manual) onStatus?.invoke("Checking for latest NEXUS release...")
 
         executor.execute {
-            val release = fetchLatestRelease(cleanBase)
+            val fromServer = if (cleanBase.startsWith("https://")) {
+                fetchFromServerApi(cleanBase)
+            } else {
+                null
+            }
+            val release = if (fromServer != null && fromServer.available && fromServer.versionCode > 0) {
+                fromServer
+            } else {
+                fetchFromGitHubReleases()
+            }
+
             mainHandler.post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
                 if (release == null) {
@@ -135,14 +147,14 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         }
     }
 
-    private fun fetchLatestRelease(cleanBase: String): NexusRemoteRelease? {
+    private fun fetchFromServerApi(cleanBase: String): NexusRemoteRelease? {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL("$cleanBase/api/brawl/android/release?refresh=1")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = 4500
+                readTimeout = 4500
             }
             if (conn.responseCode !in 200..299) return null
             val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
@@ -170,6 +182,116 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         }
     }
 
+    private fun fetchFromGitHubReleases(): NexusRemoteRelease? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(GITHUB_RELEASES_API)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "NEXUS-Android-Updater")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            val releases = JSONArray(body)
+            var best: NexusRemoteRelease? = null
+
+            for (i in 0 until releases.length()) {
+                val rel = releases.optJSONObject(i) ?: continue
+                if (rel.optBoolean("draft", false)) continue
+                val assets = rel.optJSONArray("assets") ?: continue
+
+                var apkUrl = ""
+                var apkName = ""
+                var apkSize = 0L
+                var metaUrl = ""
+
+                for (j in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(j) ?: continue
+                    val name = asset.optString("name", "")
+                    val dl = asset.optString("browser_download_url", "")
+                    if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
+                        apkUrl = dl
+                        apkName = name
+                        apkSize = asset.optLong("size", 0L)
+                    } else if (name.equals("release-metadata.json", ignoreCase = true) && dl.startsWith("https://")) {
+                        metaUrl = dl
+                    }
+                }
+                if (apkUrl.isBlank()) continue
+
+                val tagName = rel.optString("tag_name", "")
+                var version = parseVersionFromString(tagName).ifBlank {
+                    parseVersionFromString(apkName)
+                }
+                var versionCode = parseVersionCodeFromSemver(version)
+
+                if (metaUrl.isNotBlank()) {
+                    val meta = fetchSmallJson(metaUrl)
+                    if (meta != null) {
+                        val mv = meta.optString("version", "").trim()
+                        val mc = meta.optInt("versionCode", 0)
+                        if (mv.isNotBlank()) version = mv
+                        if (mc > 0) versionCode = mc
+                    }
+                }
+
+                if (versionCode <= 0) continue
+                val candidate = NexusRemoteRelease(
+                    available = true,
+                    version = version.ifBlank { "latest" },
+                    versionCode = versionCode,
+                    filename = apkName.ifBlank { "NEXUS-$version.apk" },
+                    sizeBytes = apkSize,
+                    downloadUrl = apkUrl
+                )
+                if (best == null || candidate.versionCode > best.versionCode) {
+                    best = candidate
+                }
+            }
+            best
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun fetchSmallJson(urlStr: String): JSONObject? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("User-Agent", "NEXUS-Android-Updater")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            JSONObject(body)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun parseVersionFromString(raw: String): String {
+        val match = Regex("(\\d+\\.\\d+\\.\\d+)").find(raw)
+        return match?.groupValues?.get(1) ?: ""
+    }
+
+    private fun parseVersionCodeFromSemver(version: String): Int {
+        val parts = version.split(".")
+        if (parts.size < 3) return 0
+        val maj = parts[0].toIntOrNull() ?: return 0
+        val min = parts[1].toIntOrNull() ?: return 0
+        val pat = parts[2].toIntOrNull() ?: return 0
+        return maj * 100 + min * 10 + pat
+    }
+
     private fun showUpdateDialog(release: NexusRemoteRelease, sizeLabel: String) {
         if (activity.isFinishing || activity.isDestroyed) return
         AlertDialog.Builder(activity)
@@ -188,7 +310,6 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
             registerReceiverIfNeeded()
             val dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return
             if (!dir.exists()) dir.mkdirs()
-            // Remove older cached APK files to keep storage clean
             dir.listFiles()?.forEach { f ->
                 if (f.name.endsWith(".apk", ignoreCase = true)) {
                     runCatching { f.delete() }
@@ -210,7 +331,6 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
             val dm = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             activeDownloadId = dm.enqueue(req)
         } catch (_: Exception) {
-            // Fallback to system browser download if DownloadManager is unavailable
             runCatching {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)))
             }

@@ -13,7 +13,6 @@ import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
@@ -39,7 +39,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -52,6 +51,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.IOException
 
 class MainActivity : AppCompatActivity() {
 
@@ -61,11 +63,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var consentBox: CheckBox
     private lateinit var statusText: TextView
 
-    private lateinit var topBar: LinearLayout
-    private lateinit var topDivider: View
-    private lateinit var expandBarPill: Button
-    private lateinit var webTabButton: Button
-    private lateinit var orbTabButton: Button
     private lateinit var webContainer: FrameLayout
     private lateinit var orbScrollContainer: ScrollView
     private lateinit var webView: WebView
@@ -73,15 +70,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlineCard: LinearLayout
     private lateinit var offlineReasonText: TextView
 
-    private var activeTab: Int = TAB_NEXUS
-    private var topBarCollapsed: Boolean = false
+    private var orbOverlayOpen: Boolean = false
     private var lastLoadedUrl: String = ""
     private var pendingScreenCaptureAfterNotif = false
     private var isPageInErrorState = false
+    private var hasBundledWebApp = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "2.3.1"
+    private var appVersionLabel: String = "2.3.3"
+
+    companion object {
+        private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val BUNDLED_START_URL = "https://$ASSET_HOST/"
+        private const val STATE_ORB_OPEN = "orb_open"
+        private const val VOID_BG_RED = 7
+        private const val VOID_BG_GREEN = 9
+        private const val VOID_BG_BLUE = 16
+    }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -90,9 +96,8 @@ class MainActivity : AppCompatActivity() {
                 if (isPageInErrorState) {
                     isPageInErrorState = false
                     offlineCard.visibility = View.GONE
-                    loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
+                    loadStartExperience()
                 } else {
-                    // Notify the live web app so WebSocket multiplayer reconnects immediately
                     webView.evaluateJavascript(
                         "window.dispatchEvent(new Event('online'));",
                         null
@@ -102,11 +107,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    companion object {
-        private const val TAB_NEXUS = 0
-        private const val TAB_ORB = 1
-        private const val STATE_ACTIVE_TAB = "active_tab"
-        private const val STATE_BAR_COLLAPSED = "bar_collapsed"
+    private inner class NexusNativeBridge {
+        @JavascriptInterface
+        fun openOrbSettings() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    showOrbSettings(true)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun checkForUpdate() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::updateChecker.isInitialized && ::prefs.isInitialized) {
+                    updateChecker.checkForUpdate(prefs.load().serverUrl, manual = true) { msg ->
+                        if (::statusText.isInitialized) {
+                            statusText.text = msg
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = appVersionLabel
     }
 
     private val overlayLauncher = registerForActivityResult(
@@ -148,6 +173,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun checkBundledWebApp(): Boolean {
+        return try {
+            assets.open("www/index.html").use { true }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
     private fun resolveVersionName(): String {
         return runCatching {
             val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -156,8 +189,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "2.3.1"
-        }.getOrDefault("2.3.1")
+            pkgInfo.versionName ?: "2.3.3"
+        }.getOrDefault("2.3.3")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {
@@ -170,7 +203,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncKeepScreenOn(url: String?) {
-        if (activeTab == TAB_NEXUS && isActiveMatchRoute(url)) {
+        if (!orbOverlayOpen && isActiveMatchRoute(url)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -182,8 +215,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         appVersionLabel = resolveVersionName()
+        hasBundledWebApp = checkBundledWebApp()
 
-        // Keep dark system bar icons legible against the NEXUS void background
+        // Match the exact #070910 void background & keep system icons crisp white
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -193,22 +227,21 @@ class MainActivity : AppCompatActivity() {
         updateChecker = BrawlUpdateChecker(this)
         val saved = prefs.load()
         val bots = BrawlChessCore.loadBotsFromAssets(this)
-        activeTab = savedInstanceState?.getInt(STATE_ACTIVE_TAB, TAB_NEXUS) ?: TAB_NEXUS
-        topBarCollapsed = savedInstanceState?.getBoolean(STATE_BAR_COLLAPSED, false) ?: false
+        orbOverlayOpen = savedInstanceState?.getBoolean(STATE_ORB_OPEN, false) ?: false
 
         val dp = resources.displayMetrics.density
+        val voidColor = Color.rgb(VOID_BG_RED, VOID_BG_GREEN, VOID_BG_BLUE)
 
-        val shell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(6, 7, 16))
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(voidColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
-        // Respect status bar, display cutout, IME, and navigation bar insets
-        ViewCompat.setOnApplyWindowInsetsListener(shell) { view, insets ->
+        // Respect status bar, notch/cutout, keyboard (IME), and navigation bar cleanly
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val sysBars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
@@ -218,128 +251,21 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // Slim native bar with instant toggle to full-screen mode so NEXUS gets max screen height
-        topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.rgb(9, 11, 22))
-            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
-        }
-
-        val iconView = ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams((26 * dp).toInt(), (26 * dp).toInt()).apply {
-                rightMargin = (7 * dp).toInt()
-            }
-        }
-        val brandCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        brandCol.addView(TextView(this).apply {
-            text = "NEXUS"
-            textSize = 13f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            maxLines = 1
-        })
-        brandCol.addView(TextView(this).apply {
-            text = "v$appVersionLabel"
-            textSize = 9.5f
-            setTextColor(Color.rgb(192, 132, 252))
-            maxLines = 1
-        })
-
-        webTabButton = buildTabButton("NEXUS") { selectTab(TAB_NEXUS) }
-        orbTabButton = buildTabButton("Orb") { selectTab(TAB_ORB) }
-        val reloadBtn = buildCompactIconButton("↻", "Reload NEXUS") {
-            if (activeTab != TAB_NEXUS) selectTab(TAB_NEXUS)
-            isPageInErrorState = false
-            offlineCard.visibility = View.GONE
-            if (::webView.isInitialized) {
-                val curUrl = webView.url
-                if (!curUrl.isNullOrBlank() && curUrl.startsWith("https://")) {
-                    webView.reload()
-                } else {
-                    loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
-                }
-            }
-        }
-        val hideBarBtn = buildCompactIconButton("▲", "Full screen") {
-            setTopBarCollapsed(true)
-        }
-
-        topBar.addView(iconView)
-        topBar.addView(brandCol)
-        topBar.addView(webTabButton)
-        topBar.addView(orbTabButton)
-        topBar.addView(reloadBtn)
-        topBar.addView(hideBarBtn)
-
-        topDivider = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (1 * dp).toInt().coerceAtLeast(1)
-            )
-            setBackgroundColor(Color.argb(60, 148, 163, 255))
-        }
-
-        val contentFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        }
-
-        // Tab 1: Full existing NEXUS platform experience in a responsive WebView
-        webContainer = buildWebContainer(dp, saved.serverUrl)
-        // Tab 2: Native Floating Orb overlay & transparent permissions hub
+        // 100% full-screen exact NEXUS website (no native header clutter)
+        webContainer = buildWebContainer(dp)
+        // Optional native Floating Orb & update settings (hidden unless opened on demand)
         orbScrollContainer = buildOrbControlContainer(dp, saved.serverUrl, saved.screenVisionConsentAccepted, bots.size)
 
-        // Subtle pill to reveal the native bar whenever user collapses it for full-screen gameplay
-        expandBarPill = Button(this).apply {
-            text = "▾ Controls"
-            isAllCaps = false
-            textSize = 10f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(Color.rgb(226, 232, 240))
-            setPadding((10 * dp).toInt(), (2 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt())
-            minimumHeight = (24 * dp).toInt()
-            minHeight = (24 * dp).toInt()
-            minimumWidth = 0
-            minWidth = 0
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                cornerRadius = 999f * dp
-                setColor(Color.argb(185, 11, 14, 28))
-                setStroke((1 * dp).toInt(), Color.argb(110, 168, 85, 247))
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                (26 * dp).toInt(),
-                Gravity.BOTTOM or Gravity.END
-            ).apply {
-                rightMargin = (10 * dp).toInt()
-                bottomMargin = (10 * dp).toInt()
-            }
-            setOnClickListener { setTopBarCollapsed(false) }
-        }
+        root.addView(webContainer)
+        root.addView(orbScrollContainer)
+        setContentView(root)
 
-        contentFrame.addView(webContainer)
-        contentFrame.addView(orbScrollContainer)
-        contentFrame.addView(expandBarPill)
+        showOrbSettings(orbOverlayOpen)
 
-        shell.addView(topBar)
-        shell.addView(topDivider)
-        shell.addView(contentFrame)
-        setContentView(shell)
-
-        // Smart Back button: navigates WebView history, switches tabs, and protects active matches
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (activeTab == TAB_ORB) {
-                    selectTab(TAB_NEXUS)
+                if (orbOverlayOpen) {
+                    showOrbSettings(false)
                     return
                 }
                 if (::webView.isInitialized && webView.canGoBack()) {
@@ -362,56 +288,206 @@ class MainActivity : AppCompatActivity() {
         })
 
         registerNetworkCallback()
-        selectTab(activeTab, animate = false)
-        setTopBarCollapsed(topBarCollapsed)
         updateStatusLabel()
 
-        val deepLink = sanitizeIncomingIntentUrl(intent)
-        val restored = deepLink == null && savedInstanceState != null && webView.restoreState(savedInstanceState) != null
-        if (deepLink != null) {
-            loadNexusUrl(deepLink)
+        val deepLinkPath = extractDeepLinkPath(intent)
+        val restored = deepLinkPath == null && savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+        if (deepLinkPath != null) {
+            loadStartExperience(deepLinkPath)
         } else if (!restored) {
-            loadNexusUrl(saved.serverUrl)
+            loadStartExperience("/")
         } else {
-            lastLoadedUrl = webView.url ?: saved.serverUrl
+            lastLoadedUrl = webView.url ?: BUNDLED_START_URL
             syncKeepScreenOn(lastLoadedUrl)
         }
 
-        // Automatically check for newer signed NEXUS APK releases in the background
+        // Automatic background update check (tries configured server, falls back to public GitHub Releases)
         updateChecker.checkForUpdate(saved.serverUrl, manual = false)
     }
 
-    private fun setTopBarCollapsed(collapsed: Boolean) {
-        topBarCollapsed = collapsed
-        val hide = collapsed && activeTab == TAB_NEXUS
-        topBar.visibility = if (hide) View.GONE else View.VISIBLE
-        topDivider.visibility = if (hide) View.GONE else View.VISIBLE
-        expandBarPill.visibility = if (hide) View.VISIBLE else View.GONE
+    private fun showOrbSettings(open: Boolean) {
+        orbOverlayOpen = open
+        if (open) {
+            webContainer.visibility = View.GONE
+            orbScrollContainer.visibility = View.VISIBLE
+            updateStatusLabel()
+        } else {
+            orbScrollContainer.visibility = View.GONE
+            webContainer.visibility = View.VISIBLE
+        }
+        syncKeepScreenOn(if (::webView.isInitialized) webView.url else null)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val deepLink = sanitizeIncomingIntentUrl(intent)
-        if (deepLink != null && ::webView.isInitialized) {
-            selectTab(TAB_NEXUS)
-            loadNexusUrl(deepLink)
+        val deepLinkPath = extractDeepLinkPath(intent)
+        if (deepLinkPath != null && ::webView.isInitialized) {
+            showOrbSettings(false)
+            loadStartExperience(deepLinkPath)
         }
     }
 
-    private fun sanitizeIncomingIntentUrl(intent: Intent?): String? {
+    private fun extractDeepLinkPath(intent: Intent?): String? {
         val data = intent?.data ?: return null
         if (data.scheme?.lowercase() != "https") return null
         val allowedHost = runCatching { Uri.parse(prefs.load().serverUrl).host }.getOrNull()
         val host = data.host ?: return null
-        return if (host.equals(allowedHost, ignoreCase = true)) data.toString() else null
+        if (!host.equals(allowedHost, ignoreCase = true) && !host.equals(ASSET_HOST, ignoreCase = true)) {
+            return null
+        }
+        val path = data.encodedPath?.takeIf { it.startsWith("/") } ?: "/"
+        val query = data.encodedQuery?.let { "?$it" } ?: ""
+        return "$path$query"
+    }
+
+    private fun loadStartExperience(routePath: String = "/") {
+        isPageInErrorState = false
+        offlineCard.visibility = View.GONE
+        val cleanPath = if (routePath.startsWith("/")) routePath else "/$routePath"
+        if (hasBundledWebApp) {
+            val target = "https://$ASSET_HOST$cleanPath"
+            lastLoadedUrl = target
+            webView.loadUrl(target)
+        } else {
+            val remoteBase = prefs.load().serverUrl.trim().trimEnd('/')
+            val target = "$remoteBase$cleanPath"
+            lastLoadedUrl = target
+            webView.loadUrl(target)
+        }
+    }
+
+    private fun mimeTypeForPath(path: String): String {
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "html", "htm" -> "text/html"
+            "js", "mjs" -> "application/javascript"
+            "css" -> "text/css"
+            "json" -> "application/json"
+            "wasm" -> "application/wasm"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "ico" -> "image/x-icon"
+            "woff2" -> "font/woff2"
+            "woff" -> "font/woff"
+            "ttf" -> "font/ttf"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "ogg" -> "audio/ogg"
+            "txt" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun buildBundledIndexResponse(): WebResourceResponse? {
+        return try {
+            val rawHtml = assets.open("www/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val configuredBase = prefs.load().serverUrl.trim().trimEnd('/')
+            val injectScript = if (configuredBase.startsWith("https://")) {
+                val wsBase = configuredBase.replaceFirst(Regex("^https://"), "wss://")
+                "<script>window.__NEXUS_API_BASE__=${JSONObject.quote(configuredBase)};" +
+                    "window.__NEXUS_WS_BASE__=${JSONObject.quote(wsBase)};</script>"
+            } else {
+                ""
+            }
+            val patched = if (injectScript.isNotEmpty() && rawHtml.contains("</head>", ignoreCase = true)) {
+                rawHtml.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$injectScript</head>")
+            } else {
+                rawHtml
+            }
+            val bytes = patched.toByteArray(Charsets.UTF_8)
+            val headers = mapOf("Cache-Control" to "no-store")
+            WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, ByteArrayInputStream(bytes))
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private fun serveBundledAsset(uri: Uri): WebResourceResponse? {
+        val rawPath = uri.path ?: "/"
+        if (rawPath.contains("..") || rawPath.contains('\\')) {
+            return WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                403,
+                "Forbidden",
+                emptyMap(),
+                ByteArrayInputStream("Forbidden".toByteArray(Charsets.UTF_8))
+            )
+        }
+
+        val normalized = if (rawPath.isBlank() || rawPath == "/") "/index.html" else rawPath
+
+        // Serve Stockfish 17.1 WASM + JS from assets/brawl without duplicating the 7 MB file in the APK
+        if (normalized.startsWith("/stockfish/")) {
+            val filename = normalized.removePrefix("/stockfish/")
+            if (Regex("^[A-Za-z0-9._-]+$").matches(filename)) {
+                return try {
+                    val stream = assets.open("brawl/$filename")
+                    val mime = mimeTypeForPath(filename)
+                    val enc = if (mime.startsWith("text/") || mime == "application/javascript" || mime == "application/json") "UTF-8" else null
+                    val headers = mapOf(
+                        "Cache-Control" to "public, max-age=31536000, immutable",
+                        "Access-Control-Allow-Origin" to "*"
+                    )
+                    WebResourceResponse(mime, enc, 200, "OK", headers, stream)
+                } catch (_: IOException) {
+                    null
+                }
+            }
+        }
+
+        // Return clean JSON error if anything hits relative /api/* on the local asset origin
+        if (normalized.startsWith("/api/")) {
+            val body = """{"error":"Live NEXUS backend is currently unreachable."}""".toByteArray(Charsets.UTF_8)
+            return WebResourceResponse(
+                "application/json",
+                "UTF-8",
+                503,
+                "Service Unavailable",
+                emptyMap(),
+                ByteArrayInputStream(body)
+            )
+        }
+
+        val relAssetPath = normalized.trimStart('/')
+        if (relAssetPath == "index.html") {
+            return buildBundledIndexResponse()
+        }
+
+        // Try exact file inside assets/www/
+        try {
+            val stream = assets.open("www/$relAssetPath")
+            val mime = mimeTypeForPath(relAssetPath)
+            val enc = if (mime.startsWith("text/") || mime == "application/javascript" || mime == "application/json" || mime == "image/svg+xml") {
+                "UTF-8"
+            } else {
+                null
+            }
+            val cacheControl = if (normalized.startsWith("/assets/")) {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            }
+            return WebResourceResponse(mime, enc, 200, "OK", mapOf("Cache-Control" to cacheControl), stream)
+        } catch (_: IOException) {
+            // If path has no file extension, fall back to SPA index.html (e.g. /chess-void, /bots, /wallet)
+            val lastSeg = normalized.substringAfterLast('/')
+            if (!lastSeg.contains('.')) {
+                return buildBundledIndexResponse()
+            }
+            return null
+        }
     }
 
     private fun isDeviceOnline(): Boolean {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
         val active = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     private fun registerNetworkCallback() {
@@ -421,7 +497,7 @@ class MainActivity : AppCompatActivity() {
             cm.registerDefaultNetworkCallback(networkCallback)
             networkCallbackRegistered = true
         } catch (_: Exception) {
-            // Device may restrict default network callbacks in rare states
+            // Ignore in restricted states
         }
     }
 
@@ -439,11 +515,13 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(target: WebView) {
         target.apply {
-            setBackgroundColor(Color.rgb(6, 7, 16))
+            setBackgroundColor(Color.rgb(VOID_BG_RED, VOID_BG_GREEN, VOID_BG_BLUE))
             isVerticalScrollBarEnabled = true
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            addJavascriptInterface(NexusNativeBridge(), "NexusAndroid")
+
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -475,14 +553,14 @@ class MainActivity : AppCompatActivity() {
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
             setDownloadListener { url, _, _, _, _ ->
-                if (!url.isNullOrBlank() && prefs.isAllowedServerUrl(url)) {
+                if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (newProgress in 1..99) {
+                    if (newProgress in 1..99 && !hasBundledWebApp) {
                         webProgress.visibility = View.VISIBLE
                         webProgress.progress = newProgress
                     } else {
@@ -593,6 +671,19 @@ class MainActivity : AppCompatActivity() {
             }
 
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    if (hasBundledWebApp && uri.scheme.equals("https", ignoreCase = true) &&
+                        uri.host.equals(ASSET_HOST, ignoreCase = true)
+                    ) {
+                        return serveBundledAsset(uri)
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
                     syncKeepScreenOn(url)
@@ -617,11 +708,13 @@ class MainActivity : AppCompatActivity() {
                         runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                         return true
                     }
-                    val allowedHost = runCatching { Uri.parse(prefs.load().serverUrl).host }.getOrNull()
                     val targetHost = uri.host
+                    if (targetHost.equals(ASSET_HOST, ignoreCase = true)) {
+                        return false
+                    }
+                    val allowedHost = runCatching { Uri.parse(prefs.load().serverUrl).host }.getOrNull()
                     val isNexusOrAuth =
                         targetHost.equals(allowedHost, ignoreCase = true) ||
-                            targetHost?.endsWith(".run.app", ignoreCase = true) == true ||
                             targetHost?.endsWith("firebaseapp.com", ignoreCase = true) == true ||
                             targetHost?.endsWith("web.app", ignoreCase = true) == true ||
                             targetHost?.endsWith("googleapis.com", ignoreCase = true) == true ||
@@ -639,10 +732,15 @@ class MainActivity : AppCompatActivity() {
                     error: WebResourceError?
                 ) {
                     super.onReceivedError(view, request, error)
-                    if (request?.isForMainFrame == true) {
+                    val isAssetHost = request?.url?.host.equals(ASSET_HOST, ignoreCase = true)
+                    if (request?.isForMainFrame == true && !isAssetHost) {
+                        if (hasBundledWebApp) {
+                            loadStartExperience("/")
+                            return
+                        }
                         isPageInErrorState = true
                         offlineReasonText.text =
-                            "Could not reach NEXUS (${error?.description ?: "offline"}). We'll reconnect automatically when you're back online — or open the offline Floating Orb with local Stockfish 17.1."
+                            "Could not reach NEXUS (${error?.description ?: "offline"}). We'll reconnect automatically when you're back online."
                         offlineCard.visibility = View.VISIBLE
                     }
                 }
@@ -654,10 +752,15 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     super.onReceivedHttpError(view, request, errorResponse)
                     val code = errorResponse?.statusCode ?: return
-                    if (request?.isForMainFrame == true && code >= 500) {
+                    val isAssetHost = request?.url?.host.equals(ASSET_HOST, ignoreCase = true)
+                    if (request?.isForMainFrame == true && !isAssetHost && code >= 400) {
+                        if (hasBundledWebApp) {
+                            loadStartExperience("/")
+                            return
+                        }
                         isPageInErrorState = true
                         offlineReasonText.text =
-                            "NEXUS server returned HTTP $code. Tap Retry Connection or switch to the offline Floating Orb."
+                            "NEXUS server returned HTTP $code. Tap Retry Connection to try again."
                         offlineCard.visibility = View.VISIBLE
                     }
                 }
@@ -680,7 +783,7 @@ class MainActivity : AppCompatActivity() {
                         configureWebView(recreated)
                         webView = recreated
                         parent?.addView(recreated, index)
-                        loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
+                        loadStartExperience("/")
                     }
                     return true
                 }
@@ -688,13 +791,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildWebContainer(dp: Float, initialUrl: String): FrameLayout {
+    private fun buildWebContainer(dp: Float): FrameLayout {
+        val voidColor = Color.rgb(VOID_BG_RED, VOID_BG_GREEN, VOID_BG_BLUE)
         val container = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.rgb(6, 7, 16))
+            setBackgroundColor(voidColor)
         }
 
         webView = WebView(this).apply {
@@ -727,7 +831,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             visibility = View.GONE
-            setBackgroundColor(Color.rgb(6, 7, 16))
+            setBackgroundColor(voidColor)
             setPadding((24 * dp).toInt(), (32 * dp).toInt(), (24 * dp).toInt(), (32 * dp).toInt())
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -744,10 +848,7 @@ class MainActivity : AppCompatActivity() {
             addView(styledButton("Retry Connection", Color.rgb(109, 40, 217)) {
                 isPageInErrorState = false
                 offlineCard.visibility = View.GONE
-                loadNexusUrl(lastLoadedUrl.ifEmpty { initialUrl })
-            })
-            addView(styledButton("Open Floating Orb (Offline Engine)", Color.rgb(20, 24, 52)) {
-                selectTab(TAB_ORB)
+                loadStartExperience("/")
             })
         }
 
@@ -768,22 +869,27 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.rgb(6, 7, 16))
+            setBackgroundColor(Color.rgb(VOID_BG_RED, VOID_BG_GREEN, VOID_BG_BLUE))
             visibility = View.GONE
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((18 * dp).toInt(), (20 * dp).toInt(), (18 * dp).toInt(), (28 * dp).toInt())
+            setPadding((18 * dp).toInt(), (18 * dp).toInt(), (18 * dp).toInt(), (28 * dp).toInt())
         }
 
+        col.addView(styledButton("← Back to NEXUS", Color.rgb(20, 24, 52)) {
+            showOrbSettings(false)
+        })
+
         col.addView(TextView(this).apply {
-            text = "Floating BRAWL Logo"
+            text = "Floating BRAWL Orb"
             textSize = 22f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(Color.WHITE)
+            setPadding(0, (16 * dp).toInt(), 0, 0)
         })
         col.addView(TextView(this).apply {
-            text = "$botCount NEXUS Bots · Offline Stockfish 17.1 WASM + Kotlin Rules"
+            text = "$botCount NEXUS Bots · Offline Stockfish 17.1 WASM · v$appVersionLabel"
             textSize = 12f
             setTextColor(Color.rgb(125, 211, 252))
             setPadding(0, (4 * dp).toInt(), 0, (14 * dp).toInt())
@@ -801,28 +907,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         col.addView(statusText)
-
-        col.addView(TextView(this).apply {
-            text = "Permissions Needed (and Why):\n" +
-                "• Display Over Other Apps: Shows the draggable floating BRAWL orb above other Android apps even when NEXUS is minimized.\n" +
-                "• Notifications / Foreground Service: Keeps the floating orb responsive with quick Pause and Disable controls.\n" +
-                "• Screen Capture (optional): Requested only when you tap Activate Screen Vision — frames stay strictly on-device."
-            textSize = 11.5f
-            setLineSpacing(0f, 1.25f)
-            setTextColor(Color.rgb(203, 213, 225))
-            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = (12 * dp).toInt()
-            }
-            background = GradientDrawable().apply {
-                cornerRadius = 12 * dp
-                setColor(Color.rgb(11, 14, 28))
-                setStroke((1 * dp).toInt(), Color.argb(95, 56, 189, 248))
-            }
-        })
 
         consentBox = CheckBox(this).apply {
             text = "I consent to local Screen Vision capture and agree to use BRAWL only in permitted analysis boards, puzzles, studies, and bot games (no live competitive PvP)."
@@ -891,8 +975,15 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "BRAWL floating orb stopped cleanly."
         })
 
+        col.addView(styledButton("Check for App Update", Color.rgb(26, 36, 68)) {
+            persistInputs()
+            updateChecker.checkForUpdate(prefs.load().serverUrl, manual = true) { msg ->
+                statusText.text = msg
+            }
+        })
+
         col.addView(TextView(this).apply {
-            text = "NEXUS Platform & Engine Server URL (HTTPS required)"
+            text = "Optional Live Backend Server URL (HTTPS)"
             textSize = 11.5f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, (18 * dp).toInt(), 0, (6 * dp).toInt())
@@ -912,136 +1003,19 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(serverInput)
 
-        col.addView(styledButton("Save & Reload NEXUS", Color.rgb(24, 34, 62)) {
+        col.addView(styledButton("Save Server URL & Reload", Color.rgb(24, 34, 62)) {
             persistInputs()
-            val updated = prefs.load().serverUrl
-            loadNexusUrl(updated)
-            selectTab(TAB_NEXUS)
-        })
-
-        col.addView(styledButton("Check for App Update", Color.rgb(26, 36, 68)) {
-            persistInputs()
-            updateChecker.checkForUpdate(prefs.load().serverUrl, manual = true) { msg ->
-                statusText.text = msg
-            }
-        })
-
-        col.addView(TextView(this).apply {
-            text = "Battery & Privacy: Frames are analyzed locally on-device with Stockfish 17.1 WASM & Kotlin chess rules, and scanning automatically suspends whenever your screen turns off. If your phone aggressively stops background apps, allow unrestricted battery usage for NEXUS in Android App Info."
-            textSize = 11f
-            setLineSpacing(0f, 1.2f)
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, (14 * dp).toInt(), 0, 0)
+            loadStartExperience("/")
+            showOrbSettings(false)
         })
 
         scroll.addView(col)
         return scroll
     }
 
-    private fun buildTabButton(label: String, onClick: () -> Unit): Button {
-        val dp = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 11f
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setPadding((9 * dp).toInt(), 0, (9 * dp).toInt(), 0)
-            minimumHeight = (30 * dp).toInt()
-            minHeight = (30 * dp).toInt()
-            minimumWidth = 0
-            minWidth = 0
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                (30 * dp).toInt()
-            ).apply {
-                leftMargin = (5 * dp).toInt()
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun buildCompactIconButton(symbol: String, description: String, onClick: () -> Unit): Button {
-        val dp = resources.displayMetrics.density
-        return Button(this).apply {
-            text = symbol
-            contentDescription = description
-            isAllCaps = false
-            textSize = 12f
-            setTextColor(Color.rgb(203, 213, 225))
-            setPadding(0, 0, 0, 0)
-            minimumHeight = (30 * dp).toInt()
-            minHeight = (30 * dp).toInt()
-            minimumWidth = (30 * dp).toInt()
-            minWidth = (30 * dp).toInt()
-            background = GradientDrawable().apply {
-                cornerRadius = 8 * dp
-                setColor(Color.rgb(18, 22, 38))
-                setStroke((1 * dp).toInt(), Color.argb(70, 148, 163, 255))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                (30 * dp).toInt(),
-                (30 * dp).toInt()
-            ).apply {
-                leftMargin = (5 * dp).toInt()
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun selectTab(tab: Int, animate: Boolean = true) {
-        activeTab = tab
-        val dp = resources.displayMetrics.density
-        val isWeb = tab == TAB_NEXUS
-        val incoming = if (isWeb) webContainer else orbScrollContainer
-        val outgoing = if (isWeb) orbScrollContainer else webContainer
-
-        outgoing.visibility = View.GONE
-        incoming.visibility = View.VISIBLE
-        if (animate) {
-            incoming.alpha = 0.0f
-            incoming.animate().alpha(1.0f).setDuration(150L).start()
-        } else {
-            incoming.alpha = 1.0f
-        }
-
-        webTabButton.setTextColor(if (isWeb) Color.WHITE else Color.rgb(148, 163, 184))
-        webTabButton.background = GradientDrawable().apply {
-            cornerRadius = 8 * dp
-            setColor(if (isWeb) Color.rgb(109, 40, 217) else Color.rgb(18, 22, 38))
-            setStroke((1 * dp).toInt(), if (isWeb) Color.rgb(167, 139, 250) else Color.argb(70, 148, 163, 255))
-        }
-
-        orbTabButton.setTextColor(if (!isWeb) Color.WHITE else Color.rgb(148, 163, 184))
-        orbTabButton.background = GradientDrawable().apply {
-            cornerRadius = 8 * dp
-            setColor(if (!isWeb) Color.rgb(109, 40, 217) else Color.rgb(18, 22, 38))
-            setStroke((1 * dp).toInt(), if (!isWeb) Color.rgb(167, 139, 250) else Color.argb(70, 148, 163, 255))
-        }
-
-        setTopBarCollapsed(topBarCollapsed)
-        syncKeepScreenOn(if (::webView.isInitialized) webView.url else null)
-    }
-
-    private fun loadNexusUrl(rawUrl: String) {
-        val trimmed = rawUrl.trim().trimEnd('/')
-        val safeUrl = if (prefs.isAllowedServerUrl(trimmed)) trimmed else BrawlPrefs.DEFAULT_SERVER_URL
-        lastLoadedUrl = safeUrl
-        if (!isDeviceOnline()) {
-            isPageInErrorState = true
-            offlineReasonText.text =
-                "No internet connection detected. We'll reconnect automatically when you're back online — or use the offline Floating Orb with local Stockfish 17.1."
-            offlineCard.visibility = View.VISIBLE
-            return
-        }
-        isPageInErrorState = false
-        offlineCard.visibility = View.GONE
-        webView.loadUrl(safeUrl)
-    }
-
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putInt(STATE_ACTIVE_TAB, activeTab)
-        outState.putBoolean(STATE_BAR_COLLAPSED, topBarCollapsed)
+        outState.putBoolean(STATE_ORB_OPEN, orbOverlayOpen)
         if (::webView.isInitialized) {
             webView.saveState(outState)
         }
@@ -1087,6 +1061,7 @@ class MainActivity : AppCompatActivity() {
         fileChooserCallback = null
         unregisterNetworkCallback()
         if (::webView.isInitialized) {
+            runCatching { webView.removeJavascriptInterface("NexusAndroid") }
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.stopLoading()
             webView.destroy()
@@ -1133,10 +1108,11 @@ class MainActivity : AppCompatActivity() {
         val hasConsent = consentBox.isChecked
         val online = isDeviceOnline()
         statusText.text = buildString {
+            append("App Mode:           ${if (hasBundledWebApp) "Bundled NEXUS (1:1)" else "Remote Web"}\n")
+            append("Version:            v$appVersionLabel\n")
             append("Connection:         ${if (online) "ONLINE" else "OFFLINE"}\n")
             append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
-            append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}\n")
-            append("Offline Engine:     Stockfish WASM + Kotlin Core")
+            append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}")
         }
     }
 

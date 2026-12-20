@@ -10,3 +10,4 @@ coverage/
 *.keystore
 *.p12
 keystore.properties
+platforms/android/nexus-brawl/app/src/main/assets/www/

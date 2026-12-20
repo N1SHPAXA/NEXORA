@@ -4,8 +4,14 @@ on:
   push:
     branches: [main]
     paths:
+      - "src/**"
+      - "shared/**"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
       - "platforms/android/nexus-brawl/**"
-      - "public/stockfish/stockfish-17.1-lite-single-03e3232.*"
       - ".github/workflows/android-release.yml"
   workflow_dispatch:
     inputs:
@@ -112,6 +118,28 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build real NEXUS web app for Android bundle
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          WEB_DEST="$ANDROID_PROJECT_DIR/app/src/main/assets/www"
+          rm -rf "$WEB_DEST"
+          mkdir -p "$WEB_DEST"
+          cp -r dist/. "$WEB_DEST/"
+          # Avoid duplicating the 7 MB Stockfish WASM already synced into assets/brawl
+          rm -rf "$WEB_DEST/stockfish"
+          # Exclude any chat attachment media from the APK
+          rm -rf "$WEB_DEST/assets/aistudio"
+          echo "=== Bundled Web App Contents ==="
+          du -sh "$WEB_DEST"
+          ls -la "$WEB_DEST"
 
       - name: Sync offline Stockfish 17.1 WASM assets
         run: |
