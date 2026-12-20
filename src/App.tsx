@@ -208,6 +208,10 @@ function NexusChessVoidApp() {
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const brawlSettings = useBrawlSettings();
+  const isInsideAndroidApp = useMemo(
+    () => typeof navigator !== 'undefined' && navigator.userAgent.includes('NexusAndroidApp/'),
+    []
+  );
 
   const inChessWorld = CHESS_WORLD_VIEWS.has(view);
 
@@ -749,26 +753,29 @@ function NexusChessVoidApp() {
 
           {/* Right: Download NEXUS (Android only) + Brawl + Sound + AI Modal (in Chess World) + Wallet + Account */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleOpenDownloadPage}
-                onMouseEnter={() => arcadeAudio.playHover()}
-                title="Download NEXUS for Android (APK)"
-                aria-label="Download NEXUS for Android"
-                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all ${
-                  view === 'download'
-                    ? 'border-cyan-300 bg-gradient-to-r from-cyan-600 via-indigo-600 to-violet-600'
-                    : 'border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500'
-                }`}
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span>Download NEXUS</span>
-              </button>
-              <span className="hidden xl:inline text-[10px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap leading-none">
-                Android
-              </span>
-            </div>
+            {!isInsideAndroidApp && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleOpenDownloadPage}
+                  onMouseEnter={() => arcadeAudio.playHover()}
+                  title="Download NEXUS for Android (APK)"
+                  aria-label="Download NEXUS for Android"
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all ${
+                    view === 'download'
+                      ? 'border-cyan-300 bg-gradient-to-r from-cyan-600 via-indigo-600 to-violet-600'
+                      : 'border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500'
+                  }`}
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  <span className="sm:hidden">APK</span>
+                  <span className="hidden sm:inline">Download NEXUS</span>
+                </button>
+                <span className="hidden xl:inline text-[10px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap leading-none">
+                  Android
+                </span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -919,18 +926,23 @@ function NexusChessVoidApp() {
               <UserIcon className="h-4 w-4" />
               <span>Account</span>
             </button>
-            <button
-              type="button"
-              onClick={handleOpenDownloadPage}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
-                view === 'download'
-                  ? 'bg-gradient-to-r from-violet-600 to-cyan-600 text-white'
-                  : 'bg-[#101320] text-violet-200 border border-violet-400/35'
-              }`}
-            >
-              <Download className="h-4 w-4" />
-              <span>Android APK</span>
-            </button>
+            <div className="sm:hidden">
+              <SoundMixerPopover />
+            </div>
+            {!isInsideAndroidApp && (
+              <button
+                type="button"
+                onClick={handleOpenDownloadPage}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
+                  view === 'download'
+                    ? 'bg-gradient-to-r from-violet-600 to-cyan-600 text-white'
+                    : 'bg-[#101320] text-violet-200 border border-violet-400/35'
+                }`}
+              >
+                <Download className="h-4 w-4" />
+                <span>Android APK</span>
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -946,6 +958,7 @@ function NexusChessVoidApp() {
             onOpenFriends={() => navigate('friends')}
             onOpenAccount={() => navigate('profile')}
             onOpenDownload={handleOpenDownloadPage}
+            hideDownloadCta={isInsideAndroidApp}
           />
         )}
 
@@ -1327,14 +1340,16 @@ function NexusChessVoidApp() {
             {inChessWorld && <span className="font-mono text-[11px] text-violet-300">CHESS VOID</span>}
           </button>
           <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={handleOpenDownloadPage}
-              className="inline-flex items-center gap-1.5 font-semibold text-violet-300 hover:text-cyan-300 transition-colors"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download Android APK</span>
-            </button>
+            {!isInsideAndroidApp && (
+              <button
+                type="button"
+                onClick={handleOpenDownloadPage}
+                className="inline-flex items-center gap-1.5 font-semibold text-violet-300 hover:text-cyan-300 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download Android APK</span>
+              </button>
+            )}
             <p>
               {inChessWorld
                 ? 'NEXUS CHESS WORLD · CHESS VOID Arena · Stockfish 17.1 WASM'

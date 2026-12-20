@@ -35,8 +35,20 @@ class BrawlPrefs(context: Context) {
         private const val LEGACY_SERVER_URL = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app"
     }
 
+    private val isDebugBuild: Boolean =
+        (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
     private val prefs: SharedPreferences =
         context.getSharedPreferences("nexus_brawl_prefs_v2", Context.MODE_PRIVATE)
+
+    fun isAllowedServerUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("https://")) return true
+        if (!isDebugBuild) return false
+        return trimmed.startsWith("http://localhost") ||
+            trimmed.startsWith("http://127.0.0.1") ||
+            trimmed.startsWith("http://10.0.2.2")
+    }
 
     fun load(): BrawlState {
         val sideName = prefs.getString("whichPlay", WhichPlay.AUTO_SIDE.name) ?: WhichPlay.AUTO_SIDE.name
@@ -48,10 +60,7 @@ class BrawlPrefs(context: Context) {
                 prefs.edit().putString("serverUrl", DEFAULT_SERVER_URL).apply()
                 DEFAULT_SERVER_URL
             }
-            storedUrl.startsWith("https://") ||
-                storedUrl.startsWith("http://localhost") ||
-                storedUrl.startsWith("http://127.0.0.1") ||
-                storedUrl.startsWith("http://10.0.2.2") -> storedUrl
+            isAllowedServerUrl(storedUrl) -> storedUrl
             else -> DEFAULT_SERVER_URL
         }
         return BrawlState(

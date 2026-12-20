@@ -22,8 +22,12 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -42,6 +46,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -55,6 +60,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var consentBox: CheckBox
     private lateinit var statusText: TextView
 
+    private lateinit var topBar: LinearLayout
+    private lateinit var topDivider: View
+    private lateinit var expandBarPill: Button
     private lateinit var webTabButton: Button
     private lateinit var orbTabButton: Button
     private lateinit var webContainer: FrameLayout
@@ -65,19 +73,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlineReasonText: TextView
 
     private var activeTab: Int = TAB_NEXUS
+    private var topBarCollapsed: Boolean = false
     private var lastLoadedUrl: String = ""
     private var pendingScreenCaptureAfterNotif = false
     private var isPageInErrorState = false
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
+    private var appVersionLabel: String = "2.3.1"
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             runOnUiThread {
-                if (isPageInErrorState && !isFinishing && !isDestroyed && ::webView.isInitialized) {
+                if (isFinishing || isDestroyed || !::webView.isInitialized) return@runOnUiThread
+                if (isPageInErrorState) {
                     isPageInErrorState = false
                     offlineCard.visibility = View.GONE
                     loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
+                } else {
+                    // Notify the live web app so WebSocket multiplayer reconnects immediately
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new Event('online'));",
+                        null
+                    )
                 }
             }
         }
@@ -87,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_NEXUS = 0
         private const val TAB_ORB = 1
         private const val STATE_ACTIVE_TAB = "active_tab"
+        private const val STATE_BAR_COLLAPSED = "bar_collapsed"
     }
 
     private val overlayLauncher = registerForActivityResult(
@@ -103,6 +122,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        if (callback == null) return@registerForActivityResult
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            callback.onReceiveValue(uris)
+        } else {
+            callback.onReceiveValue(null)
+        }
+    }
+
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
@@ -114,9 +147,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resolveVersionName(): String {
+        return runCatching {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            pkgInfo.versionName ?: "2.3.1"
+        }.getOrDefault("2.3.1")
+    }
+
+    private fun isActiveMatchRoute(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val path = runCatching { Uri.parse(url).path ?: "" }.getOrDefault("").lowercase()
+        return path.startsWith("/chess-void") ||
+            path.startsWith("/play") ||
+            path.startsWith("/engine-brawl") ||
+            path.startsWith("/puzzles")
+    }
+
+    private fun syncKeepScreenOn(url: String?) {
+        if (activeTab == TAB_NEXUS && isActiveMatchRoute(url)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_NexusBrawl)
         super.onCreate(savedInstanceState)
+
+        appVersionLabel = resolveVersionName()
 
         // Keep dark system bar icons legible against the NEXUS void background
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -128,6 +192,7 @@ class MainActivity : AppCompatActivity() {
         val saved = prefs.load()
         val bots = BrawlChessCore.loadBotsFromAssets(this)
         activeTab = savedInstanceState?.getInt(STATE_ACTIVE_TAB, TAB_NEXUS) ?: TAB_NEXUS
+        topBarCollapsed = savedInstanceState?.getBoolean(STATE_BAR_COLLAPSED, false) ?: false
 
         val dp = resources.displayMetrics.density
 
@@ -151,18 +216,18 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // Compact mobile header + 2-tab switcher
-        val topBar = LinearLayout(this).apply {
+        // Slim native bar with instant toggle to full-screen mode so NEXUS gets max screen height
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.rgb(9, 11, 22))
-            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
         }
 
         val iconView = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt()).apply {
-                rightMargin = (8 * dp).toInt()
+            layoutParams = LinearLayout.LayoutParams((26 * dp).toInt(), (26 * dp).toInt()).apply {
+                rightMargin = (7 * dp).toInt()
             }
         }
         val brandCol = LinearLayout(this).apply {
@@ -171,27 +236,45 @@ class MainActivity : AppCompatActivity() {
         }
         brandCol.addView(TextView(this).apply {
             text = "NEXUS"
-            textSize = 15f
+            textSize = 13f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(Color.WHITE)
             maxLines = 1
         })
         brandCol.addView(TextView(this).apply {
-            text = "v2.3.0"
-            textSize = 10f
+            text = "v$appVersionLabel"
+            textSize = 9.5f
             setTextColor(Color.rgb(192, 132, 252))
             maxLines = 1
         })
 
         webTabButton = buildTabButton("NEXUS") { selectTab(TAB_NEXUS) }
-        orbTabButton = buildTabButton("Floating Orb") { selectTab(TAB_ORB) }
+        orbTabButton = buildTabButton("Orb") { selectTab(TAB_ORB) }
+        val reloadBtn = buildCompactIconButton("↻", "Reload NEXUS") {
+            if (activeTab != TAB_NEXUS) selectTab(TAB_NEXUS)
+            isPageInErrorState = false
+            offlineCard.visibility = View.GONE
+            if (::webView.isInitialized) {
+                val curUrl = webView.url
+                if (!curUrl.isNullOrBlank() && curUrl.startsWith("https://")) {
+                    webView.reload()
+                } else {
+                    loadNexusUrl(lastLoadedUrl.ifEmpty { prefs.load().serverUrl })
+                }
+            }
+        }
+        val hideBarBtn = buildCompactIconButton("▲", "Full screen") {
+            setTopBarCollapsed(true)
+        }
 
         topBar.addView(iconView)
         topBar.addView(brandCol)
         topBar.addView(webTabButton)
         topBar.addView(orbTabButton)
+        topBar.addView(reloadBtn)
+        topBar.addView(hideBarBtn)
 
-        val divider = View(this).apply {
+        topDivider = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (1 * dp).toInt().coerceAtLeast(1)
@@ -212,31 +295,73 @@ class MainActivity : AppCompatActivity() {
         // Tab 2: Native Floating Orb overlay & transparent permissions hub
         orbScrollContainer = buildOrbControlContainer(dp, saved.serverUrl, saved.screenVisionConsentAccepted, bots.size)
 
+        // Subtle pill to reveal the native bar whenever user collapses it for full-screen gameplay
+        expandBarPill = Button(this).apply {
+            text = "▾ Controls"
+            isAllCaps = false
+            textSize = 10f
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.rgb(226, 232, 240))
+            setPadding((10 * dp).toInt(), (2 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt())
+            minimumHeight = (24 * dp).toInt()
+            minHeight = (24 * dp).toInt()
+            minimumWidth = 0
+            minWidth = 0
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = 999f * dp
+                setColor(Color.argb(185, 11, 14, 28))
+                setStroke((1 * dp).toInt(), Color.argb(110, 168, 85, 247))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                (26 * dp).toInt(),
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                rightMargin = (10 * dp).toInt()
+                bottomMargin = (10 * dp).toInt()
+            }
+            setOnClickListener { setTopBarCollapsed(false) }
+        }
+
         contentFrame.addView(webContainer)
         contentFrame.addView(orbScrollContainer)
+        contentFrame.addView(expandBarPill)
 
         shell.addView(topBar)
-        shell.addView(divider)
+        shell.addView(topDivider)
         shell.addView(contentFrame)
         setContentView(shell)
 
-        // Back button navigates inside NEXUS WebView before exiting app
+        // Smart Back button: navigates WebView history, switches tabs, and protects active matches
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (activeTab == TAB_NEXUS && ::webView.isInitialized && webView.canGoBack()) {
-                    webView.goBack()
-                } else if (activeTab == TAB_ORB) {
+                if (activeTab == TAB_ORB) {
                     selectTab(TAB_NEXUS)
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
+                    return
                 }
+                if (::webView.isInitialized && webView.canGoBack()) {
+                    webView.goBack()
+                    return
+                }
+                if (::webView.isInitialized && isActiveMatchRoute(webView.url)) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Leave active match?")
+                        .setMessage("You are currently in a NEXUS match screen. Are you sure you want to exit the app?")
+                        .setPositiveButton("Exit") { _, _ -> finish() }
+                        .setNegativeButton("Stay", null)
+                        .show()
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
             }
         })
 
         registerNetworkCallback()
         selectTab(activeTab, animate = false)
+        setTopBarCollapsed(topBarCollapsed)
         updateStatusLabel()
 
         val deepLink = sanitizeIncomingIntentUrl(intent)
@@ -247,7 +372,16 @@ class MainActivity : AppCompatActivity() {
             loadNexusUrl(saved.serverUrl)
         } else {
             lastLoadedUrl = webView.url ?: saved.serverUrl
+            syncKeepScreenOn(lastLoadedUrl)
         }
+    }
+
+    private fun setTopBarCollapsed(collapsed: Boolean) {
+        topBarCollapsed = collapsed
+        val hide = collapsed && activeTab == TAB_NEXUS
+        topBar.visibility = if (hide) View.GONE else View.VISIBLE
+        topDivider.visibility = if (hide) View.GONE else View.VISIBLE
+        expandBarPill.visibility = if (hide) View.VISIBLE else View.GONE
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -266,14 +400,6 @@ class MainActivity : AppCompatActivity() {
         val allowedHost = runCatching { Uri.parse(prefs.load().serverUrl).host }.getOrNull()
         val host = data.host ?: return null
         return if (host.equals(allowedHost, ignoreCase = true)) data.toString() else null
-    }
-
-    private fun isSafeAppUrl(rawUrl: String): Boolean {
-        val trimmed = rawUrl.trim()
-        return trimmed.startsWith("https://") ||
-            trimmed.startsWith("http://localhost") ||
-            trimmed.startsWith("http://127.0.0.1") ||
-            trimmed.startsWith("http://10.0.2.2")
     }
 
     private fun isDeviceOnline(): Boolean {
@@ -327,8 +453,16 @@ class MainActivity : AppCompatActivity() {
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = false
                 allowContentAccess = false
+                @Suppress("DEPRECATION")
+                allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                allowUniversalAccessFromFileURLs = false
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = true
+                val baseUa = userAgentString ?: ""
+                if (!baseUa.contains("NexusAndroidApp/")) {
+                    userAgentString = "$baseUa NexusAndroidApp/$appVersionLabel".trim()
+                }
             }
 
             val cookieManager = CookieManager.getInstance()
@@ -336,7 +470,7 @@ class MainActivity : AppCompatActivity() {
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
             setDownloadListener { url, _, _, _, _ ->
-                if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                if (!url.isNullOrBlank() && prefs.isAllowedServerUrl(url)) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 }
             }
@@ -348,6 +482,79 @@ class MainActivity : AppCompatActivity() {
                         webProgress.progress = newProgress
                     } else {
                         webProgress.visibility = View.GONE
+                    }
+                }
+
+                override fun onJsAlert(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage(message ?: "")
+                        .setPositiveButton(android.R.string.ok) { _, _ -> result?.confirm() }
+                        .setOnCancelListener { result?.cancel() }
+                        .show()
+                    return true
+                }
+
+                override fun onJsConfirm(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage(message ?: "")
+                        .setPositiveButton(android.R.string.ok) { _, _ -> result?.confirm() }
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> result?.cancel() }
+                        .setOnCancelListener { result?.cancel() }
+                        .show()
+                    return true
+                }
+
+                override fun onJsPrompt(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    defaultValue: String?,
+                    result: JsPromptResult?
+                ): Boolean {
+                    val input = EditText(this@MainActivity).apply {
+                        setText(defaultValue ?: "")
+                    }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage(message ?: "")
+                        .setView(input)
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            result?.confirm(input.text.toString())
+                        }
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> result?.cancel() }
+                        .setOnCancelListener { result?.cancel() }
+                        .show()
+                    return true
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = filePathCallback
+                    return try {
+                        val intent = fileChooserParams?.createIntent()
+                            ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                        fileChooserLauncher.launch(intent)
+                        true
+                    } catch (_: Exception) {
+                        fileChooserCallback?.onReceiveValue(null)
+                        fileChooserCallback = null
+                        false
                     }
                 }
 
@@ -381,12 +588,18 @@ class MainActivity : AppCompatActivity() {
             }
 
             webViewClient = object : WebViewClient() {
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    syncKeepScreenOn(url)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     CookieManager.getInstance().flush()
                     if (!url.isNullOrBlank() && !isPageInErrorState && url.startsWith("https://")) {
                         lastLoadedUrl = url
                     }
+                    syncKeepScreenOn(url)
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -403,17 +616,14 @@ class MainActivity : AppCompatActivity() {
                     val targetHost = uri.host
                     val isNexusOrAuth =
                         targetHost.equals(allowedHost, ignoreCase = true) ||
-                            targetHost.equals("localhost", ignoreCase = true) ||
-                            targetHost.equals("10.0.2.2", ignoreCase = true) ||
                             targetHost?.endsWith(".run.app", ignoreCase = true) == true ||
                             targetHost?.endsWith("firebaseapp.com", ignoreCase = true) == true ||
                             targetHost?.endsWith("web.app", ignoreCase = true) == true ||
                             targetHost?.endsWith("googleapis.com", ignoreCase = true) == true ||
                             targetHost?.endsWith("googleusercontent.com", ignoreCase = true) == true
-                    if (isNexusOrAuth) {
+                    if (isNexusOrAuth && prefs.isAllowedServerUrl(uri.toString())) {
                         return false
                     }
-                    // Open unknown external links safely in the device browser
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     return true
                 }
@@ -721,18 +931,46 @@ class MainActivity : AppCompatActivity() {
         return Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 11.5f
+            textSize = 11f
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
-            minimumHeight = (34 * dp).toInt()
-            minHeight = (34 * dp).toInt()
+            setPadding((9 * dp).toInt(), 0, (9 * dp).toInt(), 0)
+            minimumHeight = (30 * dp).toInt()
+            minHeight = (30 * dp).toInt()
             minimumWidth = 0
             minWidth = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                (34 * dp).toInt()
+                (30 * dp).toInt()
             ).apply {
-                leftMargin = (6 * dp).toInt()
+                leftMargin = (5 * dp).toInt()
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun buildCompactIconButton(symbol: String, description: String, onClick: () -> Unit): Button {
+        val dp = resources.displayMetrics.density
+        return Button(this).apply {
+            text = symbol
+            contentDescription = description
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.rgb(203, 213, 225))
+            setPadding(0, 0, 0, 0)
+            minimumHeight = (30 * dp).toInt()
+            minHeight = (30 * dp).toInt()
+            minimumWidth = (30 * dp).toInt()
+            minWidth = (30 * dp).toInt()
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(Color.rgb(18, 22, 38))
+                setStroke((1 * dp).toInt(), Color.argb(70, 148, 163, 255))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                (30 * dp).toInt(),
+                (30 * dp).toInt()
+            ).apply {
+                leftMargin = (5 * dp).toInt()
             }
             setOnClickListener { onClick() }
         }
@@ -749,29 +987,32 @@ class MainActivity : AppCompatActivity() {
         incoming.visibility = View.VISIBLE
         if (animate) {
             incoming.alpha = 0.0f
-            incoming.animate().alpha(1.0f).setDuration(160L).start()
+            incoming.animate().alpha(1.0f).setDuration(150L).start()
         } else {
             incoming.alpha = 1.0f
         }
 
         webTabButton.setTextColor(if (isWeb) Color.WHITE else Color.rgb(148, 163, 184))
         webTabButton.background = GradientDrawable().apply {
-            cornerRadius = 10 * dp
+            cornerRadius = 8 * dp
             setColor(if (isWeb) Color.rgb(109, 40, 217) else Color.rgb(18, 22, 38))
             setStroke((1 * dp).toInt(), if (isWeb) Color.rgb(167, 139, 250) else Color.argb(70, 148, 163, 255))
         }
 
         orbTabButton.setTextColor(if (!isWeb) Color.WHITE else Color.rgb(148, 163, 184))
         orbTabButton.background = GradientDrawable().apply {
-            cornerRadius = 10 * dp
+            cornerRadius = 8 * dp
             setColor(if (!isWeb) Color.rgb(109, 40, 217) else Color.rgb(18, 22, 38))
             setStroke((1 * dp).toInt(), if (!isWeb) Color.rgb(167, 139, 250) else Color.argb(70, 148, 163, 255))
         }
+
+        setTopBarCollapsed(topBarCollapsed)
+        syncKeepScreenOn(if (::webView.isInitialized) webView.url else null)
     }
 
     private fun loadNexusUrl(rawUrl: String) {
         val trimmed = rawUrl.trim().trimEnd('/')
-        val safeUrl = if (isSafeAppUrl(trimmed)) trimmed else BrawlPrefs.DEFAULT_SERVER_URL
+        val safeUrl = if (prefs.isAllowedServerUrl(trimmed)) trimmed else BrawlPrefs.DEFAULT_SERVER_URL
         lastLoadedUrl = safeUrl
         if (!isDeviceOnline()) {
             isPageInErrorState = true
@@ -788,6 +1029,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_ACTIVE_TAB, activeTab)
+        outState.putBoolean(STATE_BAR_COLLAPSED, topBarCollapsed)
         if (::webView.isInitialized) {
             webView.saveState(outState)
         }
@@ -797,6 +1039,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (::webView.isInitialized) {
             webView.onResume()
+            webView.evaluateJavascript("window.dispatchEvent(new Event('online'));", null)
         }
         updateStatusLabel()
     }
@@ -809,6 +1052,11 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        CookieManager.getInstance().flush()
+        super.onStop()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && ::webView.isInitialized) {
@@ -817,6 +1065,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         unregisterNetworkCallback()
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)
@@ -837,7 +1087,7 @@ class MainActivity : AppCompatActivity() {
     private fun persistInputs() {
         val url = serverInput.text.toString().trim().trimEnd('/')
         val cur = prefs.load()
-        val safeUrl = if (isSafeAppUrl(url)) url else cur.serverUrl
+        val safeUrl = if (prefs.isAllowedServerUrl(url)) url else cur.serverUrl
         prefs.save(
             cur.copy(
                 serverUrl = safeUrl,

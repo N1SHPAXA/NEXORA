@@ -14,6 +14,7 @@ interface Props {
   onOpenFriends: () => void;
   onOpenAccount: () => void;
   onOpenDownload: () => void;
+  hideDownloadCta?: boolean;
 }
 
 export function NexusLandingView({
@@ -24,6 +25,7 @@ export function NexusLandingView({
   onOpenFriends,
   onOpenAccount,
   onOpenDownload,
+  hideDownloadCta = false,
 }: Props) {
   const heroRef = useRef<HTMLElement | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -133,18 +135,20 @@ export function NexusLandingView({
                 <ArrowRight className="h-4 w-4" />
               </a>
 
-              <button
-                type="button"
-                onClick={() => {
-                  arcadeAudio.playClick();
-                  onOpenDownload();
-                }}
-                onMouseEnter={() => arcadeAudio.playHover()}
-                className="inline-flex items-center gap-2 rounded-xl border border-violet-300/40 bg-[#101320]/90 hover:border-cyan-400/60 hover:bg-[#171C30] px-5 py-3.5 text-sm font-bold text-white whitespace-nowrap"
-              >
-                <Download className="h-4 w-4 text-violet-300" />
-                <span>Download NEXUS for Android</span>
-              </button>
+              {!hideDownloadCta && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    arcadeAudio.playClick();
+                    onOpenDownload();
+                  }}
+                  onMouseEnter={() => arcadeAudio.playHover()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-violet-300/40 bg-[#101320]/90 hover:border-cyan-400/60 hover:bg-[#171C30] px-5 py-3.5 text-sm font-bold text-white whitespace-nowrap"
+                >
+                  <Download className="h-4 w-4 text-violet-300" />
+                  <span>Download NEXUS for Android</span>
+                </button>
+              )}
 
               {!user && (
                 <button

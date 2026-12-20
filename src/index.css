@@ -20,6 +20,8 @@
       radial-gradient(ellipse 42% 32% at 92% 18%, rgba(168, 85, 247, 0.08), transparent 70%);
     color: #F3F5F9;
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, .font-display {

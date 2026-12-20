@@ -108,6 +108,24 @@ class NexusMultiplayerClient {
   private noticeListeners = new Set<NoticeListener>();
   private lastReconnectInfo: StoredReconnectInfo | null = loadStoredReconnect();
   private manualClose = false;
+  private lifecycleBound = false;
+
+  private bindLifecycleListeners() {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+    const handleResumeOrOnline = () => {
+      if (this.manualClose) return;
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+        this.connect(false);
+      }
+    };
+    window.addEventListener('online', handleResumeOrOnline);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        handleResumeOrOnline();
+      }
+    });
+  }
 
   private snapshot: NexusHubSnapshot = {
     connectionStatus: 'disconnected',
@@ -173,6 +191,7 @@ class NexusMultiplayerClient {
 
   public connect(forceReconnect = false) {
     if (typeof window === 'undefined') return;
+    this.bindLifecycleListeners();
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       if (!forceReconnect) return;
       this.manualClose = true;
@@ -318,6 +337,13 @@ class NexusMultiplayerClient {
         this.snapshot.lastError = errMsg;
         this.emitNotice('error', errMsg);
         this.emit();
+      }
+    };
+
+    ws.onerror = () => {
+      if (this.manualClose) return;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
       }
     };
 
