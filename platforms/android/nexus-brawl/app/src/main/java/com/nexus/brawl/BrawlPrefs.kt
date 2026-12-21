@@ -40,8 +40,9 @@ data class BrawlState(
 class BrawlPrefs(context: Context) {
     companion object {
         const val DEFAULT_SESSION_ID = "nexus-brawl-primary"
-        const val DEFAULT_SERVER_URL = "https://ais-pre-b3vhk4spsnmyljhdjzs6f7-847575034983.asia-east1.run.app"
+        const val DEFAULT_SERVER_URL = "https://ais-pre-5lnv5cuj6wucfmrebvbon2-406899946833.asia-northeast1.run.app"
         private const val LEGACY_SERVER_URL = "https://ais-pre-w5j5bcq4eeiqppttw2g3jo-847575034983.asia-east1.run.app"
+        private const val PREV_LEGACY_SERVER_URL = "https://ais-pre-b3vhk4spsnmyljhdjzs6f7-847575034983.asia-east1.run.app"
 
         const val MIN_RESPONSE_DELAY_MS = 250L
         const val MAX_RESPONSE_DELAY_MS = 3000L
@@ -90,7 +91,8 @@ class BrawlPrefs(context: Context) {
         val storedUrl = prefs.getString("serverUrl", DEFAULT_SERVER_URL)?.trim()?.trimEnd('/')
         val resolvedUrl = when {
             storedUrl.isNullOrBlank() -> DEFAULT_SERVER_URL
-            storedUrl.equals(LEGACY_SERVER_URL, ignoreCase = true) -> {
+            storedUrl.equals(LEGACY_SERVER_URL, ignoreCase = true) ||
+                storedUrl.equals(PREV_LEGACY_SERVER_URL, ignoreCase = true) -> {
                 prefs.edit().putString("serverUrl", DEFAULT_SERVER_URL).apply()
                 DEFAULT_SERVER_URL
             }

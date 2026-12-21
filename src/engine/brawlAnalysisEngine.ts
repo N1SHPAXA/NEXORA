@@ -258,70 +258,13 @@ interface ParsedPvCandidate {
   pv: string[];
 }
 
-function scoreCandidateForPersonality(
-  state: ChessState,
-  cand: ParsedPvCandidate,
-  topCand: ParsedPvCandidate,
-  personality: BrawlPersonality
-): number {
-  const mv = parseUciMove(state, cand.uci);
-  if (!mv) return -1e9;
-
-  // Reject clear tactical blunders (>95cp worse than best engine move)
-  const myCp = cand.mateIn ? (cand.mateIn > 0 ? 10000 : -10000) : cand.scoreCp ?? 0;
-  const topCp = topCand.mateIn ? (topCand.mateIn > 0 ? 10000 : -10000) : topCand.scoreCp ?? 0;
-  const sideSign = state.turn === 'w' ? 1 : -1;
-  const cpLoss = (topCp - myCp) * sideSign;
-  if (cpLoss > 95) return -1e6 + myCp * sideSign;
-
-  let score = myCp * sideSign;
-  const after = applyMove(state, mv);
-  const opp = state.turn === 'w' ? 'b' : 'w';
-  const piece = state.board[mv.fr][mv.fc];
-  const captured = mv.enPassant ? 'p' : state.board[mv.tr][mv.tc]?.type || null;
-  const givesCheck = isInCheck(after.board, opp);
-
-  switch (personality) {
-    case 'aggressive':
-      if (givesCheck) score += 48;
-      if (captured) score += 28;
-      if (piece && piece.type !== 'k' && ((state.turn === 'w' && mv.tr < 4) || (state.turn === 'b' && mv.tr > 3))) {
-        score += 22;
-      }
-      break;
-    case 'defensive':
-      if (mv.castle) score += 55;
-      if (captured && cpLoss <= 25) score += 18;
-      if (piece?.type === 'p' && (mv.tc <= 2 || mv.tc >= 5)) score += 12;
-      break;
-    case 'positional':
-      if (mv.tr >= 2 && mv.tr <= 5 && mv.tc >= 2 && mv.tc <= 5) score += 26;
-      if (piece && (piece.type === 'n' || piece.type === 'b')) score += 14;
-      if (mv.castle) score += 20;
-      break;
-    case 'tactical':
-      if (givesCheck) score += 40;
-      if (captured) score += 36;
-      if (mv.promo) score += 60;
-      break;
-    case 'endgame_specialist':
-      if (piece?.type === 'k' && mv.tr >= 2 && mv.tr <= 5 && mv.tc >= 2 && mv.tc <= 5) score += 38;
-      if (piece?.type === 'p') score += 22;
-      if (mv.promo) score += 75;
-      break;
-    case 'balanced':
-    default:
-      break;
-  }
-  return score;
-}
-
 class BrawlAnalysisEngine {
   private worker: Worker | null = null;
   private ready = false;
   private readyResolvers: Array<() => void> = [];
   private needsFlush = false;
   private lastOptionsSignature: string | null = null;
+  private lastStrengthSignature: string | null = null;
   private initPromise: Promise<void> | null = null;
   private currentEpoch = 0;
   private activeJob: {
@@ -398,7 +341,7 @@ class BrawlAnalysisEngine {
             this.terminate();
             reject(new Error('Analysis worker timed out'));
           }
-        }, 12_000);
+        }, 15_000);
 
         w.onmessage = (evt: MessageEvent) => {
           const line = typeof evt.data === 'string' ? evt.data.trim() : '';
@@ -625,6 +568,7 @@ class BrawlAnalysisEngine {
     this.readyResolvers = [];
     this.needsFlush = false;
     this.lastOptionsSignature = null;
+    this.lastStrengthSignature = null;
     this.initPromise = null;
     if (this.worker) {
       try {
@@ -699,8 +643,9 @@ class BrawlAnalysisEngine {
     this.cancelCurrent();
     const epoch = this.currentEpoch;
 
-    // Route ∞ INFINIT to multithreaded server Big-NNUE core (fallback to local WASM if unavailable)
-    if (isInfinitBot(bot) && !params.eloOverride) {
+    // Route ∞ INFINIT to multithreaded server Big-NNUE core when online (fallback to local WASM if unavailable)
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (isInfinitBot(bot) && !params.eloOverride && isOnline) {
       const ctrl = new AbortController();
       this.serverAbort = ctrl;
       const timeoutMs = Math.max(850, Math.min(16000, budget.targetBudgetMs + 900));
@@ -767,7 +712,7 @@ class BrawlAnalysisEngine {
       await Promise.race([
         this.ensureWorker(),
         new Promise<never>((_, rej) =>
-          window.setTimeout(() => rej(new Error('Worker boot exceeded time budget')), Math.max(6000, budget.targetBudgetMs))
+          window.setTimeout(() => rej(new Error('Worker boot exceeded time budget')), Math.max(15000, budget.targetBudgetMs))
         ),
       ]);
     } catch {
@@ -777,7 +722,7 @@ class BrawlAnalysisEngine {
     if (this.currentEpoch !== epoch || !this.worker) return null;
 
     if (this.needsFlush) {
-      const synced = await this.waitReady(1200);
+      const synced = await this.waitReady(2800);
       if (!synced) {
         this.terminate();
         try {
@@ -796,17 +741,37 @@ class BrawlAnalysisEngine {
     const skillLevel = params.eloOverride
       ? Math.max(0, Math.min(20, Math.round(((effectiveElo - 400) / 3100) * 20)))
       : bot.skillLevel;
-    const blunderRate = params.eloOverride
-      ? effectiveElo < 1320
-        ? Math.max(0, ((1320 - effectiveElo) / 920) * 0.4)
-        : 0
-      : bot.blunderRate;
-
     const botDepthCap =
       !isFullStrength && bot.maxDepth > 0
         ? Math.max(1, Math.min(budget.maxDepth, bot.maxDepth))
         : budget.maxDepth;
     const multiPv = 1;
+    const useLimit = !isFullStrength && effectiveElo >= 1320 && effectiveElo <= 2850;
+    const clampedElo = Math.max(1320, Math.min(3190, Math.round(effectiveElo)));
+    const strengthSig = `${skillLevel}|${useLimit}|${useLimit ? clampedElo : 0}`;
+    const optSig = `${strengthSig}|${multiPv}`;
+
+    if (optSig !== this.lastOptionsSignature) {
+      w.postMessage(`setoption name Skill Level value ${skillLevel}`);
+      if (useLimit) {
+        w.postMessage('setoption name UCI_LimitStrength value true');
+        w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
+      } else {
+        w.postMessage('setoption name UCI_LimitStrength value false');
+      }
+      w.postMessage(`setoption name MultiPV value ${multiPv}`);
+      if (strengthSig !== this.lastStrengthSignature) {
+        w.postMessage('ucinewgame');
+        this.lastStrengthSignature = strengthSig;
+      }
+      const synced = await this.waitReady(3000);
+      if (!synced) {
+        this.terminate();
+        return null;
+      }
+      this.lastOptionsSignature = optSig;
+      if (this.currentEpoch !== epoch || !this.worker) return null;
+    }
 
     const result = await new Promise<{
       bestUci: string | null;
@@ -870,57 +835,16 @@ class BrawlAnalysisEngine {
         resolve,
       };
 
-      const useLimit = !isFullStrength && effectiveElo >= 1320 && effectiveElo <= 2850;
-      const clampedElo = Math.max(1320, Math.min(3190, Math.round(effectiveElo)));
-      const optSig = `${skillLevel}|${useLimit}|${useLimit ? clampedElo : 0}|${multiPv}`;
-      if (optSig !== this.lastOptionsSignature) {
-        w.postMessage(`setoption name Skill Level value ${skillLevel}`);
-        if (useLimit) {
-          w.postMessage('setoption name UCI_LimitStrength value true');
-          w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
-        } else {
-          w.postMessage('setoption name UCI_LimitStrength value false');
-        }
-        w.postMessage(`setoption name MultiPV value ${multiPv}`);
-        this.lastOptionsSignature = optSig;
-      }
       w.postMessage(`position fen ${params.fen}`);
       w.postMessage(`go depth ${botDepthCap} movetime ${budget.engineThinkMs}`);
     });
 
     if (!result || this.currentEpoch !== epoch) return null;
 
-    let chosenUci = result.bestUci;
-    let chosenScore = result.scoreCp;
-    let chosenMate = result.mateIn;
-    let chosenPvUci = result.pvUci;
-
-    if (blunderRate > 0.08 && result.lines.length > 1 && Math.random() < blunderRate) {
-      const alt = result.lines[Math.min(result.lines.length - 1, Math.random() < 0.6 ? 1 : 2)];
-      if (alt?.uci) {
-        chosenUci = alt.uci;
-        chosenScore = alt.scoreCp;
-        chosenMate = alt.mateIn;
-        chosenPvUci = alt.pv;
-      }
-    } else if (personality !== 'balanced' && result.lines.length > 1) {
-      const top = result.lines[0];
-      let bestPersonalityCand = top;
-      let bestPersonalityScore = -1e12;
-      for (const cand of result.lines) {
-        const s = scoreCandidateForPersonality(state, cand, top, personality);
-        if (s > bestPersonalityScore) {
-          bestPersonalityScore = s;
-          bestPersonalityCand = cand;
-        }
-      }
-      if (bestPersonalityCand?.uci) {
-        chosenUci = bestPersonalityCand.uci;
-        chosenScore = bestPersonalityCand.scoreCp;
-        chosenMate = bestPersonalityCand.mateIn;
-        chosenPvUci = bestPersonalityCand.pv;
-      }
-    }
+    const chosenUci = result.bestUci;
+    const chosenScore = result.scoreCp;
+    const chosenMate = result.mateIn;
+    const chosenPvUci = result.pvUci;
 
     const suggestion = chosenUci
       ? this.buildSuggestionObject({

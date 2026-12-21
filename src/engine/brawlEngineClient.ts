@@ -51,6 +51,7 @@ class IndependentStockfishWorkerSlot {
   private consecutiveFailures = 0;
   private needsFlush = false;
   private lastOptionsSignature: string | null = null;
+  private lastStrengthSignature: string | null = null;
 
   public prewarm(): void {
     void this.ensureWorker().catch(() => {});
@@ -148,7 +149,7 @@ class IndependentStockfishWorkerSlot {
     return this.initPromise;
   }
 
-  private waitReady(timeoutMs = 1500): Promise<boolean> {
+  private waitReady(timeoutMs = 2800): Promise<boolean> {
     if (!this.worker) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       let done = false;
@@ -292,6 +293,7 @@ class IndependentStockfishWorkerSlot {
     this.readyResolvers = [];
     this.needsFlush = false;
     this.lastOptionsSignature = null;
+    this.lastStrengthSignature = null;
     if (this.activeJob) {
       const pending = this.activeJob;
       this.activeJob = null;
@@ -359,7 +361,7 @@ class IndependentStockfishWorkerSlot {
 
       // Ensure any prior 'stop' bestmove has flushed cleanly before starting new position/go
       if (this.needsFlush) {
-        const synced = await this.waitReady(1200);
+        const synced = await this.waitReady(2800);
         if (!synced) {
           this.resetWorker();
           await this.ensureWorker();
@@ -374,7 +376,8 @@ class IndependentStockfishWorkerSlot {
       const multiPv = Math.max(1, Math.min(4, params.multiPv ?? 1));
       const skillLevel = Math.max(0, Math.min(20, params.skillLevel));
       const uciElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
-      const optionsSignature = `${multiPv}|${skillLevel}|${params.limitStrength}|${params.limitStrength ? uciElo : 0}`;
+      const strengthSignature = `${skillLevel}|${params.limitStrength}|${params.limitStrength ? uciElo : 0}`;
+      const optionsSignature = `${multiPv}|${strengthSignature}`;
       if (optionsSignature !== this.lastOptionsSignature) {
         w.postMessage(`setoption name MultiPV value ${multiPv}`);
         w.postMessage(`setoption name Skill Level value ${skillLevel}`);
@@ -382,7 +385,11 @@ class IndependentStockfishWorkerSlot {
         if (params.limitStrength) {
           w.postMessage(`setoption name UCI_Elo value ${uciElo}`);
         }
-        const ok = await this.waitReady(1500);
+        if (strengthSignature !== this.lastStrengthSignature) {
+          w.postMessage('ucinewgame');
+          this.lastStrengthSignature = strengthSignature;
+        }
+        const ok = await this.waitReady(2800);
         if (!ok) {
           this.resetWorker();
           throw new Error('Stockfish worker stalled while configuring options');

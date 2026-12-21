@@ -71,13 +71,14 @@
             }
             handleEngineLine(line);
           };
-          sfWorker.onerror = function () {
+          sfWorker.onerror = function (err) {
             if (currentJob) {
               var reqId = currentJob.requestId;
               clearTimeout(currentJob.timerId);
               if (currentJob.readyTimerId) clearTimeout(currentJob.readyTimerId);
               currentJob = null;
-              emitResult(reqId, { valid: false, fallbackNeeded: true, error: 'Stockfish WASM worker error' });
+              var msg = (err && err.message) ? String(err.message) : 'Stockfish WASM worker error';
+              emitResult(reqId, { valid: false, fallbackNeeded: true, error: msg });
             }
             if (typeof window.suspendEngine === 'function') {
               window.suspendEngine();
@@ -195,13 +196,10 @@
         });
 
         var chosen = candidates[0] || null;
-        if (job.botSpec.blunderRate > 0.08 && candidates.length > 1 && Math.random() < job.botSpec.blunderRate) {
-          chosen = candidates[Math.min(candidates.length - 1, Math.random() < 0.6 ? 1 : 2)];
-        }
         var uci = (chosen && chosen.uci) || bestMoveRaw || '';
         var mv = uci ? core.parseUciMove(job.state, uci) : null;
         if (!mv) {
-          emitResult(job.requestId, { valid: false, fallbackNeeded: true });
+          emitResult(job.requestId, { valid: false, fallbackNeeded: true, error: 'No legal move returned by Stockfish WASM' });
           return;
         }
         var nextState = core.applyMove(job.state, mv);
@@ -250,12 +248,12 @@
 
         var botSpec = core.getOfficialBotSpecById(params.botId);
         var personality = params.personality || core.mapBotStyleToPersonality(botSpec.style);
-        var multiPv = Math.max(1, Math.min(3, params.multiPv || 3, legal.length));
+        var multiPv = Math.max(1, Math.min(3, params.multiPv || 1, legal.length));
         var budgetMs = Math.max(250, Math.min(15000, params.movetimeMs || botSpec.moveTimeMs || 1000));
 
         ensureWorker(function (ok) {
           if (!ok || !sfWorker) {
-            emitResult(requestId, { valid: false, fallbackNeeded: true });
+            emitResult(requestId, { valid: false, fallbackNeeded: true, error: 'Stockfish WASM failed to initialize' });
             return;
           }
 
@@ -269,6 +267,7 @@
           var isFull = Boolean(botSpec.isInfinit || botSpec.rating >= 3000);
           var skill = Math.max(0, Math.min(20, botSpec.skillLevel));
           var limitElo = !isFull && botSpec.rating >= 1320 && botSpec.rating <= 2950 ? botSpec.limitStrengthElo : null;
+          var strengthChanged = skill !== configuredSkill || limitElo !== configuredLimitElo;
 
           if (multiPv !== configuredMultiPv) {
             sfWorker.postMessage('setoption name MultiPV value ' + multiPv);
@@ -286,6 +285,9 @@
               sfWorker.postMessage('setoption name UCI_LimitStrength value false');
             }
             configuredLimitElo = limitElo;
+          }
+          if (strengthChanged) {
+            sfWorker.postMessage('ucinewgame');
           }
 
           var job = {
@@ -323,7 +325,7 @@
               window.suspendEngine();
               emitResult(requestId, { valid: false, fallbackNeeded: true, error: 'Engine sync timeout' });
             }
-          }, 2500);
+          }, 8000);
 
           job.waitingReady = function () {
             var depthCap = isFull || botSpec.maxDepth === 0 ? 22 : Math.max(1, botSpec.maxDepth);

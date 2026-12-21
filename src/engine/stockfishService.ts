@@ -61,6 +61,7 @@ class StockfishService {
   private consecutiveFailures = 0;
   private needsFlush = false;
   private lastOptionsSignature: string | null = null;
+  private lastStrengthSignature: string | null = null;
   private searchEpoch = 0;
 
   private resetWorker() {
@@ -76,6 +77,7 @@ class StockfishService {
     this.readyResolvers = [];
     this.needsFlush = false;
     this.lastOptionsSignature = null;
+    this.lastStrengthSignature = null;
     if (this.activeJob) {
       const pending = this.activeJob;
       this.activeJob = null;
@@ -170,7 +172,7 @@ class StockfishService {
     return this.initPromise;
   }
 
-  private waitReady(timeoutMs = 1800): Promise<boolean> {
+  private waitReady(timeoutMs = 2800): Promise<boolean> {
     if (!this.worker) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       let done = false;
@@ -311,7 +313,7 @@ class StockfishService {
 
     // Flush any prior cancelled/timed-out search cleanly so stale bestmove never leaks into this position
     if (this.needsFlush) {
-      const synced = await this.waitReady(1200);
+      const synced = await this.waitReady(2800);
       if (!synced) {
         this.resetWorker();
         await this.ensureWorker();
@@ -329,7 +331,8 @@ class StockfishService {
     const multiPv = Math.max(1, Math.min(6, params.multiPv));
     const skillLevel = Math.max(0, Math.min(20, params.skillLevel));
     const clampedElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
-    const optionsSig = `${multiPv}|${skillLevel}|${params.limitStrength}|${params.limitStrength ? clampedElo : 0}`;
+    const strengthSig = `${skillLevel}|${params.limitStrength}|${params.limitStrength ? clampedElo : 0}`;
+    const optionsSig = `${multiPv}|${strengthSig}`;
     if (optionsSig !== this.lastOptionsSignature) {
       w.postMessage(`setoption name MultiPV value ${multiPv}`);
       w.postMessage(`setoption name Skill Level value ${skillLevel}`);
@@ -337,7 +340,11 @@ class StockfishService {
       if (params.limitStrength) {
         w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
       }
-      const readyOk = await this.waitReady(1800);
+      if (strengthSig !== this.lastStrengthSignature) {
+        w.postMessage('ucinewgame');
+        this.lastStrengthSignature = strengthSig;
+      }
+      const readyOk = await this.waitReady(2800);
       if (!readyOk) {
         this.resetWorker();
         throw new Error('Stockfish worker became unresponsive while applying options');
@@ -912,6 +919,9 @@ class StockfishService {
 
     const promise = (async (): Promise<InfinitSearchSnapshot> => {
       try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new Error('Offline — using local Stockfish 17.1 WASM');
+        }
         const res = await fetch(resolveApiUrl('/api/chess/infinit/stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

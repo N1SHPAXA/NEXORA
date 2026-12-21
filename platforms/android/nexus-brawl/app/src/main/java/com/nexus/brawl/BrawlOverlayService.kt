@@ -137,10 +137,17 @@ class BrawlOverlayService : Service() {
                 )
                 svc.prefs.save(svc.state)
                 svc.notifyFloatingWebStateSync()
+                val curBoard = svc.activeBoard
+                val overlayMatchesBoard =
+                    curBoard != null &&
+                        !svc.activeOverlayFrom.isNullOrBlank() &&
+                        !svc.activeOverlayTo.isNullOrBlank() &&
+                        (svc.activeOverlayFen.isNullOrBlank() ||
+                            svc.activeOverlayFen!!.substringBefore(" ") == curBoard.fen.substringBefore(" "))
                 svc.updateMoveOverlaySafely(
-                    svc.activeBoard,
-                    svc.activeOverlayFrom,
-                    svc.activeOverlayTo,
+                    if (overlayMatchesBoard) curBoard else null,
+                    if (overlayMatchesBoard) svc.activeOverlayFrom else null,
+                    if (overlayMatchesBoard) svc.activeOverlayTo else null,
                     svc.state.overlayEnabled,
                     svc.state.overlayOpacity
                 )
@@ -221,6 +228,9 @@ class BrawlOverlayService : Service() {
         activeOverlayFen = null
         activeOverlayFrom = null
         activeOverlayTo = null
+        activeOverlaySan = ""
+        activeOverlayPiece = ""
+        activeOverlayEval = ""
         lastSentBoardSig = ""
         updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
         if (reason != null) {
@@ -764,6 +774,9 @@ class BrawlOverlayService : Service() {
         activeOverlayFen = null
         activeOverlayFrom = null
         activeOverlayTo = null
+        activeOverlaySan = ""
+        activeOverlayPiece = ""
+        activeOverlayEval = ""
         lastSentBoardSig = ""
         orbView?.setScanning(false)
         updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
@@ -882,6 +895,9 @@ class BrawlOverlayService : Service() {
                             activeOverlayFen = null
                             activeOverlayFrom = null
                             activeOverlayTo = null
+                            activeOverlaySan = ""
+                            activeOverlayPiece = ""
+                            activeOverlayEval = ""
                             updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
                             pushBoardResultToWeb(
                                 JSONObject().apply {
@@ -924,6 +940,9 @@ class BrawlOverlayService : Service() {
                             activeOverlayFen = null
                             activeOverlayFrom = null
                             activeOverlayTo = null
+                            activeOverlaySan = ""
+                            activeOverlayPiece = ""
+                            activeOverlayEval = ""
                         }
                         activeBoard = scaledBoard
                         val overlayMatchesBoard =
@@ -1237,8 +1256,10 @@ class BrawlOverlayService : Service() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        moveOverlayView = view
-        runCatching { windowManager.addView(view, lp) }
+        runCatching {
+            windowManager.addView(view, lp)
+            moveOverlayView = view
+        }
     }
 
     private fun detachMoveOverlay() {
@@ -1746,23 +1767,24 @@ private class BrawlOrbView(context: Context) : View(context) {
     private var scanning = false
     private var holdProgress = 0f
     private var orbitDeg = 0f
-    private val logoDrawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
-    private val clipPath = Path()
+    private val logoDrawable = ContextCompat.getDrawable(context, R.drawable.ic_brawl_floating_logo)
+    private val dp = context.resources.displayMetrics.density
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val coreGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.6f
+        strokeWidth = 1.6f * dp
     }
     private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4.2f
+        strokeWidth = 2.1f * dp
         strokeCap = Paint.Cap.ROUND
         color = Color.rgb(56, 189, 248)
     }
     private val holdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 2.5f * dp
         strokeCap = Paint.Cap.ROUND
         color = Color.rgb(251, 113, 133)
     }
@@ -1798,8 +1820,9 @@ private class BrawlOrbView(context: Context) : View(context) {
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val r = (minOf(width, height) / 2f) - 4f
+        val r = (minOf(width, height) / 2f) - (2f * dp)
 
+        // 3D obsidian radial sphere matching BrawlFloatingButton.tsx
         bgPaint.shader = RadialGradient(
             cx - r * 0.28f,
             cy - r * 0.3f,
@@ -1814,21 +1837,30 @@ private class BrawlOrbView(context: Context) : View(context) {
         )
         canvas.drawCircle(cx, cy, r, bgPaint)
 
+        // Subtle purple energy core glow behind the B emblem
+        coreGlowPaint.shader = RadialGradient(
+            cx,
+            cy,
+            r * 0.62f,
+            intArrayOf(
+                Color.argb(if (scanning) 130 else 86, 168, 85, 247),
+                Color.argb(0, 124, 58, 237)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r * 0.62f, coreGlowPaint)
+
+        // Exact website BRAWL "B" vector emblem (no circular clipping of the hexagon)
         logoDrawable?.let { icon ->
-            val save = canvas.save()
-            val inset = (r * 0.14f)
-            val innerR = r - inset
-            clipPath.reset()
-            clipPath.addCircle(cx, cy, innerR, Path.Direction.CW)
-            canvas.clipPath(clipPath)
+            val emblemHalf = r * 0.68f
             icon.setBounds(
-                (cx - innerR).toInt(),
-                (cy - innerR).toInt(),
-                (cx + innerR).toInt(),
-                (cy + innerR).toInt()
+                (cx - emblemHalf).toInt(),
+                (cy - emblemHalf).toInt(),
+                (cx + emblemHalf).toInt(),
+                (cy + emblemHalf).toInt()
             )
             icon.draw(canvas)
-            canvas.restoreToCount(save)
         }
 
         ringPaint.shader = LinearGradient(
@@ -1837,16 +1869,18 @@ private class BrawlOrbView(context: Context) : View(context) {
             if (scanning) Color.rgb(56, 189, 248) else Color.rgb(59, 130, 246),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r - 1.5f, ringPaint)
+        canvas.drawCircle(cx, cy, r - (0.8f * dp), ringPaint)
         ringPaint.shader = null
 
         if (scanning && holdProgress <= 0.01f) {
-            val arcRect = RectF(3f, 3f, width - 3f, height - 3f)
+            val arcInset = 1.5f * dp
+            val arcRect = RectF(arcInset, arcInset, width - arcInset, height - arcInset)
             canvas.drawArc(arcRect, orbitDeg, 84f, false, orbitPaint)
         }
 
         if (holdProgress > 0.01f) {
-            val arcRect = RectF(4f, 4f, width - 4f, height - 4f)
+            val arcInset = 2f * dp
+            val arcRect = RectF(arcInset, arcInset, width - arcInset, height - arcInset)
             canvas.drawArc(arcRect, -90f, 360f * holdProgress, false, holdPaint)
         }
     }
@@ -2113,16 +2147,19 @@ private class PurpleMoveOverlayView(context: Context) : View(context) {
         val boxH = 88f * dp
         val margin = 10f * dp
 
-        // Strictly BELOW the 64-square detected board (clamp cleanly inside screen if board touches bottom)
-        val maxTop = (height - boxH - margin).coerceAtLeast(margin)
-        val desiredTop = (b.bounds.bottom + margin).coerceAtMost(maxTop)
-        val left = b.bounds.centerX() - boxW / 2f
-        val safeLeft = left.coerceIn(margin, (width - boxW - margin).coerceAtLeast(margin))
+        getLocationOnScreen(viewScreenLoc)
+        val screenLeft = viewScreenLoc[0].toFloat()
+        val screenTop = viewScreenLoc[1].toFloat()
+        val minLeft = screenLeft + margin
+        val maxLeft = (screenLeft + width - boxW - margin).coerceAtLeast(minLeft)
+        val minTop = screenTop + margin
+        val maxTop = (screenTop + height - boxH - margin).coerceAtLeast(minTop)
+        val desiredTop = (b.bounds.bottom + margin).coerceIn(minTop, maxTop)
+        val safeLeft = (b.bounds.centerX() - boxW / 2f).coerceIn(minLeft, maxLeft)
         val cardRect = RectF(safeLeft, desiredTop, safeLeft + boxW, desiredTop + boxH)
 
-        getLocationOnScreen(viewScreenLoc)
         val saveCount = canvas.save()
-        canvas.translate(-viewScreenLoc[0].toFloat(), -viewScreenLoc[1].toFloat())
+        canvas.translate(-screenLeft, -screenTop)
         try {
             // Draw the 3-state universal purple move highlight directly on the detected board
             drawBoardHighlights(canvas, b, f, t, a, dp)

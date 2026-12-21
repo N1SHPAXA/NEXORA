@@ -212,6 +212,7 @@ export function FloatingBrawlShell() {
           onProvisional: (prov) => {
             if (analysisTokenRef.current === myToken) {
               setSuggestion(prov);
+              notifyNativeSuggestion(prov);
             }
           },
         });
