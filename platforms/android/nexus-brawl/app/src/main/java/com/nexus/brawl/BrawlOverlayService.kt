@@ -94,6 +94,7 @@ class BrawlOverlayService : Service() {
         const val ACTION_START = "com.nexus.brawl.START"
         const val ACTION_OPEN_PANEL = "com.nexus.brawl.OPEN_PANEL"
         const val ACTION_TOGGLE_SCAN = "com.nexus.brawl.TOGGLE_SCAN"
+        const val ACTION_FORCE_RESCAN = "com.nexus.brawl.FORCE_RESCAN"
         const val ACTION_HIDE_TEMP = "com.nexus.brawl.HIDE_TEMP"
         const val ACTION_RESTORE = "com.nexus.brawl.RESTORE"
         const val ACTION_OPEN_NEXUS = "com.nexus.brawl.OPEN_NEXUS"
@@ -476,7 +477,16 @@ class BrawlOverlayService : Service() {
                                     mv.toSquare().equals(to, ignoreCase = true))
                         }
                         if (matchedMove == null) {
-                            Log.w(TAG, "Rejected illegal move overlay suggestion: $from->$to ($uci) for ${curBoard.fen}")
+                            val errDetail = "Illegal move rejected: $from->$to ($uci) for ${curBoard.fen}"
+                            Log.w(TAG, errDetail)
+                            BrawlScanDiagnostics.update {
+                                it.copy(
+                                    engineAnalysisStatus = "Failed: engine returned illegal move",
+                                    recommendedMoveStatus = "None",
+                                    lastErrorStage = "move-validation",
+                                    lastErrorDetail = errDetail
+                                )
+                            }
                             activeOverlayFen = null
                             activeOverlayFrom = null
                             activeOverlayTo = null
@@ -497,6 +507,12 @@ class BrawlOverlayService : Service() {
                         activeOverlaySan = san
                         activeOverlayPiece = resolvedPiece
                         activeOverlayEval = evalLabel
+                        BrawlScanDiagnostics.update {
+                            it.copy(
+                                engineAnalysisStatus = "Completed (bot=${obj.optString("botId")}, depth=${obj.optInt("depth")})",
+                                recommendedMoveStatus = "${san.ifBlank { matchedMove.toUci() }} ($resolvedFrom→$resolvedTo) $evalLabel".trim()
+                            )
+                        }
                         updateMoveOverlaySafely(
                             curBoard,
                             resolvedFrom,
@@ -560,8 +576,19 @@ class BrawlOverlayService : Service() {
             return runCatching {
                 val valRes = BrawlChessCore.validateFen(fen)
                 if (!valRes.valid || valRes.fen == null) {
-                    Log.w(TAG, "evaluatePositionNative received invalid FEN: ${valRes.reason}")
+                    val msg = "Invalid FEN passed to engine: ${valRes.reason}"
+                    Log.w(TAG, msg)
+                    BrawlScanDiagnostics.update {
+                        it.copy(
+                            engineAnalysisStatus = "Failed: invalid FEN",
+                            lastErrorStage = "engine-native",
+                            lastErrorDetail = msg
+                        )
+                    }
                     return@runCatching ""
+                }
+                BrawlScanDiagnostics.update {
+                    it.copy(engineAnalysisStatus = "Started (android-kotlin-local, bot=$botId)")
                 }
                 val bots = BrawlChessCore.loadBotsFromAssets(this@BrawlOverlayService)
                 val bot = bots.firstOrNull { it.id == botId }
@@ -570,6 +597,12 @@ class BrawlOverlayService : Service() {
                 val raw = BrawlChessCore.evaluateLocally(valRes.fen, bot, personality.ifBlank { "balanced" })
                     ?: return@runCatching ""
                 val enriched = BrawlChessCore.enrichSuggestion(valRes.fen, raw, bot)
+                BrawlScanDiagnostics.update {
+                    it.copy(
+                        engineAnalysisStatus = "Completed (android-kotlin-local, depth=${enriched.depth})",
+                        recommendedMoveStatus = "${enriched.san} (${enriched.from}→${enriched.to}) ${enriched.evaluationText}".trim()
+                    )
+                }
                 JSONObject().apply {
                     put("uci", enriched.uci)
                     put("san", enriched.san)
@@ -588,6 +621,13 @@ class BrawlOverlayService : Service() {
                 }.toString()
             }.onFailure {
                 Log.w(TAG, "evaluatePositionNative failed", it)
+                BrawlScanDiagnostics.update { cur ->
+                    cur.copy(
+                        engineAnalysisStatus = "Failed: ${it.localizedMessage ?: it.javaClass.simpleName}",
+                        lastErrorStage = "engine-native",
+                        lastErrorDetail = it.localizedMessage ?: it.javaClass.simpleName
+                    )
+                }
             }.getOrDefault("")
         }
 
@@ -761,6 +801,19 @@ class BrawlOverlayService : Service() {
                 updateNotification()
                 return START_STICKY
             }
+            ACTION_FORCE_RESCAN -> {
+                if (mediaProjection != null) {
+                    lastSentBoardSig = ""
+                    lastStageReported = ""
+                    if (!state.scanning) {
+                        startAutoScanLoop()
+                    }
+                    mainHandler.postDelayed({ captureBoardFrameOnce() }, 120L)
+                } else {
+                    handleStartScanRequest()
+                }
+                return START_STICKY
+            }
         }
 
         state = state.copy(active = true, floatingLogoEnabled = true)
@@ -778,6 +831,14 @@ class BrawlOverlayService : Service() {
             IntentCompat.getParcelableExtra(it, EXTRA_RESULT_DATA, Intent::class.java)
         }
         if (resultCode == Activity.RESULT_OK && resultData != null) {
+            BrawlScanDiagnostics.update {
+                it.copy(
+                    permissionStatus = "Granted",
+                    captureSessionStatus = "Starting foreground service...",
+                    lastErrorStage = "",
+                    lastErrorDetail = ""
+                )
+            }
             var errorMsg: String? = null
             val fgOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching { startForegroundCompat(hasProjection = true) }
@@ -797,6 +858,14 @@ class BrawlOverlayService : Service() {
                 .getOrDefault(false)
             if (fgOk && !projOk && errorMsg == null) {
                 errorMsg = "Starting screen capture failed: VirtualDisplay could not be created."
+            }
+
+            BrawlScanDiagnostics.update {
+                it.copy(
+                    captureSessionStatus = if (projOk) "Running" else "Failed: ${errorMsg ?: "unknown"}",
+                    lastErrorStage = if (projOk) "" else "capture-session",
+                    lastErrorDetail = if (projOk) "" else (errorMsg ?: "VirtualDisplay failed")
+                )
             }
 
             // Acknowledge ScreenCaptureRequestActivity immediately after foreground + MediaProjection setup
@@ -986,11 +1055,27 @@ class BrawlOverlayService : Service() {
     private fun recreateOrResizeVirtualDisplay() {
         val projection = mediaProjection ?: return
         val metrics = getRealMetrics()
+        @Suppress("DEPRECATION")
+        val rotationDeg = when (windowManager.defaultDisplay.rotation) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
         val maxDim = max(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
         val scale = min(1f, 960f / maxDim.toFloat())
-        val w = max(240, (metrics.widthPixels * scale).toInt())
-        val h = max(240, (metrics.heightPixels * scale).toInt())
+        // Round capture dimensions down to even integers to avoid OEM GPU VirtualDisplay failures.
+        val rawW = max(240, (metrics.widthPixels * scale).toInt())
+        val rawH = max(240, (metrics.heightPixels * scale).toInt())
+        val w = max(240, rawW and 1.inv())
+        val h = max(240, rawH and 1.inv())
         val dpi = metrics.densityDpi
+
+        BrawlScanDiagnostics.update {
+            it.copy(
+                captureModeHint = "MediaProjection (screen ${metrics.widthPixels}×${metrics.heightPixels}, capture ${w}×${h}, rot ${rotationDeg}°)"
+            )
+        }
 
         val nextReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         nextReader.setOnImageAvailableListener({
@@ -1066,7 +1151,27 @@ class BrawlOverlayService : Service() {
         val rowStride = plane.rowStride
         val imgW = image.width
         val imgH = image.height
+        val remaining = buffer.remaining()
+        BrawlScanDiagnostics.update {
+            it.copy(
+                frameCount = it.frameCount + 1L,
+                lastFrameAtMs = System.currentTimeMillis(),
+                frameWidth = imgW,
+                frameHeight = imgH,
+                pixelStride = pixelStride,
+                rowStride = rowStride,
+                bufferRemaining = remaining,
+                screenFrameStatus = "Received #${it.frameCount + 1L} (${imgW}×${imgH})"
+            )
+        }
         if (imgW <= 0 || imgH <= 0 || pixelStride <= 0 || rowStride < pixelStride * imgW) {
+            BrawlScanDiagnostics.update {
+                it.copy(
+                    imageConversionStatus = "Failed: invalid image geometry (${imgW}×${imgH}, px=$pixelStride, row=$rowStride)",
+                    lastErrorStage = "image-conversion",
+                    lastErrorDetail = "Invalid strides or dimensions"
+                )
+            }
             return null
         }
 
@@ -1199,6 +1304,10 @@ class BrawlOverlayService : Service() {
             return
         }
 
+        BrawlScanDiagnostics.update {
+            it.copy(imageConversionStatus = "Successful (ARGB_8888, ${cropped.width}×${cropped.height})")
+        }
+
         if (activeBoard == null) {
             pushStageOnce(
                 "detecting",
@@ -1223,12 +1332,77 @@ class BrawlOverlayService : Service() {
                         found = false,
                         board = null,
                         confidence = 0,
-                        reason = "Detecting chessboard failed: ${err.localizedMessage ?: err.javaClass.simpleName}"
+                        reason = "Detecting chessboard failed: ${err.localizedMessage ?: err.javaClass.simpleName}",
+                        diagnostics = VisionDiagnostics(
+                            method = "exception",
+                            frameWidth = frameW,
+                            frameHeight = frameH,
+                            validationError = err.localizedMessage ?: err.javaClass.simpleName
+                        )
                     )
-                } finally {
-                    cropped.recycle()
                 }
+                val d = res.diagnostics
+                val previewMeta = buildString {
+                    append("${frameW}×${frameH} | ${d.method} | ")
+                    if (res.board != null) {
+                        append("FOUND (${res.confidence}%) · ${d.detectedSquares} sq · W:${d.whitePieces} B:${d.blackPieces}")
+                    } else {
+                        append(res.reason ?: "Not found")
+                    }
+                }
+                // Capture developer preview BEFORE recycling `cropped`
+                BrawlScanDiagnostics.updatePreviewFrame(cropped, d.rawBounds, d.pieces, previewMeta)
+                cropped.recycle()
+
                 val detected = res.board
+                val previewScreenBounds = detected?.let { mapFrameBoundsToScreen(it.bounds, frameW, frameH, metrics) }
+                val coordsText = when {
+                    d.rawBounds != null && previewScreenBounds != null ->
+                        "Frame(${d.rawBounds.left.toInt()},${d.rawBounds.top.toInt()} ${d.rawBounds.width().toInt()}×${d.rawBounds.height().toInt()}) · " +
+                            "Screen(${previewScreenBounds.left.toInt()},${previewScreenBounds.top.toInt()} ${previewScreenBounds.width().toInt()}×${previewScreenBounds.height().toInt()})"
+                    d.rawBounds != null ->
+                        "Frame(${d.rawBounds.left.toInt()},${d.rawBounds.top.toInt()} ${d.rawBounds.width().toInt()}×${d.rawBounds.height().toInt()})"
+                    else -> "None"
+                }
+
+                BrawlScanDiagnostics.update {
+                    it.copy(
+                        boardDetectionStatus = when {
+                            detected != null -> "Found (${d.method}, ${res.confidence}%)"
+                            res.found -> "Uncertain: ${res.reason ?: "low confidence"}"
+                            else -> "Not found: ${res.reason ?: "no grid"}"
+                        },
+                        boardCoordsText = coordsText,
+                        detectionMethod = d.method,
+                        edgeScoreX = d.edgeScoreX,
+                        edgeScoreY = d.edgeScoreY,
+                        rgbDiff = d.rgbDiff,
+                        parityHits = d.parityHits,
+                        detectedSquares = d.detectedSquares,
+                        squareDetectionStatus = "${d.detectedSquares} detected (parity ${d.parityHits}/64, contrast ${"%.1f".format(d.rgbDiff)})",
+                        occupiedCount = d.occupiedCount,
+                        whitePieces = d.whitePieces,
+                        blackPieces = d.blackPieces,
+                        pieceRecognitionStatus = if (d.occupiedCount > 0) {
+                            "${d.occupiedCount} pieces (W:${d.whitePieces}, B:${d.blackPieces})"
+                        } else {
+                            "0 pieces separated"
+                        },
+                        fenGenerationStatus = when {
+                            detected != null -> "Valid"
+                            d.validationError.isNotBlank() -> "Failed: ${d.validationError}"
+                            else -> "Failed: no board"
+                        },
+                        candidateFen = d.candidateFen,
+                        validatedFen = detected?.fen ?: "",
+                        orientation = detected?.orientation?.toString() ?: "-",
+                        legalMovesCount = detected?.legalMovesCount ?: 0,
+                        confidence = res.confidence,
+                        lastErrorStage = if (detected != null) it.lastErrorStage else "board-vision",
+                        lastErrorDetail = if (detected != null) it.lastErrorDetail else (res.reason ?: d.validationError)
+                    )
+                }
+
                 mainHandler.post {
                     try {
                         if (!state.scanning) return@post
@@ -1266,7 +1440,7 @@ class BrawlOverlayService : Service() {
                             return@post
                         }
 
-                        val screenBounds = mapFrameBoundsToScreen(detected.bounds, frameW, frameH, metrics)
+                        val screenBounds = previewScreenBounds ?: mapFrameBoundsToScreen(detected.bounds, frameW, frameH, metrics)
                         val scaledBoard = detected.copy(bounds = screenBounds)
                         val isUncertain = scaledBoard.confidence < MIN_BOARD_CONFIDENCE
 
@@ -1320,6 +1494,12 @@ class BrawlOverlayService : Service() {
                         }
                         lastSentBoardSig = boardSig
 
+                        if (!isUncertain) {
+                            BrawlScanDiagnostics.update {
+                                it.copy(engineAnalysisStatus = "Started (sent FEN to BRAWL engine)")
+                            }
+                        }
+
                         pushBoardResultToWeb(
                             JSONObject().apply {
                                 put("found", true)
@@ -1351,6 +1531,7 @@ class BrawlOverlayService : Service() {
             cropped.recycle()
             isFrameProcessing.set(false)
             Log.w(TAG, "worker.execute rejected frame", err)
+            BrawlScanDiagnostics.recordError("worker", err.localizedMessage ?: err.javaClass.simpleName)
         }
     }
 

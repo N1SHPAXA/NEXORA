@@ -1173,6 +1173,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        col.addView(styledButton("Developer Scan Diagnostics (Preview)", Color.rgb(30, 27, 75)) {
+            runCatching { startActivity(Intent(this, ScanDiagnosticsActivity::class.java)) }
+        })
+
         col.addView(TextView(this).apply {
             text = "Optional Live Backend Server URL (HTTPS)"
             textSize = 11.5f

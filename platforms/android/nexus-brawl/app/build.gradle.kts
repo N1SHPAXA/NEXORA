@@ -24,7 +24,7 @@ android {
         applicationId = "com.nexus.brawl"
         minSdk = 26
         targetSdk = 34
-        versionCode = 275
+        versionCode = 276
         versionName = "1.404"
     }
 

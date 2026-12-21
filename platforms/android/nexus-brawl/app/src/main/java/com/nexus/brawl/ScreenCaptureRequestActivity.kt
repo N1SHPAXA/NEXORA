@@ -45,6 +45,14 @@ class ScreenCaptureRequestActivity : AppCompatActivity() {
             val cur = prefs.load()
             prefs.save(cur.copy(screenVisionConsentAccepted = true, active = true, floatingLogoEnabled = true))
 
+            BrawlScanDiagnostics.update {
+                it.copy(
+                    permissionStatus = "Granted",
+                    captureSessionStatus = "Starting foreground service...",
+                    lastErrorStage = "",
+                    lastErrorDetail = ""
+                )
+            }
             BrawlOverlayService.reportStageStatus(
                 scanning = true,
                 hasPermission = true,
@@ -89,6 +97,14 @@ class ScreenCaptureRequestActivity : AppCompatActivity() {
             // Safety timeout in case service ack is delayed on heavily loaded devices
             handler.postDelayed(handoffTimeoutRunnable, 3000L)
         } else {
+            BrawlScanDiagnostics.update {
+                it.copy(
+                    permissionStatus = "Denied / Cancelled",
+                    captureSessionStatus = "Stopped",
+                    lastErrorStage = "permission",
+                    lastErrorDetail = "User denied or cancelled MediaProjection prompt."
+                )
+            }
             Toast.makeText(
                 this,
                 "Screen capture denied. Tap Scan anytime to allow permission.",

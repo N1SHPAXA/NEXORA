@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 data class DetectedBoard(
@@ -22,38 +23,75 @@ data class VisionResult(
     val found: Boolean,
     val board: DetectedBoard?,
     val confidence: Int,
-    val reason: String?
+    val reason: String?,
+    val diagnostics: VisionDiagnostics = VisionDiagnostics()
 )
 
 /**
- * High-speed RGB checkerboard & piece detector backed by `BrawlChessCore.validateFen(...)`.
- * Handles varied board themes (green, wood, blue, slate, dark/neon), single-app letterboxed
- * frames, and full-width portrait/landscape/tablet chessboards with fine grid alignment.
+ * Multi-strategy RGB chessboard detector backed by `BrawlChessCore.validateFen(...)`.
+ *
+ * Strategy 1 (Primary): 1D gradient-comb grid localization + 2D checkerboard parity verification
+ *   + strictly-in-bounds border refinement. Pins the exact 8x8 grid boundary (typically 0-2px error)
+ *   even with UI chrome, rank/file coordinates, dark/slate themes, and last-move highlight tints.
+ * Strategy 2 (Fallback): Multi-scale 2D checkerboard parity search for soft/blurred/gradient themes
+ *   where 1D square boundaries have weak edges.
+ *
+ * Piece detection uses per-square local background subtraction (immune to last-move highlights) +
+ * Otsu midpoint luminance thresholding on piece cores + back-rank non-pawn constraint.
  */
 object BrawlBoardVision {
 
     private data class OccupiedSquare(
         val r: Int,
         val c: Int,
-        val meanFgLum: Double,
+        val coreLum: Double,
         val massRatio: Double,
         val upperFill: Double,
         val lowerFill: Double,
         val edgeSharpness: Double,
-        var color: Char = 'w'
+        var color: Char = 'w',
+        var piece: Char = 'p'
     )
 
-    private data class CandidateScore(
-        val score: Double,
+    private data class CombCandidate(
+        val x: Int,
+        val y: Int,
+        val size: Int,
+        val edgeX: Double,
+        val edgeY: Double,
         val rgbDiff: Double,
-        val parityHits: Int
+        val parityHits: Int,
+        val totalScore: Double,
+        val method: String
     )
+
+    private data class GridParityEval(
+        val rgbDiff: Double,
+        val parityHits: Int,
+        val squareBg: Array<Array<DoubleArray>>,
+        val evenStd: Double,
+        val oddStd: Double
+    )
+
+    private data class RangeCandidate(val pos: Int, val size: Int, val score: Double)
 
     fun detectBoard(bitmap: Bitmap, sideHint: WhichPlay): VisionResult {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 180 || h < 180) {
-            return VisionResult(false, null, 0, "Detecting chessboard failed: captured frame is too small (${w}×${h}).")
+            val msg = "Captured frame is too small (${w}×${h})."
+            return VisionResult(
+                found = false,
+                board = null,
+                confidence = 0,
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = "size-check",
+                    frameWidth = w,
+                    frameHeight = h,
+                    validationError = msg
+                )
+            )
         }
 
         val pixels = IntArray(w * h)
@@ -78,179 +116,135 @@ object BrawlBoardVision {
 
         val roiW = roiRight - roiLeft + 1
         val roiH = roiBottom - roiTop + 1
-        if (roiW < 160 || roiH < 160) {
-            return VisionResult(false, null, 0, "Detecting chessboard failed: visible frame region is too dark or narrow.")
+        if (roiW < 150 || roiH < 150) {
+            val msg = "Visible frame region is too dark or narrow (${roiW}×${roiH})."
+            return VisionResult(
+                found = false,
+                board = null,
+                confidence = 0,
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = "roi-trim",
+                    frameWidth = w,
+                    frameHeight = h,
+                    roiLeft = roiLeft,
+                    roiTop = roiTop,
+                    roiWidth = roiW,
+                    roiHeight = roiH,
+                    validationError = msg
+                )
+            )
         }
 
         val minDim = min(roiW, roiH)
         val minSide = max(144, (minDim * 0.28f).toInt())
-        val maxSide = (minDim * 0.995f).toInt()
-        val sizeSteps = 12
+        val maxSide = (minDim * 1.00f).toInt()
 
-        var bestScore = -1.0
-        var bestX = roiLeft
-        var bestY = roiTop
-        var bestSize = 0
-        var bestParity = 0
-        var bestRgbDiff = 0.0
+        // --- Strategy 1: 1D gradient-comb grid localization + 2D parity verification ---
+        var winner = findBoardByEdgeComb(pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide)
 
-        for (sIdx in 0..sizeSteps) {
-            val size = minSide + ((maxSide - minSide) * sIdx) / sizeSteps
-            val sq = size / 8f
-            // Half-square step keeps search phase-aligned with alternating board squares.
-            val step = max(10, (sq * 0.50f).toInt())
-
-            var y = roiTop
-            while (y + size <= roiBottom + 1) {
-                var x = roiLeft
-                while (x + size <= roiRight + 1) {
-                    val eval = evaluateCheckerboard(pixels, lum, w, h, x, y, size)
-                    if (eval != null && eval.score > bestScore) {
-                        bestScore = eval.score
-                        bestX = x
-                        bestY = y
-                        bestSize = size
-                        bestParity = eval.parityHits
-                        bestRgbDiff = eval.rgbDiff
-                    }
-                    x += step
-                }
-                y += step
-            }
+        // --- Strategy 2: Fallback 2D checkerboard parity scan (soft/blurred/wood themes) ---
+        if (winner == null) {
+            winner = findBoardBy2DParity(pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide)
         }
 
-        if (bestSize <= 0 || bestScore < 52.0) {
+        if (winner == null) {
+            val msg = "No unobstructed 8×8 chessboard grid found in ${w}×${h} frame."
             return VisionResult(
                 found = false,
                 board = null,
-                confidence = max(0, min(44, (bestScore * 0.6).toInt())),
-                reason = "No unobstructed 8×8 chessboard detected on screen."
+                confidence = 0,
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = "none",
+                    frameWidth = w,
+                    frameHeight = h,
+                    roiLeft = roiLeft,
+                    roiTop = roiTop,
+                    roiWidth = roiW,
+                    roiHeight = roiH,
+                    validationError = msg
+                )
             )
         }
 
-        // Fine-alignment refinement pass around the best candidate box so grid lines & purple highlights lock accurately.
-        val coarseSq = bestSize / 8f
-        val shiftRange = max(4, (coarseSq * 0.40f).toInt())
-        val shiftStep = max(2, shiftRange / 4)
-        val sizeRange = max(4, (coarseSq * 0.35f).toInt())
-        val sizeStep = max(2, sizeRange / 3)
-
-        var refinedX = bestX
-        var refinedY = bestY
-        var refinedSize = bestSize
-        var refinedScore = bestScore
-        var refinedParity = bestParity
-        var refinedRgbDiff = bestRgbDiff
-
-        var ds = -sizeRange
-        while (ds <= sizeRange) {
-            val candSize = (bestSize + ds).coerceIn(minSide, maxSide)
-            var dy = -shiftRange
-            while (dy <= shiftRange) {
-                val candY = bestY + dy
-                if (candY >= 0 && candY + candSize <= h) {
-                    var dx = -shiftRange
-                    while (dx <= shiftRange) {
-                        val candX = bestX + dx
-                        if (candX >= 0 && candX + candSize <= w) {
-                            val eval = evaluateCheckerboard(pixels, lum, w, h, candX, candY, candSize)
-                            if (eval != null) {
-                                val edgeBonus = computeGridEdgeScore(lum, w, h, candX, candY, candSize) * 1.4
-                                val total = eval.score + edgeBonus
-                                if (total > refinedScore) {
-                                    refinedScore = total
-                                    refinedX = candX
-                                    refinedY = candY
-                                    refinedSize = candSize
-                                    refinedParity = eval.parityHits
-                                    refinedRgbDiff = eval.rgbDiff
-                                }
-                            }
-                        }
-                        dx += shiftStep
-                    }
-                }
-                dy += shiftStep
-            }
-            ds += sizeStep
-        }
-
-        bestX = refinedX
-        bestY = refinedY
-        bestSize = refinedSize
-        bestParity = refinedParity
-        bestRgbDiff = refinedRgbDiff
-
-        val sqSize = bestSize / 8f
-        // Multi-point corner sampling (avoids rank/file coordinates, rounded borders, and centered pieces).
-        val cornerOffsets = arrayOf(
-            floatArrayOf(0.16f, 0.16f),
-            floatArrayOf(0.84f, 0.16f),
-            floatArrayOf(0.16f, 0.84f)
+        // Refine exact square boundary strictly inside [x..x+size] x [y..y+size] so UI outside never shifts edges
+        val refined = refineBoundsLocally(lum, w, h, winner, minSide, maxSide)
+        val parityEval = evaluateGridParity(pixels, w, h, refined.x, refined.y, refined.size)
+        val rawBounds = RectF(
+            refined.x.toFloat(),
+            refined.y.toFloat(),
+            (refined.x + refined.size).toFloat(),
+            (refined.y + refined.size).toFloat()
         )
-        val maxSamples = 32 * cornerOffsets.size
-        val lR = IntArray(maxSamples); val lG = IntArray(maxSamples); val lB = IntArray(maxSamples)
-        val dR = IntArray(maxSamples); val dG = IntArray(maxSamples); val dB = IntArray(maxSamples)
-        var lc = 0; var dc = 0
 
-        for (rr in 0 until 8) {
-            for (cc in 0 until 8) {
-                for (co in cornerOffsets) {
-                    val bx = (bestX + (cc + co[0]) * sqSize).toInt().coerceIn(0, w - 1)
-                    val by = (bestY + (rr + co[1]) * sqSize).toInt().coerceIn(0, h - 1)
-                    val px = pixels[by * w + bx]
-                    if ((rr + cc) % 2 == 0 && lc < maxSamples) {
-                        lR[lc] = (px shr 16) and 0xFF
-                        lG[lc] = (px shr 8) and 0xFF
-                        lB[lc] = px and 0xFF
-                        lc++
-                    } else if (dc < maxSamples) {
-                        dR[dc] = (px shr 16) and 0xFF
-                        dG[dc] = (px shr 8) and 0xFF
-                        dB[dc] = px and 0xFF
-                        dc++
-                    }
-                }
-            }
+        if (parityEval.rgbDiff < 14.0 || parityEval.parityHits < 44) {
+            val msg = "Grid candidate failed checkerboard check (contrast=${"%.1f".format(parityEval.rgbDiff)}, parity=${parityEval.parityHits}/64)."
+            return VisionResult(
+                found = false,
+                board = null,
+                confidence = min(38, (parityEval.parityHits * 0.6).toInt()),
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = refined.method,
+                    frameWidth = w,
+                    frameHeight = h,
+                    roiLeft = roiLeft,
+                    roiTop = roiTop,
+                    roiWidth = roiW,
+                    roiHeight = roiH,
+                    edgeScoreX = refined.edgeX,
+                    edgeScoreY = refined.edgeY,
+                    rgbDiff = parityEval.rgbDiff,
+                    parityHits = parityEval.parityHits,
+                    detectedSquares = 0,
+                    validationError = msg,
+                    rawBounds = rawBounds
+                )
+            )
         }
 
-        val bgEven = doubleArrayOf(median(lR, lc), median(lG, lc), median(lB, lc))
-        val bgOdd = doubleArrayOf(median(dR, dc), median(dG, dc), median(dB, dc))
-        val fgDistThresholdSq = if (bestRgbDiff < 32.0) 780.0 else 1100.0
+        // --- Piece recognition using per-square local background subtraction ---
+        val sqSize = refined.size / 8f
+        val fgDistThresholdSq = when {
+            parityEval.rgbDiff < 28.0 -> 540.0
+            parityEval.rgbDiff < 55.0 -> 680.0
+            else -> 760.0
+        }
         val occupied = mutableListOf<OccupiedSquare>()
 
         for (row in 0 until 8) {
             for (col in 0 until 8) {
-                val bg = if ((row + col) % 2 == 0) bgEven else bgOdd
-                val x0 = (bestX + (col + 0.18f) * sqSize).toInt()
-                val x1 = (bestX + (col + 0.82f) * sqSize).toInt()
-                val y0 = (bestY + (row + 0.14f) * sqSize).toInt()
-                val y1 = (bestY + (row + 0.86f) * sqSize).toInt()
+                val localBg = parityEval.squareBg[row][col]
+                val x0 = (refined.x + (col + 0.20f) * sqSize).toInt().coerceIn(1, w - 2)
+                val x1 = (refined.x + (col + 0.80f) * sqSize).toInt().coerceIn(x0 + 1, w - 1)
+                val y0 = (refined.y + (row + 0.15f) * sqSize).toInt().coerceIn(1, h - 2)
+                val y1 = (refined.y + (row + 0.85f) * sqSize).toInt().coerceIn(y0 + 1, h - 1)
                 val midY = (y0 + y1) / 2f
 
                 var fgCount = 0
                 var totalCount = 0
-                var fgLumSum = 0.0
                 var upperFg = 0; var upperTot = 0
                 var lowerFg = 0; var lowerTot = 0
                 var edgeSum = 0.0
+                val fgLums = FloatArray(max(1, (x1 - x0) * (y1 - y0)))
 
                 for (py in y0 until y1) {
+                    val rowOff = py * w
                     for (px in x0 until x1) {
-                        if (px <= 0 || px >= w - 1 || py <= 0 || py >= h - 1) continue
-                        val idx = py * w + px
+                        val idx = rowOff + px
                         val cInt = pixels[idx]
                         val distSq = colorDistSq(
                             ((cInt shr 16) and 0xFF).toDouble(),
                             ((cInt shr 8) and 0xFF).toDouble(),
                             (cInt and 0xFF).toDouble(),
-                            bg[0], bg[1], bg[2]
+                            localBg[0], localBg[1], localBg[2]
                         )
                         totalCount++
                         if (py < midY) upperTot++ else lowerTot++
                         if (distSq > fgDistThresholdSq) {
+                            if (fgCount < fgLums.size) fgLums[fgCount] = lum[idx]
                             fgCount++
-                            fgLumSum += lum[idx]
                             if (py < midY) upperFg++ else lowerFg++
                         }
                         edgeSum += abs(lum[idx + 1] - lum[idx - 1])
@@ -258,16 +252,23 @@ object BrawlBoardVision {
                 }
 
                 val massRatio = if (totalCount > 0) fgCount.toDouble() / totalCount else 0.0
-                if (massRatio > 0.14 && fgCount >= 5) {
+                val edgeSharpness = if (totalCount > 0) edgeSum / totalCount else 0.0
+                // Require both foreground mass and piece-edge energy so flat last-move highlights never trigger.
+                if (massRatio > 0.14 && fgCount >= 8 && edgeSharpness > 2.2) {
+                    val sampleCount = min(fgCount, fgLums.size)
+                    val sorted = fgLums.copyOf(sampleCount)
+                    sorted.sort()
+                    // Core luminance slightly above median reduces bias from dark piece outlines.
+                    val coreLum = sorted[(sampleCount * 0.55f).toInt().coerceIn(0, sampleCount - 1)].toDouble()
                     occupied.add(
                         OccupiedSquare(
                             r = row,
                             c = col,
-                            meanFgLum = fgLumSum / fgCount,
+                            coreLum = coreLum,
                             massRatio = massRatio,
                             upperFill = if (upperTot > 0) upperFg.toDouble() / upperTot else 0.0,
                             lowerFill = if (lowerTot > 0) lowerFg.toDouble() / lowerTot else 0.0,
-                            edgeSharpness = if (totalCount > 0) edgeSum / totalCount else 0.0
+                            edgeSharpness = edgeSharpness
                         )
                     )
                 }
@@ -275,64 +276,104 @@ object BrawlBoardVision {
         }
 
         if (occupied.size < 2) {
+            val msg = "64 squares detected, but only ${occupied.size} occupied piece(s) could be separated."
             return VisionResult(
                 found = true,
                 board = null,
-                confidence = 42,
-                reason = "Recognizing pieces failed: board boundary found, but pieces could not be separated cleanly."
+                confidence = 44,
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = refined.method,
+                    frameWidth = w,
+                    frameHeight = h,
+                    roiLeft = roiLeft,
+                    roiTop = roiTop,
+                    roiWidth = roiW,
+                    roiHeight = roiH,
+                    edgeScoreX = refined.edgeX,
+                    edgeScoreY = refined.edgeY,
+                    rgbDiff = parityEval.rgbDiff,
+                    parityHits = parityEval.parityHits,
+                    detectedSquares = 64,
+                    occupiedCount = occupied.size,
+                    validationError = msg,
+                    rawBounds = rawBounds
+                )
             )
         }
 
-        val lumSorted = occupied.map { it.meanFgLum }.sorted()
-        var lumThreshold = 132.0
-        if (lumSorted.size >= 4) {
-            var maxGap = 0.0
-            for (g in 0 until lumSorted.size - 1) {
-                val gap = lumSorted[g + 1] - lumSorted[g]
-                if (gap > maxGap) {
-                    maxGap = gap
-                    lumThreshold = (lumSorted[g] + lumSorted[g + 1]) / 2.0
-                }
-            }
-            lumThreshold = lumThreshold.coerceIn(92.0, 180.0)
-        }
-
+        // --- Otsu midpoint thresholding for reliable White vs Black piece separation ---
+        val lumThreshold = computeOtsuMidpointThreshold(occupied.map { it.coreLum })
         var wRowSum = 0.0; var wCnt = 0
         var bRowSum = 0.0; var bCnt = 0
         for (cell in occupied) {
-            cell.color = if (cell.meanFgLum >= lumThreshold) 'w' else 'b'
+            cell.color = if (cell.coreLum >= lumThreshold) 'w' else 'b'
             if (cell.color == 'w') { wRowSum += cell.r; wCnt++ } else { bRowSum += cell.r; bCnt++ }
         }
 
-        val orientation = when (sideHint) {
-            WhichPlay.WHICH_BLACK ->
-                if (wCnt > 0 && bCnt > 0 && wRowSum / wCnt > bRowSum / bCnt) 'w' else 'b'
-            else ->
-                if (wCnt > 0 && bCnt > 0 && wRowSum / wCnt < bRowSum / bCnt) 'b' else 'w'
-        }
-
-        val wKing = occupied.filter { it.color == 'w' }.maxByOrNull { it.massRatio }
-        val bKing = occupied.filter { it.color == 'b' }.maxByOrNull { it.massRatio }
-        if (wKing == null || bKing == null) {
+        if (wCnt == 0 || bCnt == 0) {
+            val msg = "Could not separate White vs Black pieces (W:$wCnt, B:$bCnt, threshold=${"%.0f".format(lumThreshold)})."
             return VisionResult(
                 found = true,
                 board = null,
                 confidence = 48,
-                reason = "Recognizing pieces failed: could not distinguish both White and Black pieces clearly."
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = refined.method,
+                    frameWidth = w,
+                    frameHeight = h,
+                    roiLeft = roiLeft,
+                    roiTop = roiTop,
+                    roiWidth = roiW,
+                    roiHeight = roiH,
+                    edgeScoreX = refined.edgeX,
+                    edgeScoreY = refined.edgeY,
+                    rgbDiff = parityEval.rgbDiff,
+                    parityHits = parityEval.parityHits,
+                    detectedSquares = 64,
+                    occupiedCount = occupied.size,
+                    whitePieces = wCnt,
+                    blackPieces = bCnt,
+                    validationError = msg,
+                    rawBounds = rawBounds
+                )
             )
         }
 
+        val orientation = when (sideHint) {
+            WhichPlay.WHICH_BLACK ->
+                if (wRowSum / wCnt > bRowSum / bCnt) 'w' else 'b'
+            else ->
+                if (wRowSum / wCnt < bRowSum / bCnt) 'b' else 'w'
+        }
+
+        // Pick non-adjacent White King & Black King (preferring larger silhouette and back rank on ties)
+        val (wKing, bKing) = pickKings(occupied, orientation)
+
         val grid = Array(8) { CharArray(8) { '.' } }
+        val markers = ArrayList<PreviewPieceMarker>(occupied.size)
         for (cell in occupied) {
+            val onBackRank = cell.r == 0 || cell.r == 7
             val baseType = when {
                 cell === wKing || cell === bKing -> 'k'
-                cell.massRatio > 0.48 && cell.upperFill > 0.34 -> 'q'
-                cell.massRatio > 0.40 && cell.lowerFill > cell.upperFill * 1.1 -> 'r'
-                cell.upperFill > 0.28 && cell.edgeSharpness > 15.0 -> 'n'
+                onBackRank -> {
+                    // Pawns can never legally occupy rank 1 or rank 8.
+                    when {
+                        cell.massRatio > 0.44 && cell.upperFill > 0.30 -> 'q'
+                        cell.massRatio > 0.36 && cell.lowerFill >= cell.upperFill * 0.98 -> 'r'
+                        cell.edgeSharpness > 14.0 -> 'n'
+                        else -> 'b'
+                    }
+                }
+                cell.massRatio > 0.46 && cell.upperFill > 0.34 -> 'q'
+                cell.massRatio > 0.38 && cell.lowerFill > cell.upperFill * 1.1 -> 'r'
+                cell.upperFill > 0.28 && cell.edgeSharpness > 14.0 -> 'n'
                 cell.upperFill > 0.24 -> 'b'
                 else -> 'p'
             }
+            cell.piece = baseType
             grid[cell.r][cell.c] = if (cell.color == 'w') baseType.uppercaseChar() else baseType
+            markers.add(PreviewPieceMarker(cell.r, cell.c, cell.color, baseType))
         }
 
         @Suppress("DEPRECATION")
@@ -345,41 +386,61 @@ object BrawlBoardVision {
         val candidateFen = BrawlChessCore.visualGridToFen(grid, orientation, turn)
         val validation = BrawlChessCore.validateFen(candidateFen)
 
-        val parityRatio = (bestParity.toDouble() / 36.0).coerceIn(0.0, 1.0)
-        val contrastScore = ((bestRgbDiff - 18.0) / 55.0).coerceIn(0.0, 1.0)
+        val parityRatio = (parityEval.parityHits.toDouble() / 64.0).coerceIn(0.0, 1.0)
+        val contrastScore = ((parityEval.rgbDiff - 14.0) / 55.0).coerceIn(0.0, 1.0)
         val legalityBonus = if (validation.valid && validation.legalMovesCount > 0) 14.0 else 0.0
-        val confidence = (36.0 + parityRatio * 34.0 + contrastScore * 14.0 + legalityBonus)
+        val confidence = (36.0 + parityRatio * 36.0 + contrastScore * 12.0 + legalityBonus)
             .toInt()
-            .coerceIn(40, 96)
+            .coerceIn(40, 97)
+
+        val diag = VisionDiagnostics(
+            method = refined.method,
+            frameWidth = w,
+            frameHeight = h,
+            roiLeft = roiLeft,
+            roiTop = roiTop,
+            roiWidth = roiW,
+            roiHeight = roiH,
+            edgeScoreX = refined.edgeX,
+            edgeScoreY = refined.edgeY,
+            rgbDiff = parityEval.rgbDiff,
+            parityHits = parityEval.parityHits,
+            detectedSquares = 64,
+            occupiedCount = occupied.size,
+            whitePieces = wCnt,
+            blackPieces = bCnt,
+            candidateFen = candidateFen,
+            validationError = validation.reason ?: "",
+            rawBounds = rawBounds,
+            pieces = markers
+        )
 
         if (!validation.valid || validation.fen == null) {
+            val msg = "FEN validation failed: ${validation.reason ?: "illegal position."}"
             return VisionResult(
                 found = true,
                 board = null,
-                confidence = min(56, confidence),
-                reason = "Preparing chess position failed: ${validation.reason ?: "position failed legality validation."}"
+                confidence = min(62, confidence),
+                reason = msg,
+                diagnostics = diag.copy(validationError = validation.reason ?: msg)
             )
         }
 
         if (validation.legalMovesCount <= 0) {
+            val msg = "Detected position has no legal moves remaining (checkmate or stalemate)."
             return VisionResult(
                 found = true,
                 board = null,
-                confidence = min(60, confidence),
-                reason = "Detected position has no legal moves remaining (checkmate or stalemate)."
+                confidence = min(65, confidence),
+                reason = msg,
+                diagnostics = diag.copy(validationError = msg)
             )
         }
 
-        val bounds = RectF(
-            bestX.toFloat(),
-            bestY.toFloat(),
-            (bestX + bestSize).toFloat(),
-            (bestY + bestSize).toFloat()
-        )
         return VisionResult(
             found = true,
             board = DetectedBoard(
-                bounds = bounds,
+                bounds = rawBounds,
                 orientation = orientation,
                 fen = validation.fen,
                 turn = validation.turn,
@@ -388,107 +449,226 @@ object BrawlBoardVision {
                 positionSignature = "$orientation:${validation.fen}"
             ),
             confidence = confidence,
-            reason = null
+            reason = null,
+            diagnostics = diag
         )
     }
 
-    private fun evaluateCheckerboard(
+    private fun findBoardByEdgeComb(
         pixels: IntArray,
         lum: FloatArray,
         w: Int,
         h: Int,
-        x: Int,
-        y: Int,
-        size: Int
-    ): CandidateScore? {
-        val sq = size / 8f
-        var evenR = 0.0; var evenG = 0.0; var evenB = 0.0
-        var oddR = 0.0; var oddG = 0.0; var oddB = 0.0
-        var evenVar = 0.0; var oddVar = 0.0
-        var ec = 0; var oc = 0
-
-        for (r in 0 until 8) {
-            val sy = (y + (r + 0.16f) * sq).toInt().coerceIn(0, h - 1)
-            for (c in 0 until 8) {
-                val sx = (x + (c + 0.16f) * sq).toInt().coerceIn(0, w - 1)
-                val idx = sy * w + sx
-                val px = pixels[idx]
-                val pr = (px shr 16) and 0xFF
-                val pg = (px shr 8) and 0xFF
-                val pb = px and 0xFF
-                val l = lum[idx].toDouble()
-                if ((r + c) % 2 == 0) {
-                    evenR += pr; evenG += pg; evenB += pb
-                    evenVar += l * l
-                    ec++
-                } else {
-                    oddR += pr; oddG += pg; oddB += pb
-                    oddVar += l * l
-                    oc++
-                }
+        roiLeft: Int,
+        roiTop: Int,
+        roiRight: Int,
+        roiBottom: Int,
+        minSide: Int,
+        maxSide: Int
+    ): CombCandidate? {
+        val colGrad = FloatArray(w)
+        val rowGrad = FloatArray(h)
+        for (y in max(1, roiTop) until min(h - 1, roiBottom)) {
+            val rowOff = y * w
+            val prevRow = (y - 1) * w
+            val nextRow = (y + 1) * w
+            var rg = 0f
+            for (x in max(1, roiLeft) until min(w - 1, roiRight)) {
+                val dx = abs(lum[rowOff + x + 1] - lum[rowOff + x - 1])
+                if (dx > 8f) colGrad[x] += min(dx, 90f)
+                val dy = abs(lum[nextRow + x] - lum[prevRow + x])
+                if (dy > 8f) rg += min(dy, 90f)
             }
+            rowGrad[y] = rg
         }
 
-        if (ec == 0 || oc == 0) return null
-        val eMeanR = evenR / ec; val eMeanG = evenG / ec; val eMeanB = evenB / ec
-        val oMeanR = oddR / oc; val oMeanG = oddG / oc; val oMeanB = oddB / oc
-        val rgbDiff = sqrt(colorDistSq(eMeanR, eMeanG, eMeanB, oMeanR, oMeanG, oMeanB))
-        if (rgbDiff < 18.0) return null
+        val cg = smooth1D(colGrad)
+        val rg = smooth1D(rowGrad)
 
-        val eMeanL = 0.299 * eMeanR + 0.587 * eMeanG + 0.114 * eMeanB
-        val oMeanL = 0.299 * oMeanR + 0.587 * oMeanG + 0.114 * oMeanB
-        val eStd = sqrt(max(0.0, evenVar / ec - eMeanL * eMeanL))
-        val oStd = sqrt(max(0.0, oddVar / oc - oMeanL * oMeanL))
-
-        var parityHits = 0
-        for (r2 in 1 until 7) {
-            val sy2 = (y + (r2 + 0.16f) * sq).toInt().coerceIn(0, h - 1)
-            for (c2 in 1 until 7) {
-                val sx2 = (x + (c2 + 0.16f) * sq).toInt().coerceIn(0, w - 1)
-                val p2 = pixels[sy2 * w + sx2]
-                val pr2 = ((p2 shr 16) and 0xFF).toDouble()
-                val pg2 = ((p2 shr 8) and 0xFF).toDouble()
-                val pb2 = (p2 and 0xFF).toDouble()
-                val dEven = colorDistSq(pr2, pg2, pb2, eMeanR, eMeanG, eMeanB)
-                val dOdd = colorDistSq(pr2, pg2, pb2, oMeanR, oMeanG, oMeanB)
-                val isEven = (r2 + c2) % 2 == 0
-                if ((isEven && dEven < dOdd) || (!isEven && dOdd < dEven)) {
-                    parityHits++
+        // Keep top 4 well-separated X-comb candidates so vertical UI bars cannot fool the detector.
+        val topX = ArrayList<RangeCandidate>(4)
+        var size = minSide
+        while (size <= maxSide) {
+            var x0 = roiLeft
+            while (x0 + size <= roiRight + 1) {
+                val sc = combScore(cg, x0, size)
+                if (sc > 0.0) {
+                    insertTopDistinct(topX, RangeCandidate(x0, size, sc), limit = 4, minSep = max(16, size / 12))
                 }
+                x0 += 2
             }
+            size += 4
         }
 
-        if (parityHits < 26) return null
-        val score = rgbDiff * 1.35 + parityHits * 1.55 - (eStd + oStd) * 0.40 +
-            (ln(size.toDouble()) / ln(2.0)) * 3.2
-        return CandidateScore(score, rgbDiff, parityHits)
+        if (topX.isEmpty()) return null
+
+        var best: CombCandidate? = null
+        for (xc in topX) {
+            var bestY = roiTop
+            var bestSize = xc.size
+            var bestYScore = -1.0
+            var ds = -6
+            while (ds <= 6) {
+                val s = (xc.size + ds).coerceIn(minSide, maxSide)
+                if (xc.pos + s <= w) {
+                    var y0 = roiTop
+                    while (y0 + s <= roiBottom + 1) {
+                        val sc = combScore(rg, y0, s)
+                        if (sc > bestYScore) {
+                            bestYScore = sc
+                            bestY = y0
+                            bestSize = s
+                        }
+                        y0 += 2
+                    }
+                }
+                ds += 2
+            }
+            if (bestYScore <= 0.0) continue
+            val eval = evaluateGridParity(pixels, w, h, xc.pos, bestY, bestSize)
+            if (eval.rgbDiff < 14.0 || eval.parityHits < 44) continue
+            val totalScore = (eval.parityHits.toDouble() / 64.0) * 140.0 +
+                min(eval.rgbDiff, 160.0) * 0.45 +
+                (ln(bestSize.toDouble()) / ln(2.0)) * 3.0 -
+                (eval.evenStd + eval.oddStd) * 0.15
+            if (best == null || totalScore > best.totalScore) {
+                best = CombCandidate(
+                    x = xc.pos,
+                    y = bestY,
+                    size = bestSize,
+                    edgeX = xc.score,
+                    edgeY = bestYScore,
+                    rgbDiff = eval.rgbDiff,
+                    parityHits = eval.parityHits,
+                    totalScore = totalScore,
+                    method = "1D-grid"
+                )
+            }
+        }
+        return best
     }
 
-    private fun computeGridEdgeScore(lum: FloatArray, w: Int, h: Int, x: Int, y: Int, size: Int): Double {
+    private fun findBoardBy2DParity(
+        pixels: IntArray,
+        lum: FloatArray,
+        w: Int,
+        h: Int,
+        roiLeft: Int,
+        roiTop: Int,
+        roiRight: Int,
+        roiBottom: Int,
+        minSide: Int,
+        maxSide: Int
+    ): CombCandidate? {
+        val sizeSteps = 12
+        var best: CombCandidate? = null
+        for (sIdx in 0..sizeSteps) {
+            val size = minSide + ((maxSide - minSide) * sIdx) / sizeSteps
+            val sq = size / 8f
+            val step = max(10, (sq * 0.45f).toInt())
+            var y = roiTop
+            while (y + size <= roiBottom + 1) {
+                var x = roiLeft
+                while (x + size <= roiRight + 1) {
+                    val eval = evaluateGridParity(pixels, w, h, x, y, size)
+                    if (eval.rgbDiff >= 16.0 && eval.parityHits >= 46) {
+                        val edge = computeLocal2DEdgeScore(lum, w, h, x, y, size)
+                        val total = (eval.parityHits.toDouble() / 64.0) * 135.0 +
+                            min(eval.rgbDiff, 160.0) * 0.45 +
+                            edge * 1.2 +
+                            (ln(size.toDouble()) / ln(2.0)) * 3.0 -
+                            (eval.evenStd + eval.oddStd) * 0.25
+                        if (best == null || total > best.totalScore) {
+                            best = CombCandidate(
+                                x = x,
+                                y = y,
+                                size = size,
+                                edgeX = edge,
+                                edgeY = edge,
+                                rgbDiff = eval.rgbDiff,
+                                parityHits = eval.parityHits,
+                                totalScore = total,
+                                method = "2D-parity"
+                            )
+                        }
+                    }
+                    x += step
+                }
+                y += step
+            }
+        }
+        return best
+    }
+
+    private fun refineBoundsLocally(
+        lum: FloatArray,
+        w: Int,
+        h: Int,
+        cand: CombCandidate,
+        minSide: Int,
+        maxSide: Int
+    ): CombCandidate {
+        val range = if (cand.method == "2D-parity") max(8, (cand.size / 16)) else 6
+        val step = if (cand.method == "2D-parity") 2 else 1
+        var bestX = cand.x
+        var bestY = cand.y
+        var bestSize = cand.size
+        var bestEdge = computeLocal2DEdgeScore(lum, w, h, cand.x, cand.y, cand.size)
+
+        var ds = -range
+        while (ds <= range) {
+            val s = (cand.size + ds).coerceIn(minSide, maxSide)
+            var dy = -range
+            while (dy <= range) {
+                val y = cand.y + dy
+                if (y >= 0 && y + s <= h) {
+                    var dx = -range
+                    while (dx <= range) {
+                        val x = cand.x + dx
+                        if (x >= 0 && x + s <= w) {
+                            val e = computeLocal2DEdgeScore(lum, w, h, x, y, s)
+                            if (e > bestEdge) {
+                                bestEdge = e
+                                bestX = x
+                                bestY = y
+                                bestSize = s
+                            }
+                        }
+                        dx += step
+                    }
+                }
+                dy += step
+            }
+            ds += step
+        }
+        return cand.copy(x = bestX, y = bestY, size = bestSize)
+    }
+
+    private fun computeLocal2DEdgeScore(lum: FloatArray, w: Int, h: Int, x: Int, y: Int, size: Int): Double {
         val sq = size / 8f
         var sum = 0.0
         var count = 0
-        val sampleStep = max(2, (sq / 6f).toInt())
-        for (line in 1 until 8) {
-            val gx = (x + line * sq).toInt()
+        val sampleStep = max(2, (sq / 8f).toInt())
+        for (line in 1..7) {
+            val gx = (x + line * sq).roundToInt()
             if (gx in 1 until w - 1) {
                 var py = y + sampleStep
                 while (py < y + size - sampleStep) {
                     if (py in 0 until h) {
                         val idx = py * w + gx
-                        sum += abs(lum[idx + 1] - lum[idx - 1])
+                        sum += min(90.0, abs(lum[idx + 1] - lum[idx - 1]).toDouble())
                         count++
                     }
                     py += sampleStep
                 }
             }
-            val gy = (y + line * sq).toInt()
+            val gy = (y + line * sq).roundToInt()
             if (gy in 1 until h - 1) {
                 var px = x + sampleStep
                 while (px < x + size - sampleStep) {
                     if (px in 0 until w) {
                         val idx = gy * w + px
-                        sum += abs(lum[idx + w] - lum[idx - w])
+                        sum += min(90.0, abs(lum[idx + w] - lum[idx - w]).toDouble())
                         count++
                     }
                     px += sampleStep
@@ -496,6 +676,174 @@ object BrawlBoardVision {
             }
         }
         return if (count > 0) sum / count else 0.0
+    }
+
+    private fun evaluateGridParity(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        bx: Int,
+        by: Int,
+        size: Int
+    ): GridParityEval {
+        val sq = size / 8f
+        val squareBg = Array(8) { Array(8) { DoubleArray(3) } }
+        // Sample 4 edge points per square (avoids centered pieces & top-left/bottom-right coordinate text).
+        val offsets = arrayOf(
+            floatArrayOf(0.14f, 0.82f),
+            floatArrayOf(0.86f, 0.18f),
+            floatArrayOf(0.14f, 0.50f),
+            floatArrayOf(0.86f, 0.50f)
+        )
+        val rBuf = IntArray(4)
+        val gBuf = IntArray(4)
+        val bBuf = IntArray(4)
+
+        var er = 0.0; var eg = 0.0; var eb = 0.0; var ev = 0.0; var ec = 0
+        var or_ = 0.0; var og = 0.0; var ob = 0.0; var ov = 0.0; var oc = 0
+
+        for (r in 0 until 8) {
+            for (c in 0 until 8) {
+                for (i in 0 until 4) {
+                    val px = (bx + (c + offsets[i][0]) * sq).toInt().coerceIn(0, w - 1)
+                    val py = (by + (r + offsets[i][1]) * sq).toInt().coerceIn(0, h - 1)
+                    val p = pixels[py * w + px]
+                    rBuf[i] = (p shr 16) and 0xFF
+                    gBuf[i] = (p shr 8) and 0xFF
+                    bBuf[i] = p and 0xFF
+                }
+                val mr = median(rBuf, 4)
+                val mg = median(gBuf, 4)
+                val mb = median(bBuf, 4)
+                squareBg[r][c][0] = mr
+                squareBg[r][c][1] = mg
+                squareBg[r][c][2] = mb
+                val ml = 0.299 * mr + 0.587 * mg + 0.114 * mb
+                if ((r + c) % 2 == 0) {
+                    er += mr; eg += mg; eb += mb; ev += ml * ml; ec++
+                } else {
+                    or_ += mr; og += mg; ob += mb; ov += ml * ml; oc++
+                }
+            }
+        }
+
+        val emr = er / max(1, ec); val emg = eg / max(1, ec); val emb = eb / max(1, ec)
+        val omr = or_ / max(1, oc); val omg = og / max(1, oc); val omb = ob / max(1, oc)
+        val eml = 0.299 * emr + 0.587 * emg + 0.114 * emb
+        val oml = 0.299 * omr + 0.587 * omg + 0.114 * omb
+        val eStd = sqrt(max(0.0, ev / max(1, ec) - eml * eml))
+        val oStd = sqrt(max(0.0, ov / max(1, oc) - oml * oml))
+        val rgbDiff = sqrt(colorDistSq(emr, emg, emb, omr, omg, omb))
+
+        var parityHits = 0
+        for (r in 0 until 8) {
+            for (c in 0 until 8) {
+                val bg = squareBg[r][c]
+                val dEven = colorDistSq(bg[0], bg[1], bg[2], emr, emg, emb)
+                val dOdd = colorDistSq(bg[0], bg[1], bg[2], omr, omg, omb)
+                val isEven = (r + c) % 2 == 0
+                if ((isEven && dEven < dOdd) || (!isEven && dOdd < dEven)) {
+                    parityHits++
+                }
+            }
+        }
+        return GridParityEval(rgbDiff, parityHits, squareBg, eStd, oStd)
+    }
+
+    private fun computeOtsuMidpointThreshold(values: List<Double>): Double {
+        if (values.size < 2) return 128.0
+        val n = values.size.toDouble()
+        var bestVar = -1.0
+        val bestCandidates = ArrayList<Double>()
+        var th = 36
+        while (th <= 220) {
+            var w1 = 0; var s1 = 0.0
+            var w2 = 0; var s2 = 0.0
+            for (v in values) {
+                if (v < th) { w1++; s1 += v } else { w2++; s2 += v }
+            }
+            if (w1 > 0 && w2 > 0) {
+                val m1 = s1 / w1
+                val m2 = s2 / w2
+                val between = (w1 / n) * (w2 / n) * (m1 - m2) * (m1 - m2)
+                if (between > bestVar + 1e-4) {
+                    bestVar = between
+                    bestCandidates.clear()
+                    bestCandidates.add(th.toDouble())
+                } else if (abs(between - bestVar) <= 1e-4) {
+                    bestCandidates.add(th.toDouble())
+                }
+            }
+            th += 4
+        }
+        return if (bestCandidates.isEmpty()) 128.0 else bestCandidates.average()
+    }
+
+    private fun pickKings(occupied: List<OccupiedSquare>, orientation: Char): Pair<OccupiedSquare?, OccupiedSquare?> {
+        val whiteBackRow = if (orientation == 'w') 7 else 0
+        val blackBackRow = if (orientation == 'w') 0 else 7
+        val whites = occupied.filter { it.color == 'w' }.sortedByDescending {
+            it.massRatio + (if (it.r == whiteBackRow) 0.12 else 0.0)
+        }
+        val blacks = occupied.filter { it.color == 'b' }.sortedByDescending {
+            it.massRatio + (if (it.r == blackBackRow) 0.12 else 0.0)
+        }
+        val wKing = whites.firstOrNull()
+        val bKing = blacks.firstOrNull { bk ->
+            wKing == null || abs(wKing.r - bk.r) > 1 || abs(wKing.c - bk.c) > 1
+        } ?: blacks.firstOrNull()
+        return Pair(wKing, bKing)
+    }
+
+    private fun smooth1D(arr: FloatArray): FloatArray {
+        val n = arr.size
+        val out = FloatArray(n)
+        for (i in 1 until n - 1) {
+            out[i] = 0.25f * arr[i - 1] + 0.5f * arr[i] + 0.25f * arr[i + 1]
+        }
+        return out
+    }
+
+    private fun combScore(sm: FloatArray, pos: Int, size: Int): Double {
+        val sq = size / 8.0
+        var internal = 0.0
+        var valley = 0.0
+        val n = sm.size
+        for (k in 0..8) {
+            val px = (pos + k * sq).roundToInt()
+            if (px < 0 || px >= n) return -1.0
+            var pk = 0f
+            val pStart = max(0, px - 2)
+            val pEnd = min(n - 1, px + 2)
+            for (j in pStart..pEnd) {
+                if (sm[j] > pk) pk = sm[j]
+            }
+            internal += if (k in 1..7) pk.toDouble() else pk * 0.55
+            if (k < 8) {
+                val mid = (pos + (k + 0.5) * sq).roundToInt()
+                if (mid in 0 until n) valley += sm[mid].toDouble()
+            }
+        }
+        return (internal / 8.1) - (valley / 8.0) * 0.75
+    }
+
+    private fun insertTopDistinct(
+        list: MutableList<RangeCandidate>,
+        cand: RangeCandidate,
+        limit: Int,
+        minSep: Int
+    ) {
+        val dupIdx = list.indexOfFirst {
+            abs(it.pos - cand.pos) < minSep && abs(it.size - cand.size) < minSep
+        }
+        if (dupIdx >= 0) {
+            if (cand.score > list[dupIdx].score) list[dupIdx] = cand
+            list.sortByDescending { it.score }
+            return
+        }
+        list.add(cand)
+        list.sortByDescending { it.score }
+        if (list.size > limit) list.removeAt(list.size - 1)
     }
 
     private fun isSolidBarRow(lum: FloatArray, w: Int, row: Int): Boolean {
