@@ -452,6 +452,35 @@ class BrawlOverlayService : Service() {
         fun getDetectedBoardState(): String = lastBoardPayloadJson
 
         @JavascriptInterface
+        fun evaluatePositionNative(fen: String, botId: String, personality: String): String {
+            return runCatching {
+                val bots = BrawlChessCore.loadBotsFromAssets(this@BrawlOverlayService)
+                val bot = bots.firstOrNull { it.id == botId }
+                    ?: BrawlChessCore.DEFAULT_BOTS.firstOrNull { it.id == "bot_strategist_1800" }
+                    ?: bots.first()
+                val raw = BrawlChessCore.evaluateLocally(fen, bot, personality.ifBlank { "balanced" })
+                    ?: return@runCatching ""
+                val enriched = BrawlChessCore.enrichSuggestion(fen, raw, bot)
+                JSONObject().apply {
+                    put("uci", enriched.uci)
+                    put("san", enriched.san)
+                    put("from", enriched.from)
+                    put("to", enriched.to)
+                    put("evaluationText", enriched.evaluationText)
+                    put("depth", enriched.depth)
+                    put("computeMs", enriched.computeMs)
+                    put("engineSource", enriched.engineSource)
+                    put("explanation", enriched.explanation)
+                    put("pieceName", enriched.pieceName)
+                    put("pieceSymbol", enriched.pieceSymbol)
+                    put("moveCategory", enriched.moveCategory)
+                    put("consequence", enriched.consequence)
+                    put("legalMovesCount", enriched.legalMovesCount)
+                }.toString()
+            }.getOrDefault("")
+        }
+
+        @JavascriptInterface
         fun syncSettingsFromFloating(json: String) {
             mainHandler.post {
                 runCatching {
@@ -1146,6 +1175,7 @@ class BrawlOverlayService : Service() {
         webViewReady = false
 
         runCatching { windowManager.addView(container, lp) }
+        NexusAssetServer.ensureServiceWorkerInterception(this, prefs)
         val targetUrl = if (NexusAssetServer.hasBundledWebApp(this)) {
             NexusAssetServer.FLOATING_BRAWL_URL
         } else {

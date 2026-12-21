@@ -645,10 +645,13 @@ class BrawlAnalysisEngine {
 
     // Route ∞ INFINIT to multithreaded server Big-NNUE core when online (fallback to local WASM if unavailable)
     const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const isAndroidWebView =
+      typeof navigator !== 'undefined' && /NexusAndroidApp\/|NexusFloatingBrawl\//i.test(navigator.userAgent);
     if (isInfinitBot(bot) && !params.eloOverride && isOnline) {
       const ctrl = new AbortController();
       this.serverAbort = ctrl;
-      const timeoutMs = Math.max(850, Math.min(16000, budget.targetBudgetMs + 900));
+      const baseTimeout = Math.max(850, Math.min(16000, budget.targetBudgetMs + 900));
+      const timeoutMs = isAndroidWebView ? Math.min(1800, baseTimeout) : baseTimeout;
       const abortTimer = window.setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const resp = await fetch(resolveApiUrl('/api/chess/brawl/suggest'), {
@@ -716,6 +719,52 @@ class BrawlAnalysisEngine {
         ),
       ]);
     } catch {
+      // Strictly on-device verified legal fallback when a restricted OEM WebView blocks Web Workers
+      if (typeof window !== 'undefined') {
+        try {
+          const wWin = window as Window & {
+            NexusAndroid?: { evaluatePositionNative?: (fen: string, botId: string, personality: string) => string };
+            NexusFloatingBridge?: { evaluatePositionNative?: (fen: string, botId: string, personality: string) => string };
+          };
+          const nativeFn = wWin.NexusAndroid?.evaluatePositionNative || wWin.NexusFloatingBridge?.evaluatePositionNative;
+          if (typeof nativeFn === 'function') {
+            const rawJson = nativeFn(params.fen, bot.id, personality);
+            if (rawJson) {
+              const parsed = JSON.parse(rawJson) as { uci?: string; evaluationText?: string; depth?: number; computeMs?: number };
+              if (parsed.uci) {
+                const mv = parseUciMove(state, parsed.uci);
+                if (mv) {
+                  const nativeSuggestion = this.buildSuggestionObject({
+                    fen: params.fen,
+                    state,
+                    uci: parsed.uci,
+                    scoreCp: null,
+                    mateIn: null,
+                    depth: typeof parsed.depth === 'number' ? parsed.depth : 2,
+                    pvUci: [parsed.uci],
+                    bot,
+                    personality,
+                    timeControlClass,
+                    computeMs: typeof parsed.computeMs === 'number' ? parsed.computeMs : 50,
+                    targetBudgetMs: budget.targetBudgetMs,
+                    isProvisional: false,
+                    source: 'worker',
+                  });
+                  if (nativeSuggestion) {
+                    if (typeof parsed.evaluationText === 'string' && parsed.evaluationText.trim()) {
+                      nativeSuggestion.evalLabel = parsed.evaluationText.trim();
+                    }
+                    this.setCached(cacheKey, nativeSuggestion);
+                    return nativeSuggestion;
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // ignore native fallback error
+        }
+      }
       return null;
     }
 

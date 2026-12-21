@@ -32,7 +32,7 @@ interface NexusNativeDownloadBridge {
 
 function getNativeDownloadBridge(): NexusNativeDownloadBridge | null {
   if (typeof window === 'undefined') return null;
-  const b = (window as Window & { NexusBrawlNative?: NexusNativeDownloadBridge }).NexusBrawlNative;
+  const b = (window as Window & { NexusAndroid?: NexusNativeDownloadBridge }).NexusAndroid;
   return b && typeof b === 'object' ? b : null;
 }
 

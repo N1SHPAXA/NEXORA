@@ -499,8 +499,8 @@ function NexusChessVoidApp() {
   function handleDirectApkDownload() {
     arcadeAudio.playClick();
     const nativeBridge = (window as Window & {
-      NexusBrawlNative?: { downloadAndInstallUpdate?: (payload: string) => void; checkForUpdate?: () => void };
-    }).NexusBrawlNative;
+      NexusAndroid?: { downloadAndInstallUpdate?: (payload: string) => void; checkForUpdate?: () => void };
+    }).NexusAndroid;
     if (nativeBridge?.downloadAndInstallUpdate) {
       nativeBridge.downloadAndInstallUpdate('{}');
       pushToast('Starting verified NEXUS Android APK download...', 'success');

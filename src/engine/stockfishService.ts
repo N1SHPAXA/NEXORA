@@ -922,21 +922,31 @@ class StockfishService {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           throw new Error('Offline — using local Stockfish 17.1 WASM');
         }
-        const res = await fetch(resolveApiUrl('/api/chess/infinit/stream'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            searchId,
-            slot: params.slot || 'default',
-            fen: params.fen,
-            movetimeMs: params.movetimeMs ?? 3000,
-            maxDepth: params.maxDepth ?? 0,
-            multiPv: params.multiPv ?? 1,
-            threads: params.threads,
-            hashMb: params.hashMb,
-          }),
-          signal: controller.signal,
-        });
+        const isAndroidWebView =
+          typeof navigator !== 'undefined' && /NexusAndroidApp\/|NexusFloatingBrawl\//i.test(navigator.userAgent);
+        const connectTimer = isAndroidWebView
+          ? window.setTimeout(() => controller.abort(), 1800)
+          : null;
+        let res: Response;
+        try {
+          res = await fetch(resolveApiUrl('/api/chess/infinit/stream'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              searchId,
+              slot: params.slot || 'default',
+              fen: params.fen,
+              movetimeMs: params.movetimeMs ?? 3000,
+              maxDepth: params.maxDepth ?? 0,
+              multiPv: params.multiPv ?? 1,
+              threads: params.threads,
+              hashMb: params.hashMb,
+            }),
+            signal: controller.signal,
+          });
+        } finally {
+          if (connectTimer !== null) window.clearTimeout(connectTimer);
+        }
 
         if (!res.ok || !res.body) {
           throw new Error(`INFINIT stream returned status ${res.status}`);

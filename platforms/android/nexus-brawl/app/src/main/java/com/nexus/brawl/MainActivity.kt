@@ -19,10 +19,12 @@ import android.os.Bundle
 import android.os.Message
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
@@ -328,6 +330,35 @@ class MainActivity : AppCompatActivity() {
                 runCatching { prefs.saveLastAnalysisJson(json) }
             }
         }
+
+        @JavascriptInterface
+        fun evaluatePositionNative(fen: String, botId: String, personality: String): String {
+            return runCatching {
+                val bots = BrawlChessCore.loadBotsFromAssets(this@MainActivity)
+                val bot = bots.firstOrNull { it.id == botId }
+                    ?: BrawlChessCore.DEFAULT_BOTS.firstOrNull { it.id == "bot_strategist_1800" }
+                    ?: bots.first()
+                val raw = BrawlChessCore.evaluateLocally(fen, bot, personality.ifBlank { "balanced" })
+                    ?: return@runCatching ""
+                val enriched = BrawlChessCore.enrichSuggestion(fen, raw, bot)
+                JSONObject().apply {
+                    put("uci", enriched.uci)
+                    put("san", enriched.san)
+                    put("from", enriched.from)
+                    put("to", enriched.to)
+                    put("evaluationText", enriched.evaluationText)
+                    put("depth", enriched.depth)
+                    put("computeMs", enriched.computeMs)
+                    put("engineSource", enriched.engineSource)
+                    put("explanation", enriched.explanation)
+                    put("pieceName", enriched.pieceName)
+                    put("pieceSymbol", enriched.pieceSymbol)
+                    put("moveCategory", enriched.moveCategory)
+                    put("consequence", enriched.consequence)
+                    put("legalMovesCount", enriched.legalMovesCount)
+                }.toString()
+            }.getOrDefault("")
+        }
     }
 
     private val overlayLauncher = registerForActivityResult(
@@ -415,6 +446,8 @@ class MainActivity : AppCompatActivity() {
 
         prefs = BrawlPrefs(this)
         updateChecker = BrawlUpdateChecker(this)
+        // Ensure Web Worker subresource requests (Stockfish .wasm) are intercepted on all WebViews
+        NexusAssetServer.ensureServiceWorkerInterception(this, prefs)
         val saved = prefs.load()
         val bots = BrawlChessCore.loadBotsFromAssets(this)
         orbOverlayOpen = savedInstanceState?.getBoolean(STATE_ORB_OPEN, false) ?: false
@@ -692,6 +725,19 @@ class MainActivity : AppCompatActivity() {
             }
 
             webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        when (consoleMessage.messageLevel()) {
+                            ConsoleMessage.MessageLevel.ERROR ->
+                                Log.e("NexusWebView", "[${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}")
+                            ConsoleMessage.MessageLevel.WARNING ->
+                                Log.w("NexusWebView", "[${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}")
+                            else -> Unit
+                        }
+                    }
+                    return false
+                }
+
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     if (newProgress in 1..99 && !hasBundledWebApp) {
                         webProgress.visibility = View.VISIBLE
