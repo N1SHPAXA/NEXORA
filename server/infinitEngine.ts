@@ -159,7 +159,12 @@ class InfinitEngineManager {
   private configuredSkillLevel = 20;
   private configuredLimitElo: number | null = null;
   private configuredBaseOptions = false;
+  private isInitialized = false;
   private nnueBannerFiles: string[] = [];
+
+  public isReady(): boolean {
+    return Boolean(this.proc && !this.proc.killed && this.isInitialized);
+  }
 
   private getBinaryPath(): { path: string; isFull: boolean } {
     if (fs.existsSync(FULL_NNUE_BINARY)) {
@@ -168,7 +173,7 @@ class InfinitEngineManager {
     return { path: LITE_BINARY, isFull: false };
   }
 
-  private ensureProcess(): Promise<void> {
+  private ensureProcess(initialThreads?: number, initialHashMb?: number): Promise<void> {
     if (this.proc && !this.proc.killed && this.initPromise) {
       return this.initPromise;
     }
@@ -190,6 +195,7 @@ class InfinitEngineManager {
         this.configuredHashMb = -1;
         this.configuredMultiPv = -1;
         this.configuredBaseOptions = false;
+        this.isInitialized = false;
         this.nnueBannerFiles = isFull
           ? ['nn-1c0000000000.nnue (133MiB)', 'nn-37f18f62d772.nnue (6MiB)']
           : ['nn-37f18f62d772.nnue'];
@@ -216,23 +222,28 @@ class InfinitEngineManager {
             if (line === 'uciok' && !uciOk) {
               uciOk = true;
               const caps = detectInfinitCapabilities();
+              const bootThreads = caps.supportsMultithreading
+                ? Math.max(1, Math.min(caps.safeMaxThreads, Math.round(initialThreads ?? caps.recommendedThreads)))
+                : 1;
+              const bootHashMb = Math.max(16, Math.min(caps.safeMaxHashMb, Math.round(initialHashMb ?? caps.recommendedHashMb)));
               this.sendRaw('setoption name Skill Level value 20');
               this.sendRaw('setoption name UCI_LimitStrength value false');
               this.sendRaw('setoption name UCI_ShowWDL value true');
               this.sendRaw('setoption name Ponder value false');
               if (caps.supportsMultithreading) {
-                this.sendRaw(`setoption name Threads value ${caps.recommendedThreads}`);
-                this.configuredThreads = caps.recommendedThreads;
+                this.sendRaw(`setoption name Threads value ${bootThreads}`);
+                this.configuredThreads = bootThreads;
               } else {
                 this.configuredThreads = 1;
               }
-              this.sendRaw(`setoption name Hash value ${caps.recommendedHashMb}`);
-              this.configuredHashMb = caps.recommendedHashMb;
+              this.sendRaw(`setoption name Hash value ${bootHashMb}`);
+              this.configuredHashMb = bootHashMb;
               this.sendRaw('isready');
               continue;
             }
 
             if (line === 'readyok') {
+              this.isInitialized = true;
               if (!settled) {
                 settled = true;
                 clearTimeout(bootTimeout);
@@ -265,6 +276,7 @@ class InfinitEngineManager {
           this.activeSearch = null;
           this.proc = null;
           this.initPromise = null;
+          this.isInitialized = false;
           const waiters = this.readyResolvers.splice(0, this.readyResolvers.length);
           for (const fn of waiters) fn();
           if (!settled) {
@@ -315,6 +327,7 @@ class InfinitEngineManager {
     this.initPromise = null;
     this.stdoutBuf = '';
     this.configuredBaseOptions = false;
+    this.isInitialized = false;
   }
 
   private waitReady(): Promise<void> {
@@ -593,7 +606,7 @@ class InfinitEngineManager {
         };
       }
 
-      await this.ensureProcess();
+      await this.ensureProcess(threads, hashMb);
       if (cancelledBeforeStart) {
         return {
           searchId: params.searchId,
@@ -643,12 +656,11 @@ class InfinitEngineManager {
         this.configuredMultiPv = multiPv;
         optionsChanged = true;
       }
-      if (
-        optionsChanged ||
+      const strengthChanged =
         !this.configuredBaseOptions ||
         skillLevel !== this.configuredSkillLevel ||
-        limitElo !== this.configuredLimitElo
-      ) {
+        limitElo !== this.configuredLimitElo;
+      if (optionsChanged || strengthChanged) {
         this.sendRaw(`setoption name Skill Level value ${skillLevel}`);
         this.configuredSkillLevel = skillLevel;
         if (limitElo !== null) {
@@ -660,6 +672,9 @@ class InfinitEngineManager {
         this.configuredLimitElo = limitElo;
         this.sendRaw('setoption name UCI_ShowWDL value true');
         this.configuredBaseOptions = true;
+        if (strengthChanged) {
+          this.sendRaw('ucinewgame');
+        }
       }
 
       await this.waitReady();

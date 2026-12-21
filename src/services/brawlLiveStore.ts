@@ -12,6 +12,8 @@ export interface BrawlLiveSnapshot {
   suggestion: BrawlSuggestion | null;
   analyzing: boolean;
   justConfirmed: boolean;
+  engineUnavailable?: boolean;
+  unavailableReason?: string | null;
 }
 
 export interface BrawlLiveActions {
@@ -26,6 +28,8 @@ const DEFAULT_SNAPSHOT: BrawlLiveSnapshot = {
   suggestion: null,
   analyzing: false,
   justConfirmed: false,
+  engineUnavailable: false,
+  unavailableReason: null,
 };
 
 let currentSnapshot: BrawlLiveSnapshot = DEFAULT_SNAPSHOT;

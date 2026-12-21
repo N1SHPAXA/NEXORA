@@ -30,6 +30,7 @@ import type {
 import type { ChessBotProfile } from '../../types/chess';
 import { BotAvatarSvg } from '../chess/BotAvatarSvg';
 import { BrawlMark } from './BrawlLogo';
+import { BrawlPurpleBox } from './BrawlPurpleBox';
 
 interface BrawlCompactPanelProps {
   settings: BrawlSettings;
@@ -48,6 +49,8 @@ interface BrawlCompactPanelProps {
   embeddedOverlayMode?: boolean;
   onMinimize?: () => void;
   onNativeHeaderDrag?: (phase: 'start' | 'move' | 'end', deltaX: number, deltaY: number) => void;
+  engineUnavailable?: boolean;
+  unavailableReason?: string | null;
 }
 
 const PANEL_WIDTH = 340;
@@ -98,6 +101,8 @@ export function BrawlCompactPanel({
   embeddedOverlayMode = false,
   onMinimize,
   onNativeHeaderDrag,
+  engineUnavailable = false,
+  unavailableReason = null,
 }: BrawlCompactPanelProps) {
   const [botPickerOpen, setBotPickerOpen] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState(460);
@@ -145,9 +150,16 @@ export function BrawlCompactPanel({
     12
   );
 
-  const [dragOverride, setDragOverride] = useState<{ x: number; y: number } | null>(null);
-  const dragOverrideRef = useRef<{ x: number; y: number } | null>(null);
-  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; ox: number; oy: number } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    ox: number;
+    oy: number;
+    latestX: number;
+    latestY: number;
+  } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
   const nativeDragRef = useRef<{ pointerId: number; startScreenX: number; startScreenY: number; dpr: number } | null>(null);
 
   useEffect(() => {
@@ -167,7 +179,7 @@ export function BrawlCompactPanel({
       const dy = Math.round((e.screenY - nd.startScreenY) * nd.dpr);
       onNativeHeaderDrag?.('end', dx, dy);
     };
-    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     return () => {
@@ -179,33 +191,58 @@ export function BrawlCompactPanel({
 
   useEffect(() => {
     if (embeddedOverlayMode) return;
-    const onMove = (e: PointerEvent) => {
-      if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
+    const flushDragTransform = () => {
+      dragRafRef.current = null;
       const d = dragRef.current;
+      if (!d || !panelRef.current) return;
+      panelRef.current.style.transform = `translate3d(${d.latestX}px, ${d.latestY}px, 0)`;
+    };
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.pointerId !== e.pointerId) return;
       const liveHeight = panelRef.current?.offsetHeight || 460;
       const clamped = clampFloatingCoord(
         d.ox + (e.clientX - d.startX),
         d.oy + (e.clientY - d.startY),
         Math.min(PANEL_WIDTH, Math.max(276, viewport.w - 20)),
         liveHeight,
-        12
+        10
       );
-      dragOverrideRef.current = clamped;
-      setDragOverride(clamped);
+      d.latestX = clamped.x;
+      d.latestY = clamped.y;
+      if (dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(flushDragTransform);
+      }
     };
     const onUp = (e: PointerEvent) => {
-      if (!dragRef.current || dragRef.current.pointerId !== e.pointerId) return;
       const d = dragRef.current;
+      if (!d || d.pointerId !== e.pointerId) return;
       dragRef.current = null;
-      const latestPos = dragOverrideRef.current ?? { x: d.ox, y: d.oy };
-      dragOverrideRef.current = null;
-      setDragOverride(null);
-      updateBrawlSettings({ panelPos: latestPos });
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      const liveHeight = panelRef.current?.offsetHeight || 460;
+      const finalPos = clampFloatingCoord(
+        d.ox + (e.clientX - d.startX),
+        d.oy + (e.clientY - d.startY),
+        Math.min(PANEL_WIDTH, Math.max(276, viewport.w - 20)),
+        liveHeight,
+        10
+      );
+      if (panelRef.current) {
+        panelRef.current.style.transform = `translate3d(${finalPos.x}px, ${finalPos.y}px, 0)`;
+      }
+      updateBrawlSettings({ panelPos: finalPos });
     };
-    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     return () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -222,8 +259,8 @@ export function BrawlCompactPanel({
   const sliderPct =
     ((responseDelayMs - MIN_RESPONSE_TIME_MS) / (MAX_RESPONSE_TIME_MS - MIN_RESPONSE_TIME_MS)) * 100;
 
-  const finalX = dragOverride?.x ?? resolvedPos.x;
-  const finalY = dragOverride?.y ?? resolvedPos.y;
+  const finalX = resolvedPos.x;
+  const finalY = resolvedPos.y;
   const isAssistantOn = embeddedOverlayMode ? true : settings.active;
   const waitingForTurn =
     phase === 'ready' &&
@@ -251,8 +288,8 @@ export function BrawlCompactPanel({
       }
       className={
         embeddedOverlayMode
-          ? 'w-full overflow-hidden rounded-2xl border border-purple-400/35 bg-[#06050E]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.18),0_20px_48px_-14px_rgba(88,28,135,0.82)] backdrop-blur-2xl'
-          : 'animate-panel-enter fixed overflow-hidden rounded-2xl border border-purple-400/35 bg-[#06050E]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.18),0_28px_76px_-16px_rgba(88,28,135,0.82)] backdrop-blur-2xl'
+          ? 'w-full overflow-hidden rounded-2xl border border-purple-400/40 bg-[#06050E]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.22),inset_0_0_0_1px_rgba(56,189,248,0.08),0_20px_52px_-12px_rgba(88,28,135,0.85)] backdrop-blur-2xl'
+          : 'brawl-panel-enter fixed overflow-hidden rounded-2xl border border-purple-400/40 bg-[#06050E]/96 text-slate-100 shadow-[inset_0_1px_0_0_rgba(233,213,255,0.22),inset_0_0_0_1px_rgba(56,189,248,0.08),0_28px_78px_-14px_rgba(88,28,135,0.85)] backdrop-blur-2xl will-change-transform'
       }
     >
       {/* Header — Draggable Obsidian Glass Bar with Futuristic BrawlMark */}
@@ -261,6 +298,11 @@ export function BrawlCompactPanel({
           if ((e.target as HTMLElement | null)?.closest('button, input, select, label, a')) return;
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           e.preventDefault();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore pointer capture unavailability
+          }
           if (embeddedOverlayMode && onNativeHeaderDrag) {
             nativeDragRef.current = {
               pointerId: e.pointerId,
@@ -277,10 +319,12 @@ export function BrawlCompactPanel({
             startY: e.clientY,
             ox: finalX,
             oy: finalY,
+            latestX: finalX,
+            latestY: finalY,
           };
         }}
         style={{ touchAction: 'none' }}
-        className="flex cursor-move select-none items-center justify-between gap-2 border-b border-purple-400/20 bg-[linear-gradient(105deg,rgba(12,8,28,0.98)_0%,rgba(16,11,34,0.96)_55%,rgba(10,19,40,0.96)_100%)] px-3.5 py-2.5"
+        className="flex cursor-grab active:cursor-grabbing select-none items-center justify-between gap-2 border-b border-purple-400/25 bg-[linear-gradient(108deg,rgba(10,7,26,0.98)_0%,rgba(16,11,36,0.96)_55%,rgba(10,20,44,0.96)_100%)] px-3.5 py-2.5"
       >
         <div className="group/brawl flex min-w-0 items-center gap-2.5">
           <BrawlMark
@@ -459,50 +503,27 @@ export function BrawlCompactPanel({
                   {formatResponseTimeLabel(responseDelayMs)}
                 </span>
               </div>
+            ) : engineUnavailable && !suggestion ? (
+              <BrawlPurpleBox
+                boardFen={detectedBoard?.fen || ''}
+                boardTurn={settings.whichPlay}
+                explicitSuggestion={null}
+                explicitAnalyzing={false}
+                explicitUnavailable
+                explicitUnavailableReason={unavailableReason}
+                compact
+              />
             ) : suggestion ? (
-              <div className="space-y-1.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-display text-lg font-extrabold tracking-tight text-white">
-                      {suggestion.san}
-                    </span>
-                    <span className="font-mono text-xs font-bold text-purple-300">
-                      {suggestion.fromSquare} → {suggestion.toSquare}
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs font-bold text-sky-300 tabular-nums">
-                    {suggestion.evalLabel}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400 tabular-nums">
-                  <span className="truncate">
-                    {suggestion.pieceSquareLabel}
-                  </span>
-                  <span className="shrink-0 font-mono">
-                    {analyzing ? 'Refining · ' : suggestion.isProvisional ? 'Quick · ' : ''}
-                    d{suggestion.depth} · {suggestion.computeMs}ms
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] pt-1.5 text-[10px] text-slate-400">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-[3px] border border-purple-100 bg-[#C084FC] shadow-[0_0_8px_rgba(192,132,252,0.95)]" />
-                    <span>Start</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-[3px] border border-purple-300/60 bg-[#A855F7]/35" />
-                    <span>Path</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-[3px] border border-purple-300/80 bg-[#3B0764]" />
-                    <span>Target</span>
-                  </span>
-                </div>
-              </div>
+              <BrawlPurpleBox
+                boardFen={suggestion.fen}
+                boardTurn={settings.whichPlay}
+                explicitSuggestion={suggestion}
+                explicitAnalyzing={analyzing}
+                compact
+              />
             ) : (
               <div className="text-xs text-slate-400">
-                Board ready · Calculating legal suggestion...
+                Board ready · Calculating best move...
               </div>
             )}
           </div>
@@ -587,7 +608,11 @@ export function BrawlCompactPanel({
           </button>
 
           {botPickerOpen && (
-            <div className="mt-1.5 max-h-[196px] space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-purple-400/25 bg-[#070511] p-1.5">
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="mt-1.5 max-h-[196px] space-y-1 overflow-y-auto overscroll-contain rounded-lg border border-purple-400/30 bg-[#070511] p-1.5"
+            >
               {officialBots.map((bot) => {
                 const selected = settings.selectedBotId === bot.id;
                 return (
@@ -655,7 +680,7 @@ export function BrawlCompactPanel({
                   touchAction: 'none',
                   background: `linear-gradient(to right, #3B82F6 0%, #8B5CF6 ${Math.max(0, sliderPct * 0.65)}%, #C084FC ${sliderPct}%, rgba(255,255,255,0.14) ${sliderPct}%, rgba(255,255,255,0.14) 100%)`,
                 }}
-                className="h-2 w-full cursor-pointer appearance-none rounded-full accent-purple-300"
+                className="brawl-range-slider h-2 w-full cursor-pointer appearance-none rounded-full accent-purple-300"
               />
             </div>
 

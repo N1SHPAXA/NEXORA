@@ -1448,7 +1448,11 @@ export function NexusChess({
             cand.tr === mv.tr &&
             cand.tc === mv.tc &&
             cand.promo === mv.promo
-        ) || legalPool[0];
+        ) ||
+        (effectiveExperimental
+          ? pickExperimentalAiMove(preExecState, effectiveBot.rating || 1800, initialHadKings).move
+          : pickFallbackAiMove(preExecState, effectiveBot.rating || 1800).move) ||
+        legalPool[0];
       if (!exactLegal) return;
 
       const activeBudget = sampleResponseBudget(aiControlRef.current.responseTime, () => 0.5);
@@ -1650,6 +1654,8 @@ export function NexusChess({
             const mv = parseUciMove(currentSnapshot, picked.uci);
             if (mv) return { move: mv, timedOut: Boolean(picked.timedOut) };
           }
+          const fb = pickFallbackAiMove(currentSnapshot, effectiveBot.rating || 1800);
+          if (fb.move) return { move: fb.move, timedOut: Boolean(picked.timedOut) };
           const legal = generateLegalMoves(currentSnapshot);
           return { move: legal[0] || null, timedOut: Boolean(picked.timedOut) };
         })();
@@ -1661,11 +1667,15 @@ export function NexusChess({
         if (calcResult.move) {
           await executeAndVerifyMove(calcResult.move, calcResult.timedOut);
         } else {
+          const fallbackMove = effectiveExperimental
+            ? pickExperimentalAiMove(stateRef.current, effectiveBot.rating || 1800, initialHadKings).move
+            : pickFallbackAiMove(stateRef.current, effectiveBot.rating || 1800).move;
           const fallbackLegal = effectiveExperimental
             ? generateExperimentalMoves(stateRef.current)
             : generateLegalMoves(stateRef.current);
-          if (fallbackLegal[0]) {
-            await executeAndVerifyMove(fallbackLegal[0], calcResult.timedOut);
+          const chosenFallback = fallbackMove || fallbackLegal[0] || null;
+          if (chosenFallback) {
+            await executeAndVerifyMove(chosenFallback, calcResult.timedOut);
           }
         }
       } finally {

@@ -87,10 +87,7 @@ export function computeAdaptiveTimeBudget(params: {
             ? 15
             : 12;
 
-  const multiPv =
-    params.personality !== 'balanced' && effectiveTarget >= 250 && params.legalMovesCount > 1
-      ? Math.min(3, params.legalMovesCount)
-      : 1;
+  const multiPv = 1;
 
   return {
     targetBudgetMs: effectiveTarget,
@@ -114,6 +111,10 @@ export function buildPieceSquareLabel(state: ChessState, move: Move): string {
   const sq = coordToSquare(move.fr, move.fc);
   if (!piece) return `Piece on ${sq}`;
   return `${PIECE_TITLES[piece.type]} on ${sq}`;
+}
+
+export function getPieceDisplayName(piece: PieceType): string {
+  return PIECE_TITLES[piece] || 'Piece';
 }
 
 export function buildStrategicHintText(
@@ -318,6 +319,9 @@ function scoreCandidateForPersonality(
 class BrawlAnalysisEngine {
   private worker: Worker | null = null;
   private ready = false;
+  private readyResolvers: Array<() => void> = [];
+  private needsFlush = false;
+  private lastOptionsSignature: string | null = null;
   private initPromise: Promise<void> | null = null;
   private currentEpoch = 0;
   private activeJob: {
@@ -350,6 +354,34 @@ class BrawlAnalysisEngine {
   private cache = new Map<string, BrawlSuggestion>();
   private serverAbort: AbortController | null = null;
 
+  private waitReady(timeoutMs = 1500): Promise<boolean> {
+    if (!this.worker) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const onReady = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(guard);
+        resolve(true);
+      };
+      const guard = window.setTimeout(() => {
+        if (done) return;
+        done = true;
+        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
+        resolve(false);
+      }, timeoutMs);
+      this.readyResolvers.push(onReady);
+      try {
+        this.worker?.postMessage('isready');
+      } catch {
+        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
+        window.clearTimeout(guard);
+        done = true;
+        resolve(false);
+      }
+    });
+  }
+
   private ensureWorker(): Promise<void> {
     if (this.worker && this.ready) return Promise.resolve();
     if (this.initPromise) return this.initPromise;
@@ -366,7 +398,7 @@ class BrawlAnalysisEngine {
             this.terminate();
             reject(new Error('Analysis worker timed out'));
           }
-        }, 12000);
+        }, 12_000);
 
         w.onmessage = (evt: MessageEvent) => {
           const line = typeof evt.data === 'string' ? evt.data.trim() : '';
@@ -380,6 +412,8 @@ class BrawlAnalysisEngine {
           }
           if (line === 'readyok') {
             this.ready = true;
+            const pending = this.readyResolvers.splice(0, this.readyResolvers.length);
+            pending.forEach((fn) => fn());
             if (!resolved) {
               resolved = true;
               window.clearTimeout(bootTimer);
@@ -440,6 +474,9 @@ class BrawlAnalysisEngine {
 
     const nextState = applyMove(params.state, mv);
     const san = pvSan[0] || toAlgebraic(params.state, mv, nextState);
+    const opp = params.state.turn === 'w' ? 'b' : 'w';
+    const isCheck = isInCheck(nextState.board, opp);
+    const isCheckmate = isCheck && generateLegalMoves(nextState).length === 0;
 
     return {
       fen: params.fen,
@@ -451,6 +488,8 @@ class BrawlAnalysisEngine {
       movedPiece: params.state.board[mv.fr][mv.fc]?.type || 'p',
       capturedPiece: mv.enPassant ? 'p' : params.state.board[mv.tr][mv.tc]?.type || null,
       promo: mv.promo || null,
+      isCheck,
+      isCheckmate,
       pieceSquareLabel: buildPieceSquareLabel(params.state, mv),
       hintText: buildStrategicHintText(params.state, mv, san, params.personality),
       scoreCp: params.scoreCp,
@@ -567,6 +606,7 @@ class BrawlAnalysisEngine {
     if (this.activeJob) {
       const job = this.activeJob;
       this.activeJob = null;
+      this.needsFlush = true;
       window.clearTimeout(job.timeoutId);
       if (this.worker) {
         try {
@@ -582,6 +622,9 @@ class BrawlAnalysisEngine {
   public terminate() {
     this.cancelCurrent();
     this.ready = false;
+    this.readyResolvers = [];
+    this.needsFlush = false;
+    this.lastOptionsSignature = null;
     this.initPromise = null;
     if (this.worker) {
       try {
@@ -615,51 +658,6 @@ class BrawlAnalysisEngine {
     }
   }
 
-  private fallbackSuggestion(
-    fen: string,
-    state: ChessState,
-    bot: ChessBotProfile,
-    personality: BrawlPersonality,
-    timeControlClass: BrawlTimeControlClass,
-    targetBudgetMs: number,
-    isProvisional = true
-  ): BrawlSuggestion | null {
-    const legal = generateLegalMoves(state);
-    if (legal.length === 0) return null;
-    let best = legal[0];
-    let bestWeight = -9999;
-    for (const m of legal) {
-      let w = 0;
-      const cap = state.board[m.tr][m.tc];
-      if (cap) w += PIECE_VALUES[cap.type];
-      if (m.promo) w += PIECE_VALUES[m.promo];
-      const next = applyMove(state, m);
-      if (isInCheck(next.board, next.turn)) w += personality === 'aggressive' || personality === 'tactical' ? 180 : 120;
-      if (m.tr >= 2 && m.tr <= 5 && m.tc >= 2 && m.tc <= 5) w += personality === 'positional' ? 60 : 25;
-      if (m.castle && personality === 'defensive') w += 90;
-      if (w > bestWeight) {
-        bestWeight = w;
-        best = m;
-      }
-    }
-    const uci = `${coordToSquare(best.fr, best.fc)}${coordToSquare(best.tr, best.tc)}${best.promo || ''}`;
-    return this.buildSuggestionObject({
-      fen,
-      state,
-      uci,
-      scoreCp: 0,
-      mateIn: null,
-      depth: 1,
-      pvUci: [],
-      bot,
-      personality,
-      timeControlClass,
-      computeMs: 3,
-      targetBudgetMs,
-      isProvisional,
-      source: 'fallback',
-    });
-  }
 
   public async suggestMove(params: {
     fen: string;
@@ -765,37 +763,30 @@ class BrawlAnalysisEngine {
       }
     }
 
-    // Emit instant legal baseline only if caller wants progressive feedback immediately
-    if (params.onProvisional && budget.targetBudgetMs <= 450) {
-      const quick = this.fallbackSuggestion(
-        params.fen,
-        state,
-        bot,
-        personality,
-        timeControlClass,
-        budget.targetBudgetMs,
-        true
-      );
-      if (quick) params.onProvisional(quick);
-    }
-
     try {
       await Promise.race([
         this.ensureWorker(),
         new Promise<never>((_, rej) =>
-          window.setTimeout(() => rej(new Error('Worker boot exceeded time budget')), Math.max(2500, budget.targetBudgetMs))
+          window.setTimeout(() => rej(new Error('Worker boot exceeded time budget')), Math.max(6000, budget.targetBudgetMs))
         ),
       ]);
     } catch {
-      return this.fallbackSuggestion(
-        params.fen,
-        state,
-        bot,
-        personality,
-        timeControlClass,
-        budget.targetBudgetMs,
-        true
-      );
+      return null;
+    }
+
+    if (this.currentEpoch !== epoch || !this.worker) return null;
+
+    if (this.needsFlush) {
+      const synced = await this.waitReady(1200);
+      if (!synced) {
+        this.terminate();
+        try {
+          await this.ensureWorker();
+        } catch {
+          return null;
+        }
+      }
+      this.needsFlush = false;
     }
 
     if (this.currentEpoch !== epoch || !this.worker) return null;
@@ -815,7 +806,7 @@ class BrawlAnalysisEngine {
       !isFullStrength && bot.maxDepth > 0
         ? Math.max(1, Math.min(budget.maxDepth, bot.maxDepth))
         : budget.maxDepth;
-    const multiPv = blunderRate > 0.05 ? Math.max(budget.multiPv, Math.min(3, legal.length)) : budget.multiPv;
+    const multiPv = 1;
 
     const result = await new Promise<{
       bestUci: string | null;
@@ -841,6 +832,7 @@ class BrawlAnalysisEngine {
             if (this.activeJob && this.activeJob.epoch === epoch) {
               const j = this.activeJob;
               this.activeJob = null;
+              this.needsFlush = true;
               const sortedEntries = Array.from(j.lines.entries()).sort((a, b) => a[0] - b[0]);
               const lines = sortedEntries.map((entry) => entry[1]);
               const top = j.lines.get(1) || lines[0] || null;
@@ -878,16 +870,20 @@ class BrawlAnalysisEngine {
         resolve,
       };
 
-      w.postMessage(`setoption name Skill Level value ${skillLevel}`);
-      if (!isFullStrength && effectiveElo >= 1320 && effectiveElo <= 2850) {
-        w.postMessage('setoption name UCI_LimitStrength value true');
-        w.postMessage(
-          `setoption name UCI_Elo value ${Math.max(1320, Math.min(3190, Math.round(effectiveElo)))}`
-        );
-      } else {
-        w.postMessage('setoption name UCI_LimitStrength value false');
+      const useLimit = !isFullStrength && effectiveElo >= 1320 && effectiveElo <= 2850;
+      const clampedElo = Math.max(1320, Math.min(3190, Math.round(effectiveElo)));
+      const optSig = `${skillLevel}|${useLimit}|${useLimit ? clampedElo : 0}|${multiPv}`;
+      if (optSig !== this.lastOptionsSignature) {
+        w.postMessage(`setoption name Skill Level value ${skillLevel}`);
+        if (useLimit) {
+          w.postMessage('setoption name UCI_LimitStrength value true');
+          w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
+        } else {
+          w.postMessage('setoption name UCI_LimitStrength value false');
+        }
+        w.postMessage(`setoption name MultiPV value ${multiPv}`);
+        this.lastOptionsSignature = optSig;
       }
-      w.postMessage(`setoption name MultiPV value ${multiPv}`);
       w.postMessage(`position fen ${params.fen}`);
       w.postMessage(`go depth ${botDepthCap} movetime ${budget.engineThinkMs}`);
     });
@@ -946,15 +942,7 @@ class BrawlAnalysisEngine {
       : null;
 
     if (!suggestion) {
-      return this.fallbackSuggestion(
-        params.fen,
-        state,
-        bot,
-        personality,
-        timeControlClass,
-        budget.targetBudgetMs,
-        true
-      );
+      return null;
     }
 
     this.setCached(cacheKey, suggestion);

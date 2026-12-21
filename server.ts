@@ -2657,44 +2657,6 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
   const caps = detectInfinitCapabilities();
   const startedAt = Date.now();
 
-  const pickFastHeuristic = () => {
-    let best = legal[0];
-    let bestW = -9999;
-    for (const m of legal) {
-      let w = 0;
-      const cap = parsed.board[m.tr][m.tc];
-      if (cap) w += PIECE_VALUES[cap.type];
-      if (m.promo) w += PIECE_VALUES[m.promo];
-      const next = applyMove(parsed, m);
-      if (isInCheck(next.board, next.turn)) w += 120;
-      if (m.tr >= 2 && m.tr <= 5 && m.tc >= 2 && m.tc <= 5) w += 30;
-      if (w > bestW) {
-        bestW = w;
-        best = m;
-      }
-    }
-    const next = applyMove(parsed, best);
-    const san = toAlgebraic(parsed, best, next);
-    const uci = `${coordToSquare(best.fr, best.fc)}${coordToSquare(best.tr, best.tc)}${best.promo || ''}`;
-    return {
-      bestMoveUci: uci,
-      bestMoveSan: san,
-      scoreCp: 0,
-      mateIn: null,
-      evalLabel: '0.00',
-      depth: 1,
-      pvSan: [san],
-      computeMs: Math.max(1, Date.now() - startedAt),
-      botId: botSpec.id,
-      botName: botSpec.name,
-      rating: botSpec.rating,
-      tier: botSpec.tier,
-      personality,
-      isProvisional: true,
-      explanation: `${san} (provisional deadline move).`,
-    };
-  };
-
   try {
     const searchId = `brw_${crypto.randomUUID().slice(0, 10)}`;
     const isFullStrength = Boolean(botSpec.isInfinit || botSpec.rating >= 3000);
@@ -2702,55 +2664,66 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
       !isFullStrength && botSpec.rating >= 1320 && botSpec.rating <= 2950
         ? botSpec.limitStrengthElo
         : null;
-    // Never artificially slash search depth for fast response times; let Stockfish search as deep as the budget allows.
     const maxDepth = botSpec.isInfinit
       ? 0
       : botSpec.maxDepth > 0
         ? botSpec.maxDepth
         : 22;
-    const multiPv = botSpec.blunderRate > 0.05 ? Math.min(3, legal.length) : 1;
 
-    const { promise } = engine.startSearch({
+    const coldBootGraceMs = engine.isReady() ? 900 : 5500;
+    const { promise, cancel } = engine.startSearch({
       searchId,
       fen,
       movetimeMs: Math.max(200, requestedMs - 35),
       maxDepth,
-      multiPv,
+      multiPv: 1,
       threads: botSpec.isInfinit ? caps.recommendedThreads : 1,
       hashMb: botSpec.isInfinit ? Math.min(128, caps.recommendedHashMb) : 32,
       skillLevel: botSpec.skillLevel,
       limitStrengthElo,
     });
 
-    const deadlinePromise = new Promise<null>((resolve) =>
-      setTimeout(() => {
-        engine.stopSearch(searchId);
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+    const deadlinePromise = new Promise<null>((resolve) => {
+      deadlineTimer = setTimeout(() => {
+        cancel();
         resolve(null);
-      }, requestedMs + 600)
-    );
+      }, requestedMs + coldBootGraceMs);
+    });
 
-    const snap = await Promise.race([promise, deadlinePromise]);
+    const snap = await Promise.race([promise, deadlinePromise]).finally(() => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+    });
     if (!snap || !snap.bestMoveUci) {
-      res.json(pickFastHeuristic());
+      res.status(503).json({
+        error: 'Chess engine is currently unavailable.',
+        unavailable: true,
+        botId: botSpec.id,
+        botName: botSpec.name,
+      });
       return;
     }
 
-    let chosenUci = snap.bestMoveUci;
-    let chosenSan = snap.bestMoveSan;
-    let chosenScore = snap.scoreCp;
-    let chosenMate = snap.mateIn;
-    let chosenPvSan = snap.lines[0]?.pvSan || (snap.bestMoveSan ? [snap.bestMoveSan] : []);
-
-    if (botSpec.blunderRate > 0.08 && snap.lines.length > 1 && Math.random() < botSpec.blunderRate) {
-      const alt = snap.lines[Math.min(snap.lines.length - 1, Math.random() < 0.6 ? 1 : 2)];
-      if (alt?.bestMoveUci && parseUciMove(parsed, alt.bestMoveUci)) {
-        chosenUci = alt.bestMoveUci;
-        chosenSan = alt.pvSan[0] || chosenSan;
-        chosenScore = alt.scoreCp;
-        chosenMate = alt.mateIn;
-        chosenPvSan = alt.pvSan;
-      }
+    const mv = parseUciMove(parsed, snap.bestMoveUci);
+    if (!mv) {
+      res.status(503).json({
+        error: 'Chess engine returned an invalid move for this position.',
+        unavailable: true,
+        botId: botSpec.id,
+        botName: botSpec.name,
+      });
+      return;
     }
+
+    const after = applyMove(parsed, mv);
+    const opp = parsed.turn === 'w' ? 'b' : 'w';
+    const isCheck = isInCheck(after.board, opp);
+    const isCheckmate = isCheck && generateLegalMoves(after).length === 0;
+    const chosenUci = `${coordToSquare(mv.fr, mv.fc)}${coordToSquare(mv.tr, mv.tc)}${mv.promo || ''}`;
+    const chosenSan = snap.bestMoveSan || toAlgebraic(parsed, mv, after);
+    const chosenScore = snap.scoreCp;
+    const chosenMate = snap.mateIn;
+    const chosenPvSan = snap.lines[0]?.pvSan || [chosenSan];
 
     const evalLabel =
       chosenMate !== null && chosenMate !== 0
@@ -2769,6 +2742,13 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
     res.json({
       bestMoveUci: chosenUci,
       bestMoveSan: chosenSan,
+      fromSquare: coordToSquare(mv.fr, mv.fc),
+      toSquare: coordToSquare(mv.tr, mv.tc),
+      piece: parsed.board[mv.fr][mv.fc]?.type || 'p',
+      captured: mv.enPassant ? 'p' : parsed.board[mv.tr][mv.tc]?.type || null,
+      promo: mv.promo || null,
+      isCheck,
+      isCheckmate,
       scoreCp: chosenScore,
       mateIn: chosenMate,
       evalLabel,
@@ -2785,14 +2765,21 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
         ? `${chosenSan} (${evalText}, depth ${snap.depth}).`
         : 'Engine suggestion ready.',
     });
-  } catch {
-    res.json(pickFastHeuristic());
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Chess engine is currently unavailable.';
+    res.status(503).json({
+      error: message,
+      unavailable: true,
+    });
   }
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '2.7.0';
-const ANDROID_DEFAULT_VERSION_CODE = 270;
+const ANDROID_DEFAULT_VERSION = '1.404';
+const ANDROID_DEFAULT_VERSION_CODE = 271;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 

@@ -24,8 +24,8 @@ android {
         applicationId = "com.nexus.brawl"
         minSdk = 26
         targetSdk = 34
-        versionCode = 270
-        versionName = "2.7.0"
+        versionCode = 271
+        versionName = "1.404"
     }
 
     signingConfigs {

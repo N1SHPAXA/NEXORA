@@ -61,6 +61,8 @@ export function FloatingBrawlShell() {
   const [detectedBoard, setDetectedBoard] = useState<DetectedBoardInfo | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<BrawlSuggestion | null>(null);
+  const [engineUnavailable, setEngineUnavailable] = useState(false);
+  const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -145,6 +147,10 @@ export function FloatingBrawlShell() {
           san: next.san,
           from: next.fromSquare,
           to: next.toSquare,
+          piece: next.movedPiece,
+          promo: next.promo,
+          isCheck: next.isCheck,
+          isCheckmate: next.isCheckmate,
           evalLabel: next.evalLabel,
           pieceSquareLabel: next.pieceSquareLabel,
           explanation: next.explanation || next.hintText,
@@ -191,6 +197,9 @@ export function FloatingBrawlShell() {
       const myToken = ++analysisTokenRef.current;
       const bot = getBotById(cfg.selectedBotId) || getBotById('bot_strategist_1800')!;
 
+      setSuggestion((prev) => (prev && prev.fen === effectiveFen && prev.botId === bot.id ? prev : null));
+      setEngineUnavailable(false);
+      setUnavailableReason(null);
       setAnalyzing(true);
       try {
         const res = await brawlAnalysisEngine.suggestMove({
@@ -206,10 +215,26 @@ export function FloatingBrawlShell() {
             }
           },
         });
-        if (analysisTokenRef.current === myToken && res) {
-          setSuggestion(res);
-          pushLastAnalysisToNative(res);
-          notifyNativeSuggestion(res);
+        if (analysisTokenRef.current === myToken) {
+          if (res) {
+            setSuggestion(res);
+            setEngineUnavailable(false);
+            setUnavailableReason(null);
+            pushLastAnalysisToNative(res);
+            notifyNativeSuggestion(res);
+          } else {
+            setSuggestion(null);
+            setEngineUnavailable(true);
+            setUnavailableReason('Chess engine unavailable. Retry when ready.');
+            notifyNativeSuggestion(null);
+          }
+        }
+      } catch {
+        if (analysisTokenRef.current === myToken) {
+          setSuggestion(null);
+          setEngineUnavailable(true);
+          setUnavailableReason('Chess engine unavailable. Retry when ready.');
+          notifyNativeSuggestion(null);
         }
       } finally {
         if (analysisTokenRef.current === myToken) {
@@ -430,6 +455,8 @@ export function FloatingBrawlShell() {
         statusMessage={statusMessage}
         suggestion={suggestion}
         analyzing={analyzing}
+        engineUnavailable={engineUnavailable}
+        unavailableReason={unavailableReason}
         embeddedOverlayMode
         onScan={handleScan}
         onStop={handleStop}

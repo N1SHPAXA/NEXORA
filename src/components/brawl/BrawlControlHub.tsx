@@ -29,6 +29,7 @@ import {
 } from '../../services/brawlLiveStore';
 import { BotAvatarSvg } from '../chess/BotAvatarSvg';
 import { BrawlLogo } from './BrawlLogo';
+import { formatBrawlPieceName } from './BrawlPurpleBox';
 
 /**
  * Central Master Control Hub inside the main BRAWL section of NEXUS.
@@ -93,12 +94,12 @@ export function BrawlControlHub() {
   return (
     <section
       aria-label="NEXUS BRAWL Master Control"
-      className="relative overflow-hidden rounded-3xl border border-purple-400/35 bg-[linear-gradient(145deg,rgba(14,10,30,0.96)_0%,rgba(7,6,15,0.98)_58%,rgba(8,15,32,0.96)_100%)] p-4 sm:p-5 shadow-[inset_0_1px_0_rgba(233,213,255,0.16),0_26px_64px_-24px_rgba(109,40,217,0.7)] space-y-4"
+      className="relative rounded-3xl border border-purple-400/35 bg-[linear-gradient(145deg,rgba(14,10,30,0.96)_0%,rgba(7,6,15,0.98)_58%,rgba(8,15,32,0.96)_100%)] p-4 sm:p-5 shadow-[inset_0_1px_0_rgba(233,213,255,0.16),0_26px_64px_-24px_rgba(109,40,217,0.7)] space-y-4"
     >
       {/* Subtle Ambient Electric Blue + Violet Backdrop */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_55%_70%_at_8%_0%,rgba(139,92,246,0.22),transparent_60%),radial-gradient(ellipse_48%_60%_at_94%_100%,rgba(59,130,246,0.16),transparent_60%)]"
+        className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl bg-[radial-gradient(ellipse_55%_70%_at_8%_0%,rgba(139,92,246,0.22),transparent_60%),radial-gradient(ellipse_48%_60%_at_94%_100%,rgba(59,130,246,0.16),transparent_60%)]"
       />
 
       {/* Top Row: Redesigned Futuristic BRAWL Logo + Master ACTIVE / INACTIVE Toggle */}
@@ -224,11 +225,16 @@ export function BrawlControlHub() {
                   Switch
                 </button>
               </div>
+            ) : live.engineUnavailable && !live.suggestion ? (
+              <span className="inline-flex items-center gap-1.5 text-amber-200">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span>{live.unavailableReason || 'Engine unavailable'}</span>
+              </span>
             ) : live.suggestion ? (
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate font-display font-bold text-white">
-                  {live.suggestion.san}{' '}
-                  <span className="font-mono text-[11px] font-semibold text-purple-300">
+                  {formatBrawlPieceName(live.suggestion.movedPiece)} · {live.suggestion.san}{' '}
+                  <span className="font-mono text-[11px] font-semibold uppercase text-purple-300">
                     {live.suggestion.fromSquare}→{live.suggestion.toSquare}
                   </span>
                 </span>

@@ -1,15 +1,5 @@
 import type { Color, Move, PieceType, PromoType } from '../../shared/chessRules';
 
-export type BrawlBoardContext =
-  | 'analysis'
-  | 'practice'
-  | 'bot_game'
-  | 'puzzles'
-  | 'openings'
-  | 'custom_lab'
-  | 'pvp_live'
-  | 'sandbox';
-
 export type BrawlPersonality =
   | 'balanced'
   | 'aggressive'
@@ -32,57 +22,47 @@ export type BrawlHighlightMode =
   | 'best_move'
   | 'analysis';
 
-export type BrawlScanPhase =
-  | 'idle'
-  | 'awaiting_permission'
-  | 'discovered'
-  | 'scanning'
-  | 'ready'
-  | 'not_found'
-  | 'uncertain'
-  | 'locked_pvp';
+export type BrawlWhichPlay = Color; // Strictly 'w' (WHITE) or 'b' (BLACK)
+
+export type BrawlSideSelection = 'white' | 'black' | 'both';
+
+export type BrawlAutoPlayStatus = 'idle' | 'running' | 'paused' | 'stopped';
 
 export type BrawlLifecycleState =
   | 'DISABLED'
-  | 'PAUSED'
+  | 'ACTIVE'
   | 'SCANNING'
   | 'ANALYZING'
-  | 'ACTIVE'
-  | 'MINIMIZED';
+  | 'MINIMIZED'
+  | 'PAUSED';
 
-export function resolveBrawlLifecycleState(params: {
-  active: boolean;
-  panelOpen: boolean;
-  scanningEnabled: boolean;
-  phase: BrawlScanPhase;
-  analyzing: boolean;
-}): BrawlLifecycleState {
-  if (!params.active) return 'DISABLED';
-  if (!params.scanningEnabled) return 'PAUSED';
-  if (params.phase === 'scanning' || params.phase === 'not_found') return 'SCANNING';
-  if (params.analyzing) return 'ANALYZING';
-  if (!params.panelOpen) return 'MINIMIZED';
-  return 'ACTIVE';
-}
+export type BrawlBoardContext =
+  | 'analysis'
+  | 'bot_game'
+  | 'practice'
+  | 'puzzle'
+  | 'puzzles'
+  | 'openings'
+  | 'custom_lab'
+  | 'pvp_live'
+  | 'sandbox';
 
 export type BrawlPlatformKind =
   | 'nexus'
   | 'chesscom'
   | 'lichess'
   | 'facebook'
+  | 'embedded_dom'
   | 'universal_screen'
   | 'web';
 
-export type BrawlWhichPlay = 'w' | 'b';
-
-export interface BrawlOverlayConfig {
-  enabled: boolean;
-  opacity: number; // 0.2 .. 1.0
-  brightness: number; // 0.6 .. 1.6
-  purpleIntensity: number; // 0.3 .. 1.5
-  animationSpeed: number; // 0.5 .. 2.0
-  showArrow: boolean;
-}
+export type BrawlScanPhase =
+  | 'idle'
+  | 'scanning'
+  | 'ready'
+  | 'not_found'
+  | 'uncertain'
+  | 'locked_pvp';
 
 export interface BrawlPermissionState {
   screenReadingGranted: boolean;
@@ -91,9 +71,14 @@ export interface BrawlPermissionState {
   grantedAt: number | null;
 }
 
-export type BrawlSideSelection = 'white' | 'black' | 'both';
-
-export type BrawlAutoPlayStatus = 'idle' | 'running' | 'paused' | 'stopped';
+export interface BrawlOverlayConfig {
+  enabled: boolean;
+  opacity: number; // 0.2 - 1.0
+  brightness: number; // 0.6 - 1.6
+  purpleIntensity: number; // 0.3 - 1.5
+  animationSpeed: number; // 0.5 - 2.0
+  showArrow: boolean;
+}
 
 export interface BrawlSettings {
   sessionId: string;
@@ -129,7 +114,7 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   panelOpen: false,
   scanningEnabled: false,
   whichPlay: 'w',
-  timeLoopMs: 700,
+  timeLoopMs: 650,
   responseDelayMs: 1000,
   buttonPos: null,
   panelPos: null,
@@ -148,10 +133,10 @@ export const DEFAULT_BRAWL_SETTINGS: BrawlSettings = {
   overlay: {
     enabled: true,
     opacity: 0.94,
-    brightness: 1.05,
-    purpleIntensity: 1.1,
+    brightness: 1.08,
+    purpleIntensity: 1.05,
     animationSpeed: 1.0,
-    showArrow: true,
+    showArrow: false,
   },
   permissions: {
     screenReadingGranted: true,
@@ -188,6 +173,8 @@ export interface BrawlSuggestion {
   movedPiece: PieceType;
   capturedPiece: PieceType | null;
   promo: PromoType | null;
+  isCheck: boolean;
+  isCheckmate: boolean;
   pieceSquareLabel: string;
   hintText: string;
   scoreCp: number | null;
@@ -203,6 +190,21 @@ export interface BrawlSuggestion {
   computeMs: number;
   targetBudgetMs: number;
   isProvisional: boolean;
-  source: 'worker' | 'cache' | 'server_infinit' | 'fallback';
+  source: 'worker' | 'server_infinit' | 'cache';
   computedAt: number;
+}
+
+export function resolveBrawlLifecycleState(params: {
+  active: boolean;
+  panelOpen: boolean;
+  scanningEnabled: boolean;
+  phase: BrawlScanPhase;
+  analyzing: boolean;
+}): BrawlLifecycleState {
+  if (!params.active) return 'DISABLED';
+  if (params.phase === 'scanning') return 'SCANNING';
+  if (params.analyzing) return 'ANALYZING';
+  if (!params.panelOpen) return 'MINIMIZED';
+  if (!params.scanningEnabled) return 'PAUSED';
+  return 'ACTIVE';
 }

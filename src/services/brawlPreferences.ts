@@ -330,7 +330,7 @@ export function sanitizeBrawlSettings(raw: unknown): BrawlSettings {
       brightness: clamp(ov.brightness, 0.6, 1.6, DEFAULT_BRAWL_SETTINGS.overlay.brightness),
       purpleIntensity: clamp(ov.purpleIntensity, 0.3, 1.5, DEFAULT_BRAWL_SETTINGS.overlay.purpleIntensity),
       animationSpeed: clamp(ov.animationSpeed, 0.5, 2.0, DEFAULT_BRAWL_SETTINGS.overlay.animationSpeed),
-      showArrow: ov.showArrow === undefined ? true : Boolean(ov.showArrow),
+      showArrow: false,
     },
     permissions,
   };
@@ -512,6 +512,10 @@ export function pushLastAnalysisToNative(suggestion: BrawlSuggestion): void {
         san: suggestion.san,
         from: suggestion.fromSquare,
         to: suggestion.toSquare,
+        piece: suggestion.movedPiece,
+        promo: suggestion.promo,
+        isCheck: suggestion.isCheck,
+        isCheckmate: suggestion.isCheckmate,
         evaluationText: suggestion.evalLabel,
         depth: suggestion.depth,
         computeMs: suggestion.computeMs,
@@ -555,8 +559,8 @@ export function setBrawlMasterActive(
       openNativeBrawlPanel();
       return updateBrawlSettings({
         active: true,
-        panelOpen: false,
-        scanningEnabled: false,
+        panelOpen: options?.openPanel ?? false,
+        scanningEnabled: options?.autoScan ?? true,
       });
     }
     disableNativeFloatingLogo();
@@ -592,12 +596,14 @@ export function clampFloatingCoord(
 ): { x: number; y: number } {
   if (typeof window === 'undefined') return { x, y };
   const vv = window.visualViewport;
-  const minX = (vv?.offsetLeft ?? 0) + margin;
-  const minY = (vv?.offsetTop ?? 0) + margin;
+  const offsetLeft = vv?.offsetLeft ?? 0;
+  const offsetTop = vv?.offsetTop ?? 0;
   const vw = vv?.width ?? window.innerWidth;
   const vh = vv?.height ?? window.innerHeight;
-  const maxX = Math.max(minX, minX + vw - width - margin * 2);
-  const maxY = Math.max(minY, minY + vh - height - margin * 2);
+  const minX = offsetLeft + margin;
+  const minY = offsetTop + margin;
+  const maxX = Math.max(minX, offsetLeft + vw - width - margin);
+  const maxY = Math.max(minY, offsetTop + vh - height - margin);
   return {
     x: Math.round(Math.max(minX, Math.min(maxX, x))),
     y: Math.round(Math.max(minY, Math.min(maxY, y))),

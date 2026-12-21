@@ -12,6 +12,8 @@ import type { BrawlBoardContext } from '../../types/brawl';
 import type { ChessCustomizationConfig } from '../../types/chess';
 import { resolveBoardFrameStyle, resolveBoardTheme } from './BoardThemes';
 import { ChessPieceSvg } from './ChessPieceSvg';
+import { BrawlPurpleBox } from '../brawl/BrawlPurpleBox';
+import { NexusBoardPurpleHighlight } from '../brawl/BoardPurpleHighlight';
 
 export interface BoardArrow {
   fr: number;
@@ -227,9 +229,10 @@ export function ChessBoardView({
   })();
 
   return (
+    <div className={`w-full ${maxWidthClass} mx-auto`}>
     <div
       style={frame.style}
-      className={`relative w-full ${maxWidthClass} mx-auto rounded-2xl border shadow-[0_24px_60px_-18px_rgba(0,0,0,0.85)] ${
+      className={`relative w-full rounded-2xl border shadow-[0_24px_60px_-18px_rgba(0,0,0,0.85)] ${
         outsideCoords ? 'p-5 sm:p-6' : 'p-2 sm:p-2.5'
       }`}
     >
@@ -477,6 +480,17 @@ export function ChessBoardView({
           </svg>
         )}
 
+        {/* BRAWL Universal 3-State Purple Move Highlight (beneath z-10 pieces, zero obstruction) */}
+        {interactive && !pausedOverlay && (
+          <NexusBoardPurpleHighlight
+            boardFen={currentFen}
+            boardTurn={gameState.turn}
+            orientation={effectiveOrientation}
+            boardContext={boardContext}
+            layer="underlay"
+          />
+        )}
+
         {/* BRAWL Purple Trajectory Overlay */}
         {!pausedOverlay && purpleSuggestionOverlay}
 
@@ -552,6 +566,17 @@ export function ChessBoardView({
           />
         </div>
       )}
+    </div>
+
+    {/* Restored Original BRAWL Purple Guidance Box — Strictly BELOW the 64-square board */}
+    {interactive && !pausedOverlay && boardContext !== 'pvp_live' && (
+      <BrawlPurpleBox
+        boardFen={currentFen}
+        boardTurn={gameState.turn}
+        boardContext={boardContext}
+        maxWidthClass="max-w-full"
+      />
+    )}
     </div>
   );
 }

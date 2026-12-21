@@ -6,7 +6,7 @@ import {
   parseUciMove,
   toAlgebraic,
 } from '../../shared/chessRules';
-import { apiRequest } from '../services/api';
+import { apiRequest, resolveApiUrl } from '../services/api';
 import { pickFallbackAiMove } from './chessEngine';
 import type {
   ChessBotProfile,
@@ -52,31 +52,64 @@ class StockfishService {
     resolve: (res: { bestMove: string | null; lines: SearchLineParsed[]; depth: number }) => void;
     reject: (err: Error) => void;
     timeoutId: number;
+    flushTimerId: number | null;
     turn: 'w' | 'b';
+    epoch: number;
   } | null = null;
   private queue: Promise<unknown> = Promise.resolve();
-  private workerBroken = false;
+  private lastFailureAt = 0;
+  private consecutiveFailures = 0;
+  private needsFlush = false;
+  private lastOptionsSignature: string | null = null;
   private searchEpoch = 0;
 
+  private resetWorker() {
+    if (this.worker) {
+      try {
+        this.worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    this.worker = null;
+    this.initPromise = null;
+    this.readyResolvers = [];
+    this.needsFlush = false;
+    this.lastOptionsSignature = null;
+    if (this.activeJob) {
+      const pending = this.activeJob;
+      this.activeJob = null;
+      window.clearTimeout(pending.timeoutId);
+      if (pending.flushTimerId !== null) window.clearTimeout(pending.flushTimerId);
+      pending.resolve({ bestMove: null, lines: [], depth: 0 });
+    }
+  }
+
   private ensureWorker(): Promise<void> {
-    if (typeof window === 'undefined' || typeof Worker === 'undefined' || this.workerBroken) {
+    if (typeof window === 'undefined' || typeof Worker === 'undefined') {
       return Promise.reject(new Error('Stockfish Web Worker unavailable'));
+    }
+    if (this.consecutiveFailures >= 3 && Date.now() - this.lastFailureAt < 10_000) {
+      return Promise.reject(new Error('Stockfish worker cooling down after repeated errors'));
     }
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = new Promise<void>((resolve, reject) => {
+      let settled = false;
       try {
         const w = new Worker('/stockfish/stockfish-17.1-lite-single-03e3232.js');
         this.worker = w;
         let uciOk = false;
 
         const failTimer = window.setTimeout(() => {
-          if (!uciOk) {
-            this.workerBroken = true;
-            this.initPromise = null;
+          if (!uciOk && !settled) {
+            settled = true;
+            this.consecutiveFailures += 1;
+            this.lastFailureAt = Date.now();
+            this.resetWorker();
             reject(new Error('Stockfish initialization timed out'));
           }
-        }, 4500);
+        }, 12_000);
 
         w.onmessage = (event: MessageEvent<string>) => {
           const raw = typeof event.data === 'string' ? event.data : String(event.data || '');
@@ -92,9 +125,13 @@ class StockfishService {
             }
             if (trimmed === 'readyok') {
               window.clearTimeout(failTimer);
+              this.consecutiveFailures = 0;
               const resolvers = this.readyResolvers.splice(0, this.readyResolvers.length);
               resolvers.forEach((fn) => fn());
-              resolve();
+              if (!settled) {
+                settled = true;
+                resolve();
+              }
               continue;
             }
             this.handleSearchLine(trimmed);
@@ -103,33 +140,61 @@ class StockfishService {
 
         w.onerror = () => {
           window.clearTimeout(failTimer);
-          this.workerBroken = true;
-          this.initPromise = null;
-          if (this.activeJob) {
-            const job = this.activeJob;
-            this.activeJob = null;
-            window.clearTimeout(job.timeoutId);
-            job.reject(new Error('Stockfish worker error'));
+          this.consecutiveFailures += 1;
+          this.lastFailureAt = Date.now();
+          const pending = this.activeJob;
+          this.resetWorker();
+          if (pending) {
+            window.clearTimeout(pending.timeoutId);
+            if (pending.flushTimerId !== null) window.clearTimeout(pending.flushTimerId);
+            pending.reject(new Error('Stockfish worker error'));
           }
-          reject(new Error('Stockfish worker failed to load'));
+          if (!settled) {
+            settled = true;
+            reject(new Error('Stockfish worker failed to load'));
+          }
         };
 
         w.postMessage('uci');
       } catch (err) {
-        this.workerBroken = true;
+        this.consecutiveFailures += 1;
+        this.lastFailureAt = Date.now();
         this.initPromise = null;
-        reject(err instanceof Error ? err : new Error('Failed to spawn Stockfish worker'));
+        if (!settled) {
+          settled = true;
+          reject(err instanceof Error ? err : new Error('Failed to spawn Stockfish worker'));
+        }
       }
     });
 
     return this.initPromise;
   }
 
-  private waitReady(): Promise<void> {
-    if (!this.worker) return Promise.reject(new Error('No worker'));
-    return new Promise<void>((resolve) => {
-      this.readyResolvers.push(resolve);
-      this.worker?.postMessage('isready');
+  private waitReady(timeoutMs = 1800): Promise<boolean> {
+    if (!this.worker) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const onReady = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(guard);
+        resolve(true);
+      };
+      const guard = window.setTimeout(() => {
+        if (done) return;
+        done = true;
+        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
+        resolve(false);
+      }, timeoutMs);
+      this.readyResolvers.push(onReady);
+      try {
+        this.worker?.postMessage('isready');
+      } catch {
+        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
+        window.clearTimeout(guard);
+        done = true;
+        resolve(false);
+      }
     });
   }
 
@@ -175,9 +240,14 @@ class StockfishService {
       const bm = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
       this.activeJob = null;
       window.clearTimeout(job.timeoutId);
+      if (job.flushTimerId !== null) window.clearTimeout(job.flushTimerId);
       const sortedLines = Array.from(job.lines.values()).sort((a, b) => a.multipv - b.multipv);
       const maxDepth = sortedLines.reduce((acc, l) => Math.max(acc, l.depth), 0);
-      job.resolve({ bestMove: bm, lines: sortedLines, depth: maxDepth });
+      if (job.epoch !== this.searchEpoch) {
+        job.resolve({ bestMove: null, lines: [], depth: 0 });
+      } else {
+        job.resolve({ bestMove: bm, lines: sortedLines, depth: maxDepth });
+      }
     }
   }
 
@@ -185,22 +255,24 @@ class StockfishService {
     this.searchEpoch += 1;
     if (this.activeJob) {
       const stalledJob = this.activeJob;
+      this.activeJob = null;
+      this.needsFlush = true;
+      window.clearTimeout(stalledJob.timeoutId);
+      if (stalledJob.flushTimerId !== null) window.clearTimeout(stalledJob.flushTimerId);
       if (this.worker) {
-        this.worker.postMessage('stop');
-      }
-      window.setTimeout(() => {
-        if (this.activeJob === stalledJob) {
-          this.activeJob = null;
-          window.clearTimeout(stalledJob.timeoutId);
-          stalledJob.resolve({ bestMove: null, lines: [], depth: 0 });
+        try {
+          this.worker.postMessage('stop');
+        } catch {
+          // ignore
         }
-      }, 150);
+      }
+      stalledJob.resolve({ bestMove: null, lines: [], depth: 0 });
     }
     for (const [id, entry] of this.activeInfinitSlots.entries()) {
       if (entry.slot === 'default') {
         entry.controller.abort();
         this.activeInfinitSlots.delete(id);
-        void fetch('/api/chess/infinit/stop', {
+        void fetch(resolveApiUrl('/api/chess/infinit/stop'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ searchId: id, slot: 'default' }),
@@ -235,53 +307,82 @@ class StockfishService {
     if (params.epoch !== this.searchEpoch) {
       return { bestMove: null, lines: [], depth: 0 };
     }
-    const w = this.worker;
-    if (!w) throw new Error('Stockfish worker missing');
+    if (!this.worker) throw new Error('Stockfish worker missing');
 
+    // Flush any prior cancelled/timed-out search cleanly so stale bestmove never leaks into this position
+    if (this.needsFlush) {
+      const synced = await this.waitReady(1200);
+      if (!synced) {
+        this.resetWorker();
+        await this.ensureWorker();
+      }
+      this.needsFlush = false;
+      if (params.epoch !== this.searchEpoch || !this.worker) {
+        return { bestMove: null, lines: [], depth: 0 };
+      }
+    }
+
+    const w = this.worker;
     const st = fenToState(params.fen);
     const turn = st?.turn || 'w';
 
-    w.postMessage('stop');
-    w.postMessage(`setoption name MultiPV value ${Math.max(1, Math.min(6, params.multiPv))}`);
-    w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20, params.skillLevel))}`);
-    w.postMessage(`setoption name UCI_LimitStrength value ${params.limitStrength ? 'true' : 'false'}`);
-    if (params.limitStrength) {
-      const clampedElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
-      w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
+    const multiPv = Math.max(1, Math.min(6, params.multiPv));
+    const skillLevel = Math.max(0, Math.min(20, params.skillLevel));
+    const clampedElo = Math.max(1320, Math.min(3190, Math.round(params.uciElo)));
+    const optionsSig = `${multiPv}|${skillLevel}|${params.limitStrength}|${params.limitStrength ? clampedElo : 0}`;
+    if (optionsSig !== this.lastOptionsSignature) {
+      w.postMessage(`setoption name MultiPV value ${multiPv}`);
+      w.postMessage(`setoption name Skill Level value ${skillLevel}`);
+      w.postMessage(`setoption name UCI_LimitStrength value ${params.limitStrength ? 'true' : 'false'}`);
+      if (params.limitStrength) {
+        w.postMessage(`setoption name UCI_Elo value ${clampedElo}`);
+      }
+      const readyOk = await this.waitReady(1800);
+      if (!readyOk) {
+        this.resetWorker();
+        throw new Error('Stockfish worker became unresponsive while applying options');
+      }
+      this.lastOptionsSignature = optionsSig;
     }
-    await this.waitReady();
 
-    if (params.epoch !== this.searchEpoch) {
+    if (params.epoch !== this.searchEpoch || !this.worker) {
       return { bestMove: null, lines: [], depth: 0 };
     }
 
     return new Promise((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
-        if (this.activeJob && this.activeJob.resolve === resolve) {
-          w.postMessage('stop');
-          const pending = this.activeJob;
-          window.setTimeout(() => {
-            if (this.activeJob === pending) {
+      const job: NonNullable<typeof this.activeJob> = {
+        lines: new Map(),
+        resolve,
+        reject,
+        timeoutId: 0,
+        flushTimerId: null,
+        turn,
+        epoch: params.epoch,
+      };
+      job.timeoutId = window.setTimeout(() => {
+        if (this.activeJob === job) {
+          this.needsFlush = true;
+          try {
+            w.postMessage('stop');
+          } catch {
+            // ignore
+          }
+          job.flushTimerId = window.setTimeout(() => {
+            if (this.activeJob === job) {
               this.activeJob = null;
-              const sortedLines = Array.from(pending.lines.values()).sort((a, b) => a.multipv - b.multipv);
+              const sortedLines = Array.from(job.lines.values()).sort((a, b) => a.multipv - b.multipv);
               const maxDepth = sortedLines.reduce((acc, l) => Math.max(acc, l.depth), 0);
-              pending.resolve({
+              job.resolve({
                 bestMove: sortedLines[0]?.pv[0] ?? null,
                 lines: sortedLines,
                 depth: maxDepth,
               });
             }
-          }, 220);
+          }, 260);
         }
-      }, params.movetimeMs + 350);
+      }, params.movetimeMs + 450);
 
-      this.activeJob = {
-        lines: new Map(),
-        resolve,
-        reject,
-        timeoutId,
-        turn,
-      };
+      this.activeJob = job;
 
       w.postMessage(`position fen ${params.fen}`);
       if (params.depth && params.depth > 0) {
@@ -434,12 +535,22 @@ class StockfishService {
             new Promise<{ bestMove: string | null; lines: SearchLineParsed[]; depth: number }>((resolve) => {
               deadlineTimer = window.setTimeout(() => {
                 hitDeadline = true;
-                const provisionalLines = this.activeJob
-                  ? Array.from(this.activeJob.lines.values()).sort((a, b) => a.multipv - b.multipv)
-                  : [];
+                const provisionalLines =
+                  this.activeJob && this.activeJob.epoch === epochAtStart
+                    ? Array.from(this.activeJob.lines.values()).sort((a, b) => a.multipv - b.multipv)
+                    : [];
                 const topMove = provisionalLines[0]?.pv[0] ?? null;
-                if (this.worker && this.activeJob) {
-                  this.worker.postMessage('stop');
+                if (this.activeJob && this.activeJob.epoch === epochAtStart) {
+                  this.needsFlush = true;
+                  try {
+                    this.worker?.postMessage('stop');
+                  } catch {
+                    // ignore
+                  }
+                  const stale = this.activeJob;
+                  this.activeJob = null;
+                  window.clearTimeout(stale.timeoutId);
+                  if (stale.flushTimerId !== null) window.clearTimeout(stale.flushTimerId);
                 }
                 resolve({
                   bestMove: topMove,
@@ -666,7 +777,7 @@ class StockfishService {
     }
     if (targetId) {
       try {
-        await fetch('/api/chess/infinit/stop', {
+        await fetch(resolveApiUrl('/api/chess/infinit/stop'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ searchId: targetId, slot: resolvedSlot }),
@@ -715,7 +826,7 @@ class StockfishService {
             userCancelled = true;
             controller.abort();
             this.activeInfinitSlots.delete(searchId);
-            void fetch('/api/chess/infinit/stop', {
+            void fetch(resolveApiUrl('/api/chess/infinit/stop'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ searchId, slot: resolvedSlot }),
@@ -801,7 +912,7 @@ class StockfishService {
 
     const promise = (async (): Promise<InfinitSearchSnapshot> => {
       try {
-        const res = await fetch('/api/chess/infinit/stream', {
+        const res = await fetch(resolveApiUrl('/api/chess/infinit/stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

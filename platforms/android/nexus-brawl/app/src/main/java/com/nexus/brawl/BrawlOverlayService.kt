@@ -200,6 +200,9 @@ class BrawlOverlayService : Service() {
     private var activeOverlayFen: String? = null
     private var activeOverlayFrom: String? = null
     private var activeOverlayTo: String? = null
+    private var activeOverlaySan: String = ""
+    private var activeOverlayPiece: String = ""
+    private var activeOverlayEval: String = ""
     private var lastSentBoardSig: String = ""
     private var lastBoardPayloadJson: String = JSONObject().apply {
         put("found", false)
@@ -344,6 +347,9 @@ class BrawlOverlayService : Service() {
                     activeOverlayFen = null
                     activeOverlayFrom = null
                     activeOverlayTo = null
+                    activeOverlaySan = ""
+                    activeOverlayPiece = ""
+                    activeOverlayEval = ""
                     updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
                     return@post
                 }
@@ -352,6 +358,7 @@ class BrawlOverlayService : Service() {
                     val from = obj.optString("from", "")
                     val to = obj.optString("to", "")
                     val san = obj.optString("san", "")
+                    val piece = obj.optString("piece", "")
                     val evalLabel = obj.optString("evalLabel", "")
                     val fen = obj.optString("fen", "")
                     val uci = obj.optString("uci", "")
@@ -362,6 +369,9 @@ class BrawlOverlayService : Service() {
                         activeOverlayFen = null
                         activeOverlayFrom = null
                         activeOverlayTo = null
+                        activeOverlaySan = ""
+                        activeOverlayPiece = ""
+                        activeOverlayEval = ""
                         updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
                         return@post
                     }
@@ -370,6 +380,9 @@ class BrawlOverlayService : Service() {
                         activeOverlayFen = fen
                         activeOverlayFrom = from
                         activeOverlayTo = to
+                        activeOverlaySan = san
+                        activeOverlayPiece = piece
+                        activeOverlayEval = evalLabel
                         updateMoveOverlaySafely(
                             curBoard,
                             from,
@@ -1034,7 +1047,7 @@ class BrawlOverlayService : Service() {
                 textZoom = 100
                 val baseUa = userAgentString ?: ""
                 if (!baseUa.contains("NexusFloatingBrawl/")) {
-                    userAgentString = "$baseUa NexusFloatingBrawl/2.7.0".trim()
+                    userAgentString = "$baseUa NexusFloatingBrawl/1.404".trim()
                 }
             }
 
@@ -1130,7 +1143,22 @@ class BrawlOverlayService : Service() {
         dismissMiniToast()
         ensureFloatingPanelAttached()
         val container = panelContainer ?: return
-        container.visibility = View.VISIBLE
+        container.animate().cancel()
+        if (container.visibility != View.VISIBLE) {
+            container.alpha = 0f
+            container.scaleX = 0.94f
+            container.scaleY = 0.94f
+            container.translationY = 18f
+            container.visibility = View.VISIBLE
+        }
+        container.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(190L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
         panelOpen = true
         panelWebView?.requestFocus()
         notifyFloatingWebStateSync()
@@ -1138,8 +1166,26 @@ class BrawlOverlayService : Service() {
 
     private fun hideFloatingPanel(keepAlive: Boolean) {
         panelOpen = false
+        val container = panelContainer
         if (keepAlive) {
-            panelContainer?.visibility = View.GONE
+            if (container != null && container.visibility == View.VISIBLE) {
+                container.animate().cancel()
+                container.animate()
+                    .alpha(0f)
+                    .scaleX(0.95f)
+                    .scaleY(0.95f)
+                    .translationY(14f)
+                    .setDuration(150L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .withEndAction {
+                        if (!panelOpen) {
+                            container.visibility = View.GONE
+                        }
+                    }
+                    .start()
+            } else {
+                container?.visibility = View.GONE
+            }
         } else {
             destroyFloatingWebView()
         }
@@ -1212,7 +1258,16 @@ class BrawlOverlayService : Service() {
             return
         }
         attachPurpleMoveOverlay()
-        moveOverlayView?.updateOverlay(detectedBoard, fromSq, toSq, enabled, overlayOpacity)
+        moveOverlayView?.updateOverlay(
+            detectedBoard = detectedBoard,
+            from = fromSq,
+            to = toSq,
+            piece = activeOverlayPiece,
+            san = activeOverlaySan,
+            evalLabel = activeOverlayEval,
+            enabled = enabled,
+            overlayOpacity = overlayOpacity
+        )
     }
 
     private fun attachFloatingOrb() {
@@ -1228,14 +1283,15 @@ class BrawlOverlayService : Service() {
         val maxX = max(edgeMargin, screenW - sizePx - edgeMargin)
         val maxY = max(safeTop, screenH - sizePx - safeBottom)
 
+        val usableW = max(1, maxX - edgeMargin)
+        val usableH = max(1, maxY - safeTop)
         val initialX = if (state.buttonXPercent >= 0f) {
-            val raw = (state.buttonXPercent * maxX).toInt()
-            if (raw < screenW / 2) edgeMargin else maxX
+            (edgeMargin + state.buttonXPercent.coerceIn(0f, 1f) * usableW).toInt().coerceIn(edgeMargin, maxX)
         } else {
             maxX
         }
         val initialY = if (state.buttonYPercent >= 0f) {
-            (state.buttonYPercent * (screenH - sizePx)).toInt().coerceIn(safeTop, maxY)
+            (safeTop + state.buttonYPercent.coerceIn(0f, 1f) * usableH).toInt().coerceIn(safeTop, maxY)
         } else {
             (screenH * 0.56f).toInt().coerceIn(safeTop, maxY)
         }
@@ -1322,24 +1378,29 @@ class BrawlOverlayService : Service() {
                     holdStart = 0L
                     orb.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
                     if (moved) {
-                        val center = lp.x + sizePx / 2
-                        val targetX = if (center < curMetrics.widthPixels / 2) curEdge else curMaxX
-                        val startSnapX = lp.x
-                        edgeSnapAnimator?.cancel()
-                        edgeSnapAnimator = ValueAnimator.ofInt(startSnapX, targetX).apply {
-                            duration = 220L
-                            interpolator = DecelerateInterpolator()
-                            addUpdateListener { anim ->
-                                val curOrb = orbView ?: return@addUpdateListener
-                                lp.x = anim.animatedValue as Int
-                                runCatching { windowManager.updateViewLayout(curOrb, lp) }
+                        val safeX = lp.x.coerceIn(curEdge, curMaxX)
+                        val safeY = lp.y.coerceIn(curTop, curMaxY)
+                        if (safeX != lp.x || safeY != lp.y) {
+                            val startAnimX = lp.x
+                            val startAnimY = lp.y
+                            edgeSnapAnimator?.cancel()
+                            edgeSnapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                                duration = 160L
+                                interpolator = DecelerateInterpolator()
+                                addUpdateListener { anim ->
+                                    val curOrb = orbView ?: return@addUpdateListener
+                                    val f = anim.animatedValue as Float
+                                    lp.x = (startAnimX + (safeX - startAnimX) * f).toInt()
+                                    lp.y = (startAnimY + (safeY - startAnimY) * f).toInt()
+                                    runCatching { windowManager.updateViewLayout(curOrb, lp) }
+                                }
+                                start()
                             }
-                            start()
                         }
-                        val xp = if (curMaxX > 0) targetX.toFloat() / curMaxX.toFloat() else 1f
-                        val yp = if (curMetrics.heightPixels - sizePx > 0) {
-                            lp.y.toFloat() / (curMetrics.heightPixels - sizePx).toFloat()
-                        } else 0.56f
+                        val usableW = max(1, curMaxX - curEdge)
+                        val usableH = max(1, curMaxY - curTop)
+                        val xp = ((safeX - curEdge).toFloat() / usableW.toFloat()).coerceIn(0f, 1f)
+                        val yp = ((safeY - curTop).toFloat() / usableH.toFloat()).coerceIn(0f, 1f)
                         state = state.copy(buttonXPercent = xp, buttonYPercent = yp)
                         prefs.saveOrbPercent(xp, yp)
                     } else if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1382,8 +1443,10 @@ class BrawlOverlayService : Service() {
         val maxX = max(edgeMargin, metrics.widthPixels - sizePx - edgeMargin)
         val maxY = max(safeTop, metrics.heightPixels - sizePx - safeBottom)
         if (state.buttonXPercent >= 0f && state.buttonYPercent >= 0f) {
-            lp.x = if (state.buttonXPercent < 0.5f) edgeMargin else maxX
-            lp.y = (state.buttonYPercent * (metrics.heightPixels - sizePx)).toInt().coerceIn(safeTop, maxY)
+            val usableW = max(1, maxX - edgeMargin)
+            val usableH = max(1, maxY - safeTop)
+            lp.x = (edgeMargin + state.buttonXPercent.coerceIn(0f, 1f) * usableW).toInt().coerceIn(edgeMargin, maxX)
+            lp.y = (safeTop + state.buttonYPercent.coerceIn(0f, 1f) * usableH).toInt().coerceIn(safeTop, maxY)
         } else {
             lp.x = maxX
             lp.y = lp.y.coerceIn(safeTop, maxY)
@@ -1738,15 +1801,15 @@ private class BrawlOrbView(context: Context) : View(context) {
         val r = (minOf(width, height) / 2f) - 4f
 
         bgPaint.shader = RadialGradient(
-            cx - r * 0.25f,
-            cy - r * 0.28f,
-            r * 1.15f,
+            cx - r * 0.28f,
+            cy - r * 0.3f,
+            r * 1.25f,
             intArrayOf(
-                if (scanning) Color.rgb(76, 29, 149) else Color.rgb(24, 18, 54),
-                Color.rgb(9, 10, 22),
-                Color.rgb(4, 4, 10)
+                if (scanning) Color.rgb(91, 33, 182) else Color.rgb(30, 22, 66),
+                Color.rgb(10, 11, 24),
+                Color.rgb(3, 3, 9)
             ),
-            floatArrayOf(0f, 0.6f, 1f),
+            floatArrayOf(0f, 0.58f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, bgPaint)
@@ -1768,12 +1831,18 @@ private class BrawlOrbView(context: Context) : View(context) {
             canvas.restoreToCount(save)
         }
 
-        ringPaint.color = if (scanning) Color.rgb(216, 180, 254) else Color.rgb(139, 92, 246)
+        ringPaint.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            if (scanning) Color.rgb(233, 213, 255) else Color.rgb(168, 85, 247),
+            if (scanning) Color.rgb(56, 189, 248) else Color.rgb(59, 130, 246),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawCircle(cx, cy, r - 1.5f, ringPaint)
+        ringPaint.shader = null
 
         if (scanning && holdProgress <= 0.01f) {
             val arcRect = RectF(3f, 3f, width - 3f, height - 3f)
-            canvas.drawArc(arcRect, orbitDeg, 78f, false, orbitPaint)
+            canvas.drawArc(arcRect, orbitDeg, 84f, false, orbitPaint)
         }
 
         if (holdProgress > 0.01f) {
@@ -1787,262 +1856,334 @@ private class PurpleMoveOverlayView(context: Context) : View(context) {
     private var board: DetectedBoard? = null
     private var fromSq: String? = null
     private var toSq: String? = null
+    private var pieceCode: String = ""
+    private var sanText: String = ""
+    private var evalText: String = ""
     private var enabledFlag = true
     private var opacity = 0.94f
-    private var pulsePhase = 0f
 
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val cardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val cardStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f
+        strokeWidth = 3f
     }
-    private val pathBoxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val pathBoxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val chipFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val chipStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f
+        strokeWidth = 2f
     }
-    private val originFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val originStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 4.5f
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
-    private val destFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val destStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 4.5f
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val destInnerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2.2f
+    private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
-    private val reticlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3.4f
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 7f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
-    }
-    private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-
-    private val pulseTick = object : Runnable {
-        override fun run() {
-            if (!enabledFlag || board == null || fromSq == null || toSq == null) return
-            pulsePhase = (pulsePhase + 0.14f) % (Math.PI.toFloat() * 2f)
-            invalidate()
-            postDelayed(this, 60L)
-        }
-    }
+    private val viewScreenLoc = IntArray(2)
 
     fun updateOverlay(
         detectedBoard: DetectedBoard?,
         from: String?,
         to: String?,
+        piece: String = "",
+        san: String = "",
+        evalLabel: String = "",
         enabled: Boolean,
         overlayOpacity: Float
     ) {
-        board = detectedBoard
-        fromSq = from
-        toSq = to
-        enabledFlag = enabled
-        opacity = overlayOpacity.coerceIn(0.25f, 1.0f)
-        removeCallbacks(pulseTick)
-        if (enabled && detectedBoard != null && !from.isNullOrBlank() && !to.isNullOrBlank()) {
-            post(pulseTick)
-        }
+        this.board = detectedBoard
+        this.fromSq = from
+        this.toSq = to
+        this.pieceCode = piece
+        this.sanText = san
+        this.evalText = evalLabel
+        this.enabledFlag = enabled
+        this.opacity = overlayOpacity.coerceIn(0.25f, 1.0f)
         invalidate()
     }
 
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        removeCallbacks(pulseTick)
+    private fun pieceName(code: String): String = when (code.lowercase()) {
+        "p" -> "Pawn"
+        "n" -> "Knight"
+        "b" -> "Bishop"
+        "r" -> "Rook"
+        "q" -> "Queen"
+        "k" -> "King"
+        else -> "Piece"
     }
 
-    private val viewScreenLoc = IntArray(2)
+    private val boardFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val boardStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val connectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val knightPath = Path()
+    private val dashedEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+
+    private fun parseSq(sq: String): Pair<Int, Int>? {
+        if (sq.length < 2) return null
+        val col = "abcdefgh".indexOf(sq[0].lowercaseChar())
+        val rank = sq[1].digitToIntOrNull() ?: return null
+        if (col !in 0..7 || rank !in 1..8) return null
+        return Pair(8 - rank, col) // (row, col)
+    }
+
+    private fun pieceFromFen(fen: String, row: Int, col: Int): Char? {
+        val placement = fen.trim().split(Regex("\\s+")).firstOrNull() ?: return null
+        val ranks = placement.split('/')
+        if (ranks.size != 8 || row !in 0..7 || col !in 0..7) return null
+        val rankStr = ranks[row]
+        var cur = 0
+        for (ch in rankStr) {
+            if (ch in '1'..'8') {
+                cur += ch.digitToInt()
+            } else {
+                if (cur == col) return ch.lowercaseChar()
+                cur += 1
+            }
+            if (cur > col) return null
+        }
+        return null
+    }
+
+    private fun squareRect(bounds: RectF, row: Int, col: Int, orientation: Char): RectF {
+        val visR = if (orientation == 'b') 7 - row else row
+        val visC = if (orientation == 'b') 7 - col else col
+        val sqW = bounds.width() / 8f
+        val sqH = bounds.height() / 8f
+        val l = bounds.left + visC * sqW
+        val t = bounds.top + visR * sqH
+        return RectF(l, t, l + sqW, t + sqH)
+    }
+
+    private fun drawBoardHighlights(canvas: Canvas, b: DetectedBoard, f: String, t: String, a: Int, dp: Float) {
+        val from = parseSq(f) ?: return
+        val to = parseSq(t) ?: return
+        if (from == to) return
+
+        val (fr, fc) = from
+        val (tr, tc) = to
+        val dr = tr - fr
+        val dc = tc - fc
+        val absR = abs(dr)
+        val absC = abs(dc)
+
+        val fenPiece = pieceFromFen(b.fen, fr, fc)
+        val pType = fenPiece ?: pieceCode.lowercase().firstOrNull() ?: return
+
+        val isKnight = pType == 'n' && ((absR == 2 && absC == 1) || (absR == 1 && absC == 2))
+        val isCastle = pType == 'k' && dr == 0 && absC == 2
+
+        val traversed = mutableListOf<Pair<Int, Int>>()
+        val rookExtra = mutableListOf<Pair<Int, Int>>()
+        when {
+            isKnight -> { /* Knight jumps — never highlight jumped-over squares. */ }
+            isCastle -> {
+                val stepC = if (dc > 0) 1 else -1
+                traversed.add(Pair(fr, fc + stepC))
+                val rkFrom = if (dc > 0) 7 else 0
+                val rkTo = if (dc > 0) 5 else 3
+                val rkStep = if (rkTo > rkFrom) 1 else -1
+                rookExtra.add(Pair(fr, rkFrom))
+                var rc = rkFrom + rkStep
+                while (rc != rkTo) {
+                    if (rc != fc && rc != tc && rc != fc + stepC) rookExtra.add(Pair(fr, rc))
+                    rc += rkStep
+                }
+            }
+            pType == 'p' && dc == 0 && absR == 2 -> traversed.add(Pair(fr + dr / 2, fc))
+            (pType == 'r' && (dr == 0 || dc == 0)) ||
+                (pType == 'b' && absR == absC) ||
+                (pType == 'q' && (dr == 0 || dc == 0 || absR == absC)) -> {
+                val sR = if (dr == 0) 0 else if (dr > 0) 1 else -1
+                val sC = if (dc == 0) 0 else if (dc > 0) 1 else -1
+                val steps = max(absR, absC)
+                for (s in 1 until steps) {
+                    traversed.add(Pair(fr + sR * s, fc + sC * s))
+                }
+            }
+        }
+
+        val inset = 1.5f * dp
+        val rx = 4f * dp
+
+        // 1. Light purple traversed squares
+        boardFillPaint.shader = null
+        boardFillPaint.color = Color.argb((a * 0.30f).toInt(), 216, 180, 254)
+        boardStrokePaint.color = Color.argb((a * 0.54f).toInt(), 233, 213, 255)
+        boardStrokePaint.strokeWidth = 1.5f * dp
+        boardStrokePaint.pathEffect = null
+        for ((r, c) in traversed) {
+            val sq = squareRect(b.bounds, r, c, b.orientation)
+            sq.inset(inset, inset)
+            canvas.drawRoundRect(sq, rx, rx, boardFillPaint)
+            canvas.drawRoundRect(sq, rx, rx, boardStrokePaint)
+        }
+
+        // 1b. Optional castling rook route (subtle dashed lavender outline)
+        if (rookExtra.isNotEmpty()) {
+            boardFillPaint.color = Color.argb((a * 0.16f).toInt(), 233, 213, 255)
+            boardStrokePaint.color = Color.argb((a * 0.52f).toInt(), 216, 180, 254)
+            boardStrokePaint.pathEffect = dashedEffect
+            for ((r, c) in rookExtra) {
+                val sq = squareRect(b.bounds, r, c, b.orientation)
+                sq.inset(inset * 1.6f, inset * 1.6f)
+                canvas.drawRoundRect(sq, rx, rx, boardFillPaint)
+                canvas.drawRoundRect(sq, rx, rx, boardStrokePaint)
+            }
+            boardStrokePaint.pathEffect = null
+        }
+
+        // 2. Subtle connected path (L-shaped for knights, direct ray for sliding/pawn double-push)
+        val fromSqRect = squareRect(b.bounds, fr, fc, b.orientation)
+        val toSqRect = squareRect(b.bounds, tr, tc, b.orientation)
+        if (isKnight) {
+            val kneePair = if (absR == 2) Pair(tr, fc) else Pair(fr, tc)
+            val kneeRect = squareRect(b.bounds, kneePair.first, kneePair.second, b.orientation)
+            knightPath.reset()
+            knightPath.moveTo(fromSqRect.centerX(), fromSqRect.centerY())
+            knightPath.lineTo(kneeRect.centerX(), kneeRect.centerY())
+            knightPath.lineTo(toSqRect.centerX(), toSqRect.centerY())
+            connectorPaint.color = Color.argb((a * 0.62f).toInt(), 233, 213, 255)
+            connectorPaint.strokeWidth = 3.2f * dp
+            connectorPaint.pathEffect = dashedEffect
+            canvas.drawPath(knightPath, connectorPaint)
+            connectorPaint.pathEffect = null
+        } else if (traversed.isNotEmpty()) {
+            connectorPaint.color = Color.argb((a * 0.54f).toInt(), 216, 180, 254)
+            connectorPaint.strokeWidth = 2.8f * dp
+            connectorPaint.pathEffect = null
+            canvas.drawLine(
+                fromSqRect.centerX(), fromSqRect.centerY(),
+                toSqRect.centerX(), toSqRect.centerY(),
+                connectorPaint
+            )
+        }
+
+        // 3. Darker rich purple destination square
+        val dst = RectF(toSqRect).apply { inset(inset, inset) }
+        boardFillPaint.shader = RadialGradient(
+            dst.centerX(), dst.centerY(), max(dst.width(), dst.height()) * 0.65f,
+            intArrayOf(
+                Color.argb((a * 0.60f).toInt(), 88, 28, 135),
+                Color.argb((a * 0.68f).toInt(), 59, 7, 100),
+                Color.argb((a * 0.74f).toInt(), 46, 16, 101)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        boardStrokePaint.color = Color.argb((a * 0.92f).toInt(), 168, 85, 247)
+        boardStrokePaint.strokeWidth = 2.8f * dp
+        canvas.drawRoundRect(dst, 5f * dp, 5f * dp, boardFillPaint)
+        canvas.drawRoundRect(dst, 5f * dp, 5f * dp, boardStrokePaint)
+
+        // 4. Bright electric purple source piece glow (keeps piece artwork clearly visible)
+        val src = RectF(fromSqRect).apply { inset(inset, inset) }
+        boardFillPaint.shader = RadialGradient(
+            src.centerX(), src.centerY(), max(src.width(), src.height()) * 0.56f,
+            intArrayOf(
+                Color.argb((a * 0.32f).toInt(), 245, 243, 255),
+                Color.argb((a * 0.44f).toInt(), 192, 132, 252),
+                Color.argb((a * 0.16f).toInt(), 124, 58, 237)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        boardStrokePaint.color = Color.argb((a * 0.96f).toInt(), 243, 232, 255)
+        boardStrokePaint.strokeWidth = 2.6f * dp
+        canvas.drawRoundRect(src, 6f * dp, 6f * dp, boardFillPaint)
+        canvas.drawRoundRect(src, 6f * dp, 6f * dp, boardStrokePaint)
+        boardFillPaint.shader = null
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!enabledFlag) return
         val b = board ?: return
-        val a = (opacity * 255).toInt().coerceIn(45, 255)
-        val pulse = 0.85f + 0.15f * sin(pulsePhase)
+        val f = fromSq?.takeIf { it.length == 2 }?.uppercase() ?: return
+        val t = toSq?.takeIf { it.length == 2 }?.uppercase() ?: return
 
-        // Translate physical MediaProjection display coordinates into this overlay view's exact origin
+        val dp = resources.displayMetrics.density
+        val a = (opacity * 255).toInt().coerceIn(80, 255)
+        val boxW = b.bounds.width().coerceAtLeast(220f * dp)
+        val boxH = 88f * dp
+        val margin = 10f * dp
+
+        // Strictly BELOW the 64-square detected board (clamp cleanly inside screen if board touches bottom)
+        val maxTop = (height - boxH - margin).coerceAtLeast(margin)
+        val desiredTop = (b.bounds.bottom + margin).coerceAtMost(maxTop)
+        val left = b.bounds.centerX() - boxW / 2f
+        val safeLeft = left.coerceIn(margin, (width - boxW - margin).coerceAtLeast(margin))
+        val cardRect = RectF(safeLeft, desiredTop, safeLeft + boxW, desiredTop + boxH)
+
         getLocationOnScreen(viewScreenLoc)
         val saveCount = canvas.save()
         canvas.translate(-viewScreenLoc[0].toFloat(), -viewScreenLoc[1].toFloat())
-
         try {
-            borderPaint.color = Color.argb((a * 0.45f).toInt(), 168, 85, 247)
-            canvas.drawRect(b.bounds, borderPaint)
+            // Draw the 3-state universal purple move highlight directly on the detected board
+            drawBoardHighlights(canvas, b, f, t, a, dp)
 
-            val f = fromSq ?: return
-            val t = toSq ?: return
-            val fromCoord = parseCoord(f) ?: return
-            val toCoord = parseCoord(t) ?: return
-            val fromRect = squareRect(b, f) ?: return
-            val toRect = squareRect(b, t) ?: return
+            // Draw the preserved PIECE TO MOVE card strictly BELOW the board
+            cardFillPaint.shader = LinearGradient(
+                cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
+                intArrayOf(
+                    Color.argb((a * 0.96f).toInt(), 59, 7, 100),
+                    Color.argb((a * 0.98f).toInt(), 24, 10, 48),
+                    Color.argb((a * 0.99f).toInt(), 11, 7, 24)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            cardStrokePaint.color = Color.argb((a * 0.85f).toInt(), 192, 132, 252)
+            canvas.drawRoundRect(cardRect, 14f * dp, 14f * dp, cardFillPaint)
+            canvas.drawRoundRect(cardRect, 14f * dp, 14f * dp, cardStrokePaint)
 
-        // LAYER 1: MOVEMENT PATH — aligned purple light boxes (straight, diagonal, and knight L-path)
-        val intermediates = computeIntermediateSquares(fromCoord, toCoord)
-        val isKnight = (abs(toCoord.first - fromCoord.first) == 2 && abs(toCoord.second - fromCoord.second) == 1) ||
-            (abs(toCoord.first - fromCoord.first) == 1 && abs(toCoord.second - fromCoord.second) == 2)
-
-        for ((idx, sq) in intermediates.withIndex()) {
-            val r = coordToRect(b, sq.first, sq.second)
-            val inset = r.width() * 0.06f
-            val box = RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset)
-            val progress = (idx + 1).toFloat() / (intermediates.size + 1).toFloat()
-            val fillA = (a * (0.22f + 0.12f * progress)).toInt().coerceIn(28, 130)
-            pathBoxFillPaint.color = Color.argb(fillA, 168, 85, 247)
-            pathBoxStrokePaint.color = Color.argb((fillA * 2).coerceAtMost(230), 216, 180, 254)
-            canvas.drawRoundRect(box, 10f, 10f, pathBoxFillPaint)
-            canvas.drawRoundRect(box, 10f, 10f, pathBoxStrokePaint)
-        }
-
-        // Animated connector trail
-        val x1 = fromRect.centerX()
-        val y1 = fromRect.centerY()
-        val x2 = toRect.centerX()
-        val y2 = toRect.centerY()
-        val path = Path().apply {
-            moveTo(x1, y1)
-            if (isKnight && intermediates.size == 2) {
-                val elbow = coordToRect(b, intermediates[1].first, intermediates[1].second)
-                lineTo(elbow.centerX(), elbow.centerY())
+            val padX = 14f * dp
+            // Header row: PIECE TO MOVE + eval
+            labelPaint.textSize = 10f * dp
+            labelPaint.color = Color.argb(a, 233, 213, 255)
+            labelPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText("PIECE TO MOVE", cardRect.left + padX, cardRect.top + 18f * dp, labelPaint)
+            if (evalText.isNotBlank()) {
+                labelPaint.color = Color.argb(a, 125, 211, 252)
+                labelPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(evalText, cardRect.right - padX, cardRect.top + 18f * dp, labelPaint)
             }
-            lineTo(x2, y2)
-        }
-        trailPaint.shader = LinearGradient(
-            x1, y1, x2, y2,
-            Color.argb((a * 0.92f).toInt(), 243, 232, 255),
-            Color.argb((a * 0.85f).toInt(), 168, 85, 247),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawPath(path, trailPaint)
 
-        val headStartX = if (isKnight && intermediates.size == 2) {
-            coordToRect(b, intermediates[1].first, intermediates[1].second).centerX()
-        } else x1
-        val headStartY = if (isKnight && intermediates.size == 2) {
-            coordToRect(b, intermediates[1].first, intermediates[1].second).centerY()
-        } else y1
-        val angle = atan2((y2 - headStartY).toDouble(), (x2 - headStartX).toDouble())
-        val headLen = b.bounds.width() / 22f
-        headPaint.color = Color.argb(a, 233, 213, 255)
-        val headPath = Path().apply {
-            moveTo(x2, y2)
-            lineTo((x2 - headLen * cos(angle - Math.PI / 6)).toFloat(), (y2 - headLen * sin(angle - Math.PI / 6)).toFloat())
-            lineTo((x2 - headLen * cos(angle + Math.PI / 6)).toFloat(), (y2 - headLen * sin(angle + Math.PI / 6)).toFloat())
-            close()
-        }
-        canvas.drawPath(headPath, headPaint)
+            // Piece name + SAN
+            titlePaint.textSize = 16f * dp
+            titlePaint.color = Color.argb(a, 255, 255, 255)
+            titlePaint.textAlign = Paint.Align.LEFT
+            val headline = if (sanText.isNotBlank()) "${pieceName(pieceCode)}  $sanText" else pieceName(pieceCode)
+            canvas.drawText(headline, cardRect.left + padX, cardRect.top + 40f * dp, titlePaint)
 
-        // LAYER 2: DESTINATION SQUARE — darker, deeper, more intense royal purple
-        destFillPaint.shader = LinearGradient(
-            toRect.left, toRect.top, toRect.right, toRect.bottom,
-            intArrayOf(
-                Color.argb((a * 0.82f).toInt(), 59, 7, 100),
-                Color.argb((a * 0.78f).toInt(), 88, 28, 135),
-                Color.argb((a * 0.76f).toInt(), 107, 33, 168)
-            ),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        destStrokePaint.color = Color.argb(a, 147, 51, 234)
-        destInnerStrokePaint.color = Color.argb((a * 0.88f).toInt(), 216, 180, 254)
-        canvas.drawRoundRect(toRect, 10f, 10f, destFillPaint)
-        canvas.drawRoundRect(toRect, 10f, 10f, destStrokePaint)
-        val innerInset = toRect.width() * 0.09f
-        canvas.drawRoundRect(
-            RectF(toRect.left + innerInset, toRect.top + innerInset, toRect.right - innerInset, toRect.bottom - innerInset),
-            7f, 7f, destInnerStrokePaint
-        )
+            // FROM / TO chips
+            val chipTop = cardRect.top + 50f * dp
+            val chipH = 28f * dp
+            val gap = 8f * dp
+            val chipW = (cardRect.width() - padX * 2 - gap) / 2f
+            val fromRect = RectF(cardRect.left + padX, chipTop, cardRect.left + padX + chipW, chipTop + chipH)
+            val toRect = RectF(fromRect.right + gap, chipTop, fromRect.right + gap + chipW, chipTop + chipH)
 
-        // LAYER 3: STARTING PIECE — bright electric purple animated glow
-        val glowAlpha = (a * 0.76f * pulse).toInt().coerceIn(70, 240)
-        originFillPaint.shader = RadialGradient(
-            fromRect.centerX(),
-            fromRect.centerY(),
-            fromRect.width() * 0.72f,
-            intArrayOf(
-                Color.argb((glowAlpha * 0.95f).toInt().coerceAtMost(255), 245, 243, 255),
-                Color.argb(glowAlpha, 192, 132, 252),
-                Color.argb((glowAlpha * 0.48f).toInt(), 168, 85, 247)
-            ),
-            floatArrayOf(0f, 0.48f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        originStrokePaint.color = Color.argb((a * pulse).toInt().coerceIn(140, 255), 243, 232, 255)
-        canvas.drawRoundRect(fromRect, 12f, 12f, originFillPaint)
-        canvas.drawRoundRect(fromRect, 12f, 12f, originStrokePaint)
+            chipFillPaint.color = Color.argb((a * 0.7f).toInt(), 59, 7, 100)
+            chipStrokePaint.color = Color.argb((a * 0.55f).toInt(), 216, 180, 254)
+            canvas.drawRoundRect(fromRect, 8f * dp, 8f * dp, chipFillPaint)
+            canvas.drawRoundRect(fromRect, 8f * dp, 8f * dp, chipStrokePaint)
+            chipFillPaint.color = Color.argb((a * 0.76f).toInt(), 88, 28, 135)
+            canvas.drawRoundRect(toRect, 8f * dp, 8f * dp, chipFillPaint)
+            canvas.drawRoundRect(toRect, 8f * dp, 8f * dp, chipStrokePaint)
 
-        reticlePaint.color = Color.argb(a, 255, 255, 255)
-        val cl = fromRect.width() * 0.22f
-        val pad = fromRect.width() * 0.08f
-        val lx = fromRect.left + pad
-        val rx = fromRect.right - pad
-        val ty = fromRect.top + pad
-        val by = fromRect.bottom - pad
-        canvas.drawLine(lx, ty + cl, lx, ty, reticlePaint)
-        canvas.drawLine(lx, ty, lx + cl, ty, reticlePaint)
-        canvas.drawLine(rx - cl, ty, rx, ty, reticlePaint)
-        canvas.drawLine(rx, ty, rx, ty + cl, reticlePaint)
-        canvas.drawLine(lx, by - cl, lx, by, reticlePaint)
-        canvas.drawLine(lx, by, lx + cl, by, reticlePaint)
-        canvas.drawLine(rx - cl, by, rx, by, reticlePaint)
-        canvas.drawLine(rx, by, rx, by - cl, reticlePaint)
+            valuePaint.textSize = 12f * dp
+            valuePaint.color = Color.argb(a, 255, 255, 255)
+            valuePaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("FROM: $f", fromRect.centerX(), fromRect.centerY() + 4.5f * dp, valuePaint)
+            canvas.drawText("TO: $t", toRect.centerX(), toRect.centerY() + 4.5f * dp, valuePaint)
         } finally {
             canvas.restoreToCount(saveCount)
         }
-    }
-
-    private fun parseCoord(sq: String): Pair<Int, Int>? {
-        if (sq.length != 2) return null
-        val fileIdx = sq[0].lowercaseChar() - 'a'
-        val rankNum = sq[1] - '0'
-        if (fileIdx !in 0..7 || rankNum !in 1..8) return null
-        return Pair(8 - rankNum, fileIdx)
-    }
-
-    private fun computeIntermediateSquares(from: Pair<Int, Int>, to: Pair<Int, Int>): List<Pair<Int, Int>> {
-        val dr = to.first - from.first
-        val dc = to.second - from.second
-        val absR = abs(dr)
-        val absC = abs(dc)
-        val result = mutableListOf<Pair<Int, Int>>()
-        if (absR == 2 && absC == 1) {
-            result.add(Pair(from.first + sign(dr.toDouble()).toInt(), from.second))
-            result.add(Pair(to.first, from.second))
-        } else if (absR == 1 && absC == 2) {
-            result.add(Pair(from.first, from.second + sign(dc.toDouble()).toInt()))
-            result.add(Pair(from.first, to.second))
-        } else if (dr == 0 || dc == 0 || absR == absC) {
-            val steps = max(absR, absC)
-            val sr = sign(dr.toDouble()).toInt()
-            val sc = sign(dc.toDouble()).toInt()
-            for (i in 1 until steps) {
-                result.add(Pair(from.first + sr * i, from.second + sc * i))
-            }
-        }
-        return result
-    }
-
-    private fun coordToRect(b: DetectedBoard, boardRow: Int, boardCol: Int): RectF {
-        val col = if (b.orientation == 'w') boardCol else 7 - boardCol
-        val row = if (b.orientation == 'w') boardRow else 7 - boardRow
-        val sqW = b.bounds.width() / 8f
-        val sqH = b.bounds.height() / 8f
-        val left = b.bounds.left + col * sqW
-        val top = b.bounds.top + row * sqH
-        return RectF(left, top, left + sqW, top + sqH)
-    }
-
-    private fun squareRect(b: DetectedBoard, sq: String): RectF? {
-        val coord = parseCoord(sq) ?: return null
-        return coordToRect(b, coord.first, coord.second)
     }
 }

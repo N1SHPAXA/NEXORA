@@ -369,7 +369,27 @@
     return null;
   }
 
-  function build3LayerPurpleOverlaySvg(orientation, phase, uci) {
+  function getPieceTypeFromFen(fen, row, col) {
+    if (!fen || row < 0 || row > 7 || col < 0 || col > 7) return null;
+    var placement = String(fen).trim().split(/\s+/)[0] || '';
+    var ranks = placement.split('/');
+    if (ranks.length !== 8) return null;
+    var str = ranks[row];
+    var curCol = 0;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str[i];
+      if (ch >= '1' && ch <= '8') {
+        curCol += Number(ch);
+      } else {
+        if (curCol === col) return ch.toLowerCase();
+        curCol += 1;
+      }
+      if (curCol > col) return null;
+    }
+    return null;
+  }
+
+  function build3LayerPurpleOverlaySvg(orientation, phase, uci, fen) {
     if (!currentSettings.scanningEnabled || deactivating) return '';
 
     if (phase === 'scanning') {
@@ -394,44 +414,123 @@
 
     if (phase !== 'ready' || !uci || uci.length < 4) return '';
     var files = 'abcdefgh';
-    var fc = files.indexOf(uci[0]);
+    var fc = files.indexOf(uci[0].toLowerCase());
     var fr = 8 - Number(uci[1]);
-    var tc = files.indexOf(uci[2]);
+    var tc = files.indexOf(uci[2].toLowerCase());
     var tr = 8 - Number(uci[3]);
     if (fc < 0 || tc < 0 || fr < 0 || fr > 7 || tr < 0 || tr > 7) return '';
+    if (fr === tr && fc === tc) return '';
 
-    var vx1 = (orientation === 'b' ? 7 - fc : fc) * 100;
-    var vy1 = (orientation === 'b' ? 7 - fr : fr) * 100;
-    var vx2 = (orientation === 'b' ? 7 - tc : tc) * 100;
-    var vy2 = (orientation === 'b' ? 7 - tr : tr) * 100;
+    function toVis(r, c) {
+      return {
+        vx: (orientation === 'b' ? 7 - c : c) * 100,
+        vy: (orientation === 'b' ? 7 - r : r) * 100,
+      };
+    }
 
-    var ox = vx1 + 50;
-    var oy = vy1 + 50;
-    var dx = vx2 + 50 - ox;
-    var dy = vy2 + 50 - oy;
-    var len = Math.hypot(dx, dy) || 1;
-    var tx = vx2 + 50 - (dx / len) * 18;
-    var ty = vy2 + 50 - (dy / len) * 18;
+    var pieceType = getPieceTypeFromFen(fen, fr, fc);
+    var dr = tr - fr;
+    var dc = tc - fc;
+    var absR = Math.abs(dr);
+    var absC = Math.abs(dc);
+    var isKnight = pieceType === 'n' && ((absR === 2 && absC === 1) || (absR === 1 && absC === 2));
+    var isCastle = pieceType === 'k' && dr === 0 && absC === 2;
+
+    var traversed = [];
+    var rookExtra = [];
+    if (isKnight) {
+      // Knight jumps over intervening pieces — NEVER highlight jumped-over squares.
+    } else if (isCastle) {
+      var stepC = dc > 0 ? 1 : -1;
+      traversed.push({ r: fr, c: fc + stepC });
+      var rkFromC = dc > 0 ? 7 : 0;
+      var rkToC = dc > 0 ? 5 : 3;
+      var rkStep = rkToC > rkFromC ? 1 : -1;
+      rookExtra.push({ r: fr, c: rkFromC });
+      for (var rc = rkFromC + rkStep; rc !== rkToC; rc += rkStep) {
+        if (rc !== fc && rc !== tc && rc !== fc + stepC) {
+          rookExtra.push({ r: fr, c: rc });
+        }
+      }
+    } else if (pieceType === 'p' && dc === 0 && absR === 2) {
+      traversed.push({ r: fr + dr / 2, c: fc });
+    } else if (
+      (pieceType === 'r' && (dr === 0 || dc === 0)) ||
+      (pieceType === 'b' && absR === absC) ||
+      (pieceType === 'q' && (dr === 0 || dc === 0 || absR === absC))
+    ) {
+      var stepR = dr === 0 ? 0 : (dr > 0 ? 1 : -1);
+      var sC = dc === 0 ? 0 : (dc > 0 ? 1 : -1);
+      var steps = Math.max(absR, absC);
+      for (var s = 1; s < steps; s++) {
+        traversed.push({ r: fr + stepR * s, c: fc + sC * s });
+      }
+    }
+
+    var p1 = toVis(fr, fc);
+    var p2 = toVis(tr, tc);
+    var traversedSvg = '';
+    for (var ti = 0; ti < traversed.length; ti++) {
+      var tv = toVis(traversed[ti].r, traversed[ti].c);
+      traversedSvg +=
+        '<rect x="' + (tv.vx + 2) + '" y="' + (tv.vy + 2) + '" width="96" height="96" rx="6" ' +
+        'fill="#D8B4FE" fill-opacity="0.30" stroke="#E9D5FF" stroke-opacity="0.54" stroke-width="2.5"/>';
+    }
+    var rookSvg = '';
+    for (var ri = 0; ri < rookExtra.length; ri++) {
+      var rv = toVis(rookExtra[ri].r, rookExtra[ri].c);
+      rookSvg +=
+        '<rect x="' + (rv.vx + 4) + '" y="' + (rv.vy + 4) + '" width="92" height="92" rx="6" ' +
+        'fill="#E9D5FF" fill-opacity="0.16" stroke="#D8B4FE" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="8 6"/>';
+    }
+
+    var ox = p1.vx + 50;
+    var oy = p1.vy + 50;
+    var ex = p2.vx + 50;
+    var ey = p2.vy + 50;
+    var connectorSvg = '';
+    if (isKnight) {
+      var knee = absR === 2 ? toVis(tr, fc) : toVis(fr, tc);
+      var kx = knee.vx + 50;
+      var ky = knee.vy + 50;
+      var rad = 20;
+      var l1 = Math.hypot(ox - kx, oy - ky) || 1;
+      var l2 = Math.hypot(ex - kx, ey - ky) || 1;
+      var q1x = kx + ((ox - kx) / l1) * rad;
+      var q1y = ky + ((oy - ky) / l1) * rad;
+      var q2x = kx + ((ex - kx) / l2) * rad;
+      var q2y = ky + ((ey - ky) / l2) * rad;
+      connectorSvg =
+        '<path d="M ' + ox + ' ' + oy + ' L ' + q1x + ' ' + q1y + ' Q ' + kx + ' ' + ky + ' ' + q2x + ' ' + q2y + ' L ' + ex + ' ' + ey + '" ' +
+        'fill="none" stroke="#E9D5FF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="12 9" opacity="0.62"/>';
+    } else if (traversed.length > 0) {
+      connectorSvg =
+        '<line x1="' + ox + '" y1="' + oy + '" x2="' + ex + '" y2="' + ey + '" ' +
+        'stroke="#D8B4FE" stroke-width="6" stroke-linecap="round" opacity="0.54"/>';
+    }
 
     return (
       '<svg class="nb-overlay-svg" viewBox="0 0 800 800" preserveAspectRatio="none" style="opacity:' + currentSettings.overlayOpacity + ';">' +
       '<defs>' +
-      '<radialGradient id="nb-glow-dest" cx="50%" cy="50%" r="62%">' +
-      '<stop offset="0%" stop-color="#F3E8FF" stop-opacity="0.78"/>' +
-      '<stop offset="50%" stop-color="#C084FC" stop-opacity="0.54"/>' +
-      '<stop offset="100%" stop-color="#7E22CE" stop-opacity="0.22"/></radialGradient>' +
-      '<marker id="nb-head" markerWidth="4.2" markerHeight="4.2" refX="2.3" refY="2.1" orient="auto">' +
-      '<path d="M0,0.4 L3.8,2.1 L0,3.8 Z" fill="#F3E8FF"/></marker>' +
+      '<radialGradient id="nb-src-glow" cx="50%" cy="50%" r="54%">' +
+      '<stop offset="0%" stop-color="#F5F3FF" stop-opacity="0.34"/>' +
+      '<stop offset="46%" stop-color="#C084FC" stop-opacity="0.46"/>' +
+      '<stop offset="100%" stop-color="#7C3AED" stop-opacity="0.16"/></radialGradient>' +
+      '<radialGradient id="nb-dst-dark" cx="50%" cy="50%" r="64%">' +
+      '<stop offset="0%" stop-color="#581C87" stop-opacity="0.58"/>' +
+      '<stop offset="70%" stop-color="#3B0764" stop-opacity="0.66"/>' +
+      '<stop offset="100%" stop-color="#2E1065" stop-opacity="0.72"/></radialGradient>' +
       '</defs>' +
-      /* LAYER 1: LIGHT PURPLE TRAVELLED PATH */
-      '<line x1="' + ox + '" y1="' + oy + '" x2="' + tx + '" y2="' + ty + '" stroke="rgba(216,180,254,0.3)" stroke-width="15" stroke-linecap="round"/>' +
-      '<line x1="' + ox + '" y1="' + oy + '" x2="' + tx + '" y2="' + ty + '" stroke="#E9D5FF" stroke-width="7.5" stroke-linecap="round" stroke-dasharray="12 10" marker-end="url(#nb-head)">' +
-      '<animate attributeName="stroke-dashoffset" values="36;0" dur="1.15s" repeatCount="indefinite"/></line>' +
-      /* LAYER 2: DARK PURPLE EXACT POSITION */
-      '<rect x="' + (vx1 + 2) + '" y="' + (vy1 + 2) + '" width="96" height="96" rx="10" fill="rgba(88,28,135,0.58)" stroke="#9333EA" stroke-width="4"/>' +
-      /* LAYER 3: PURPLE GLOW SUGGESTED MOVE */
-      '<rect x="' + (vx2 + 1) + '" y="' + (vy2 + 1) + '" width="98" height="98" rx="12" fill="url(#nb-glow-dest)" stroke="#E9D5FF" stroke-width="4">' +
-      '<animate attributeName="opacity" values="0.72;1;0.72" dur="1.75s" repeatCount="indefinite"/></rect>' +
+      /* LAYER 1: LIGHT PURPLE TRAVERSED SQUARES */
+      traversedSvg +
+      rookSvg +
+      connectorSvg +
+      /* LAYER 2: DARKER PURPLE DESTINATION SQUARE */
+      '<rect x="' + (p2.vx + 1.5) + '" y="' + (p2.vy + 1.5) + '" width="97" height="97" rx="8" fill="url(#nb-dst-dark)" stroke="#A855F7" stroke-width="5"/>' +
+      '<rect x="' + (p2.vx + 6) + '" y="' + (p2.vy + 6) + '" width="88" height="88" rx="6" fill="none" stroke="#E9D5FF" stroke-opacity="0.6" stroke-width="1.8"/>' +
+      /* LAYER 3: BRIGHT PURPLE GLOW SOURCE PIECE */
+      '<rect x="' + (p1.vx + 1.5) + '" y="' + (p1.vy + 1.5) + '" width="97" height="97" rx="10" fill="url(#nb-src-glow)" stroke="#F3E8FF" stroke-width="4.5">' +
+      '<animate attributeName="opacity" values="0.80;1;0.80" dur="2.1s" repeatCount="indefinite"/></rect>' +
       '</svg>'
     );
   }
@@ -1139,7 +1238,8 @@
           : build3LayerPurpleOverlaySvg(
               lastParsed ? lastParsed.orientation : 'w',
               scanPhase,
-              activeUci
+              activeUci,
+              lastParsed ? lastParsed.fen : ''
             );
     }
     syncOverlayPosition();

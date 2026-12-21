@@ -59,6 +59,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   const [detectedBoard, setDetectedBoard] = useState<DetectedBoardInfo | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<BrawlSuggestion | null>(null);
+  const [engineUnavailable, setEngineUnavailable] = useState(false);
+  const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [deactivating, setDeactivating] = useState(false);
   const [showDisableConfirm, setShowDisableConfirm] = useState(false);
@@ -82,7 +84,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     };
   }, []);
 
-  const effectiveActive = settings.active && !nativeOrbActive;
+  const effectiveActive = settings.active;
+  const showFloatingShell = settings.active && !nativeOrbActive;
 
   const scanTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -177,6 +180,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     getLiveNexusBoard()?.stopAutoPlay();
     setDetectedBoard(null);
     setSuggestion(null);
+    setEngineUnavailable(false);
+    setUnavailableReason(null);
     setPhase('idle');
     setStatusMessage(null);
     resetBrawlLiveSnapshot();
@@ -277,6 +282,10 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       const myToken = ++analysisTokenRef.current;
       const bot = getBotById(cfg.selectedBotId) || getBotById('bot_strategist_1800')!;
 
+      // Never leave a stale recommendation visible after board or bot changes
+      setSuggestion((prev) => (prev && prev.fen === effectiveFen && prev.botId === bot.id ? prev : null));
+      setEngineUnavailable(false);
+      setUnavailableReason(null);
       setAnalyzing(true);
       try {
         const res = await brawlAnalysisEngine.suggestMove({
@@ -292,10 +301,24 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
             }
           },
         });
-        if (analysisTokenRef.current === myToken && res) {
-          setSuggestion(res);
-          pushLastAnalysisToNative(res);
-          maybeShowMiniNotice(res);
+        if (analysisTokenRef.current === myToken) {
+          if (res) {
+            setSuggestion(res);
+            setEngineUnavailable(false);
+            setUnavailableReason(null);
+            pushLastAnalysisToNative(res);
+            maybeShowMiniNotice(res);
+          } else {
+            setSuggestion(null);
+            setEngineUnavailable(true);
+            setUnavailableReason('Chess engine unavailable. Retry when ready.');
+          }
+        }
+      } catch {
+        if (analysisTokenRef.current === myToken) {
+          setSuggestion(null);
+          setEngineUnavailable(true);
+          setUnavailableReason('Chess engine unavailable. Retry when ready.');
         }
       } finally {
         if (analysisTokenRef.current === myToken) {
@@ -663,7 +686,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     setBrawlMasterActive(true, { openPanel: true, autoScan: true });
   }, [handleRequestDisable]);
 
-  // Publish single unified live state to internal BRAWL Control Hub
+  // Publish single unified live state to internal BRAWL Control Hub and below-board purple box
   useEffect(() => {
     publishBrawlLiveSnapshot({
       phase,
@@ -672,8 +695,10 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       suggestion,
       analyzing,
       justConfirmed,
+      engineUnavailable,
+      unavailableReason,
     });
-  }, [phase, detectedBoard, statusMessage, suggestion, analyzing, justConfirmed]);
+  }, [phase, detectedBoard, statusMessage, suggestion, analyzing, justConfirmed, engineUnavailable, unavailableReason]);
 
   // Register unified scan/stop actions so main BRAWL hub triggers this exact controller
   useEffect(() => {
@@ -701,48 +726,38 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       ? getDetectedBoardElement(detectedBoard.id)
       : null;
 
-  const effectiveFenNow = resolveEffectiveFen(detectedBoard, settings.whichPlay);
-  const overlayMove =
-    !deactivating &&
-    settings.scanningEnabled &&
-    phase === 'ready' &&
-    detectedBoard &&
-    detectedBoard.confidence >= MIN_BOARD_CONFIDENCE &&
-    !detectedBoard.isLivePvpLocked &&
-    effectiveFenNow &&
-    suggestion &&
-    suggestion.fen === effectiveFenNow
-      ? suggestion.move
-      : null;
-
   return (
     <>
-      {/* Board-Locked 3-Layer Purple Move Visualization & Scanner */}
+      {/* Minimal Scanner Lock Border + External Board Universal 3-State Purple Highlight */}
       <FloatingDetectedBoardOverlay
         boardElement={liveBoardElement}
         rect={detectedBoard?.rect || null}
         phase={phase}
         justConfirmed={justConfirmed}
-        move={overlayMove}
-        orientation={detectedBoard?.orientation || 'w'}
         config={settings.overlay}
         authorized={!deactivating && settings.scanningEnabled && isPageVisible}
+        boardFen={detectedBoard?.fen || null}
+        orientation={detectedBoard?.orientation || 'w'}
+        suggestion={suggestion}
+        showMoveHighlight={Boolean(detectedBoard && detectedBoard.source !== 'nexus_dom')}
       />
 
       {/* Minimal Obsidian & Purple Floating BRAWL Orb */}
-      <BrawlFloatingButton
-        settings={settings}
-        phase={phase}
-        lifecycleState={lifecycleState}
-        analyzing={analyzing}
-        deactivating={deactivating}
-        miniNotice={miniNotice}
-        onActivateAndScan={handleTogglePanel}
-        onLongPressDeactivate={handleRequestDisable}
-      />
+      {showFloatingShell && (
+        <BrawlFloatingButton
+          settings={settings}
+          phase={phase}
+          lifecycleState={lifecycleState}
+          analyzing={analyzing}
+          deactivating={deactivating}
+          miniNotice={miniNotice}
+          onActivateAndScan={handleTogglePanel}
+          onLongPressDeactivate={handleRequestDisable}
+        />
+      )}
 
       {/* Unified 4-Box Obsidian Glass Control Panel */}
-      {settings.panelOpen && !deactivating && (
+      {showFloatingShell && settings.panelOpen && !deactivating && (
         <BrawlCompactPanel
           settings={settings}
           phase={phase}
@@ -751,6 +766,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           statusMessage={statusMessage}
           suggestion={suggestion}
           analyzing={analyzing}
+          engineUnavailable={engineUnavailable}
+          unavailableReason={unavailableReason}
           onScan={handleRequestScan}
           onStop={handleStopScanning}
           onChangeWhichPlay={handleChangeWhichPlay}

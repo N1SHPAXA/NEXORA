@@ -77,7 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "2.7.0"
+    private var appVersionLabel: String = "1.404"
 
     companion object {
         const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
@@ -370,8 +370,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "2.7.0"
-        }.getOrDefault("2.7.0")
+            pkgInfo.versionName ?: "1.404"
+        }.getOrDefault("1.404")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {

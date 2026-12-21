@@ -75,7 +75,8 @@ export function BrawlFloatingButton({
     12
   );
 
-  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
 
   const dragStateRef = useRef<{
@@ -84,11 +85,13 @@ export function BrawlFloatingButton({
     startY: number;
     originX: number;
     originY: number;
+    latestX: number;
+    latestY: number;
     moved: boolean;
     startedAt: number;
     deactivated: boolean;
   } | null>(null);
-
+  const dragRafRef = useRef<number | null>(null);
   const holdRafRef = useRef<number | null>(null);
   const onLongPressRef = useRef(onLongPressDeactivate);
   onLongPressRef.current = onLongPressDeactivate;
@@ -104,13 +107,21 @@ export function BrawlFloatingButton({
   };
 
   useEffect(() => {
+    const flushTransform = () => {
+      dragRafRef.current = null;
+      const ds = dragStateRef.current;
+      if (!ds || !wrapperRef.current) return;
+      wrapperRef.current.style.transform = `translate3d(${ds.latestX}px, ${ds.latestY}px, 0)`;
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       const ds = dragStateRef.current;
       if (!ds || ds.pointerId !== e.pointerId || ds.deactivated) return;
       const dx = e.clientX - ds.startX;
       const dy = e.clientY - ds.startY;
-      if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+      if (!ds.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         ds.moved = true;
+        setIsDragging(true);
         cancelLongPress();
       }
       if (ds.moved) {
@@ -119,9 +130,13 @@ export function BrawlFloatingButton({
           ds.originY + dy,
           BUTTON_SIZE,
           BUTTON_SIZE,
-          12
+          10
         );
-        setDragPos(clamped);
+        ds.latestX = clamped.x;
+        ds.latestY = clamped.y;
+        if (dragRafRef.current === null) {
+          dragRafRef.current = window.requestAnimationFrame(flushTransform);
+        }
       }
     };
 
@@ -129,23 +144,28 @@ export function BrawlFloatingButton({
       const ds = dragStateRef.current;
       if (!ds || ds.pointerId !== e.pointerId) return;
       dragStateRef.current = null;
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       cancelLongPress();
+      setIsDragging(false);
 
       if (ds.deactivated) {
-        setDragPos(null);
         return;
       }
 
-      const dx = e.clientX - ds.startX;
-      const dy = e.clientY - ds.startY;
       const finalPos = clampFloatingCoord(
-        ds.originX + dx,
-        ds.originY + dy,
+        ds.originX + (e.clientX - ds.startX),
+        ds.originY + (e.clientY - ds.startY),
         BUTTON_SIZE,
         BUTTON_SIZE,
-        12
+        10
       );
-      setDragPos(null);
+
+      if (wrapperRef.current && ds.moved) {
+        wrapperRef.current.style.transform = `translate3d(${finalPos.x}px, ${finalPos.y}px, 0)`;
+      }
 
       if (ds.moved) {
         updateBrawlSettings({ buttonPos: finalPos });
@@ -157,28 +177,32 @@ export function BrawlFloatingButton({
     const onPointerUp = (e: PointerEvent) => finishPointer(e, false);
     const onPointerCancel = (e: PointerEvent) => finishPointer(e, true);
 
-    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
     return () => {
       cancelLongPress();
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
     };
   }, []);
 
-  const pos = dragPos ?? resolvedPos;
+  const pos = resolvedPos;
   const showCardOnLeft = pos.x > viewport.ox + viewport.w * 0.45;
   const ringVisible = !deactivating && holdProgress > 0;
   const ringOffset = RING_CIRCUMFERENCE * (1 - holdProgress);
   const isScanningVisual =
     !deactivating && (phase === 'scanning' || (settings.scanningEnabled && analyzing));
   const isMinimizedAuto = !deactivating && lifecycleState === 'MINIMIZED';
-  const isDragging = dragPos !== null;
 
   return (
     <div
+      ref={wrapperRef}
       data-brawl-internal="true"
       style={{
         transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
@@ -281,6 +305,8 @@ export function BrawlFloatingButton({
             startY: e.clientY,
             originX: pos.x,
             originY: pos.y,
+            latestX: pos.x,
+            latestY: pos.y,
             moved: false,
             startedAt,
             deactivated: false,

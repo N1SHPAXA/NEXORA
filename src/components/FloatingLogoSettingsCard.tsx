@@ -102,7 +102,7 @@ export function FloatingLogoSettingsCard() {
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <span>NEXUS Floating Logo</span>
               <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
-                v{status?.version || '2.7.0'}
+                v{status?.version || '1.404'}
               </span>
             </h2>
             <p className="text-xs text-slate-400">
@@ -261,7 +261,7 @@ export function FloatingLogoSettingsCard() {
 
       {/* Advanced native controls */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/10 text-[11px] text-slate-400">
-        <span>Drag to snap to any screen edge. Never covers secure screens or permission dialogs.</span>
+        <span>Drag freely anywhere on screen. Never covers secure screens or permission dialogs.</span>
         <button
           type="button"
           onClick={() => bridge.openOrbSettings?.()}

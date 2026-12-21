@@ -59,6 +59,10 @@
             if (line === 'readyok') {
               sfReady = true;
               if (currentJob && currentJob.waitingReady) {
+                if (currentJob.readyTimerId) {
+                  clearTimeout(currentJob.readyTimerId);
+                  currentJob.readyTimerId = null;
+                }
                 var fn = currentJob.waitingReady;
                 currentJob.waitingReady = null;
                 fn();
@@ -70,16 +74,25 @@
           sfWorker.onerror = function () {
             if (currentJob) {
               var reqId = currentJob.requestId;
+              clearTimeout(currentJob.timerId);
+              if (currentJob.readyTimerId) clearTimeout(currentJob.readyTimerId);
               currentJob = null;
-              emitResult(reqId, { valid: false, error: 'Stockfish WASM worker error' });
+              emitResult(reqId, { valid: false, fallbackNeeded: true, error: 'Stockfish WASM worker error' });
             }
-            suspend();
+            if (typeof window.suspendEngine === 'function') {
+              window.suspendEngine();
+            }
           };
         }
 
         if (!uciSent) {
           uciSent = true;
-          sfWorker.postMessage('uci');
+          try {
+            sfWorker.postMessage('uci');
+          } catch (_e) {
+            onReady(false);
+            return;
+          }
         }
 
         var checkCount = 0;
@@ -88,7 +101,7 @@
           if (sfReady) {
             clearInterval(poll);
             onReady(true);
-          } else if (checkCount > 120) {
+          } else if (!sfWorker || checkCount > 375) {
             clearInterval(poll);
             onReady(false);
           }
@@ -248,7 +261,8 @@
 
           if (currentJob) {
             clearTimeout(currentJob.timerId);
-            sfWorker.postMessage('stop');
+            if (currentJob.readyTimerId) clearTimeout(currentJob.readyTimerId);
+            try { sfWorker.postMessage('stop'); } catch (_e) {}
             currentJob = null;
           }
 
@@ -286,12 +300,13 @@
             maxDepth: 0,
             lines: {},
             timerId: null,
+            readyTimerId: null,
             waitingReady: null,
           };
 
           job.timerId = setTimeout(function () {
             if (currentJob === job) {
-              sfWorker.postMessage('stop');
+              try { sfWorker.postMessage('stop'); } catch (_e) {}
               setTimeout(function () {
                 if (currentJob === job) {
                   currentJob = null;
@@ -299,7 +314,16 @@
                 }
               }, 350);
             }
-          }, budgetMs + 600);
+          }, budgetMs + 800);
+
+          job.readyTimerId = setTimeout(function () {
+            if (currentJob === job && job.waitingReady) {
+              clearTimeout(job.timerId);
+              currentJob = null;
+              window.suspendEngine();
+              emitResult(requestId, { valid: false, fallbackNeeded: true, error: 'Engine sync timeout' });
+            }
+          }, 2500);
 
           job.waitingReady = function () {
             var depthCap = isFull || botSpec.maxDepth === 0 ? 22 : Math.max(1, botSpec.maxDepth);
@@ -315,6 +339,7 @@
       window.stopAnalysis = function () {
         if (currentJob) {
           clearTimeout(currentJob.timerId);
+          if (currentJob.readyTimerId) clearTimeout(currentJob.readyTimerId);
           currentJob = null;
         }
         if (sfWorker) {
@@ -333,6 +358,9 @@
         sfWorker = null;
         sfReady = false;
         uciSent = false;
+        configuredMultiPv = -1;
+        configuredSkill = 20;
+        configuredLimitElo = null;
       };
     })();
   </script>
