@@ -555,13 +555,18 @@ object BrawlChessCore {
         if (legal.isEmpty()) return null
 
         val searchDepth = when {
-            bot.elo >= 2200 || bot.isInfinit -> 3
+            bot.isInfinit || bot.elo >= 2200 -> 3
+            bot.elo < 800 -> 1
             else -> 2
         }
 
         val scoredMoves = legal.map { m ->
             val next = applyMove(state, m)
-            val baseScore = -alphaBeta(next, searchDepth - 1, -999999, 999999)
+            val baseScore = if (searchDepth <= 1) {
+                -staticEval(next)
+            } else {
+                -alphaBeta(next, searchDepth - 1, -999999, 999999)
+            }
             val bonus = personalityBonus(state, m, personality)
             Triple(m, baseScore + bonus, next)
         }.sortedByDescending { it.second }
@@ -580,7 +585,31 @@ object BrawlChessCore {
             )
         }
 
-        val chosen = scoredMoves.first()
+        val chosen = when {
+            bot.isInfinit || bot.elo >= 1800 || scoredMoves.size == 1 -> scoredMoves.first()
+            else -> {
+                val band = when {
+                    bot.elo < 700 -> min(5, scoredMoves.size)
+                    bot.elo < 1100 -> min(3, scoredMoves.size)
+                    bot.elo < 1500 -> min(2, scoredMoves.size)
+                    else -> 1
+                }
+                val bestScore = scoredMoves.first().second
+                val maxDrop = when {
+                    bot.elo < 700 -> 260
+                    bot.elo < 1100 -> 140
+                    bot.elo < 1500 -> 70
+                    else -> 0
+                }
+                val candidates = scoredMoves.take(band).filter { (bestScore - it.second) <= maxDrop }
+                if (candidates.size <= 1) {
+                    scoredMoves.first()
+                } else {
+                    val seed = (fen.substringBefore(" ").hashCode() xor bot.id.hashCode()) and Int.MAX_VALUE
+                    candidates[seed % candidates.size]
+                }
+            }
+        }
         val san = toSan(state, chosen.first, chosen.third, legal)
         val cpWhite = if (state.turn == 'w') chosen.second else -chosen.second
         val evalStr = formatEvalLabel(cpWhite)

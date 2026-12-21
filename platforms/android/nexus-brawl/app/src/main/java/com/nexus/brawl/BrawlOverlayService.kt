@@ -37,6 +37,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
@@ -62,8 +63,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import org.json.JSONObject
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -98,12 +102,16 @@ class BrawlOverlayService : Service() {
         const val EXTRA_RESULT_DATA = "resultData"
         const val EXTRA_AUTO_SCAN_ONCE = "autoScanOnce"
         const val EXTRA_SCAN_CANCELLED = "scanCancelled"
+        const val EXTRA_SCAN_REASON = "scanReason"
         private const val TAG = "NexusFloatingBrawl"
         private const val CHANNEL_ID = "nexus_brawl_overlay_channel"
         private const val NOTIF_ID = 7071
         private const val HOLD_TO_DEACTIVATE_MS = 3000L
         private const val SCAN_POLL_INTERVAL_MS = 480L
         private const val TRACK_POLL_INTERVAL_MS = 180L
+        private const val IMAGE_LISTENER_MIN_INTERVAL_MS = 140L
+        private const val INITIAL_PANEL_REVEAL_TIMEOUT_MS = 1500L
+        private const val FRAME_WAIT_WARNING_MS = 1800L
         private const val MIN_BOARD_CONFIDENCE = 75
         private const val PANEL_WIDTH_DP = 328
         private const val DEFAULT_PANEL_HEIGHT_DP = 410
@@ -116,7 +124,36 @@ class BrawlOverlayService : Service() {
         @Volatile
         var onStateSynced: (() -> Unit)? = null
         @Volatile
+        private var projectionAckCallback: ((Boolean, String?) -> Unit)? = null
+        @Volatile
         private var instance: BrawlOverlayService? = null
+
+        fun setProjectionAckCallback(cb: (Boolean, String?) -> Unit) {
+            projectionAckCallback = cb
+        }
+
+        fun clearProjectionAckCallback() {
+            projectionAckCallback = null
+        }
+
+        fun hasActiveProjection(): Boolean {
+            val svc = instance ?: return false
+            return svc.mediaProjection != null && svc.virtualDisplay != null
+        }
+
+        fun reportStageStatus(scanning: Boolean, hasPermission: Boolean, reason: String) {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                svc.pushBoardResultToWeb(
+                    JSONObject().apply {
+                        put("found", false)
+                        put("scanning", scanning)
+                        put("hasPermission", hasPermission)
+                        put("reason", reason)
+                    }
+                )
+            }
+        }
 
         fun applyExternalSettings(newState: BrawlState) {
             val svc = instance ?: return
@@ -203,6 +240,18 @@ class BrawlOverlayService : Service() {
     private var panelOpen = false
     private var webViewReady = false
     private var scanTimerRunning = false
+    private val isFrameProcessing = AtomicBoolean(false)
+    private var lastFrameReceivedAtMs = 0L
+    private var lastImageTriggerAtMs = 0L
+    private var scanStartedAtMs = 0L
+    private var lastStageReported = ""
+    private var pendingInitialPanelReveal = false
+    private val revealPanelFallbackRunnable = Runnable {
+        if (pendingInitialPanelReveal) {
+            pendingInitialPanelReveal = false
+            showFloatingPanel()
+        }
+    }
     private var activeBoard: DetectedBoard? = null
     private var activeOverlayFen: String? = null
     private var activeOverlayFrom: String? = null
@@ -218,6 +267,27 @@ class BrawlOverlayService : Service() {
         put("reason", "Tap Scan to detect a chessboard on screen.")
     }.toString()
     private var lastToastSig = ""
+
+    private fun pushStageOnce(stageKey: String, scanning: Boolean, hasPermission: Boolean, reason: String) {
+        if (stageKey == lastStageReported) return
+        lastStageReported = stageKey
+        pushBoardResultToWeb(
+            JSONObject().apply {
+                put("found", false)
+                put("scanning", scanning)
+                put("hasPermission", hasPermission)
+                put("reason", reason)
+            }
+        )
+    }
+
+    private fun revealPanelIfPending() {
+        if (pendingInitialPanelReveal) {
+            pendingInitialPanelReveal = false
+            mainHandler.removeCallbacks(revealPanelFallbackRunnable)
+            showFloatingPanel()
+        }
+    }
 
     // Floating WebView window drag state
     private var dragOrigX = 0
@@ -387,24 +457,58 @@ class BrawlOverlayService : Service() {
                     }
 
                     if (from.length == 2 && to.length == 2) {
-                        activeOverlayFen = fen
-                        activeOverlayFrom = from
-                        activeOverlayTo = to
+                        val validation = BrawlChessCore.validateFen(curBoard.fen)
+                        val chessState = validation.state
+                        if (!validation.valid || chessState == null) {
+                            activeOverlayFen = null
+                            activeOverlayFrom = null
+                            activeOverlayTo = null
+                            activeOverlaySan = ""
+                            activeOverlayPiece = ""
+                            activeOverlayEval = ""
+                            updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
+                            return@post
+                        }
+                        val legalMoves = BrawlChessCore.generateLegalMoves(chessState)
+                        val matchedMove = legalMoves.firstOrNull { mv ->
+                            (uci.isNotBlank() && mv.toUci().equals(uci, ignoreCase = true)) ||
+                                (mv.fromSquare().equals(from, ignoreCase = true) &&
+                                    mv.toSquare().equals(to, ignoreCase = true))
+                        }
+                        if (matchedMove == null) {
+                            Log.w(TAG, "Rejected illegal move overlay suggestion: $from->$to ($uci) for ${curBoard.fen}")
+                            activeOverlayFen = null
+                            activeOverlayFrom = null
+                            activeOverlayTo = null
+                            activeOverlaySan = ""
+                            activeOverlayPiece = ""
+                            activeOverlayEval = ""
+                            updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
+                            return@post
+                        }
+                        val resolvedPiece = piece.ifBlank {
+                            chessState.board[matchedMove.fr][matchedMove.fc]?.type?.toString() ?: ""
+                        }
+                        val resolvedFrom = matchedMove.fromSquare()
+                        val resolvedTo = matchedMove.toSquare()
+                        activeOverlayFen = curBoard.fen
+                        activeOverlayFrom = resolvedFrom
+                        activeOverlayTo = resolvedTo
                         activeOverlaySan = san
-                        activeOverlayPiece = piece
+                        activeOverlayPiece = resolvedPiece
                         activeOverlayEval = evalLabel
                         updateMoveOverlaySafely(
                             curBoard,
-                            from,
-                            to,
+                            resolvedFrom,
+                            resolvedTo,
                             state.overlayEnabled,
                             state.overlayOpacity
                         )
                         if (!panelOpen && san.isNotBlank()) {
-                            val key = "$fen|$uci|${obj.optString("botId")}"
+                            val key = "${curBoard.fen}|${matchedMove.toUci()}|${obj.optString("botId")}"
                             if (key != lastToastSig) {
                                 lastToastSig = key
-                                showMiniToast("$san  $from→$to  $evalLabel".trim())
+                                showMiniToast("$san  $resolvedFrom→$resolvedTo  $evalLabel".trim())
                             }
                         }
                     }
@@ -454,13 +558,18 @@ class BrawlOverlayService : Service() {
         @JavascriptInterface
         fun evaluatePositionNative(fen: String, botId: String, personality: String): String {
             return runCatching {
+                val valRes = BrawlChessCore.validateFen(fen)
+                if (!valRes.valid || valRes.fen == null) {
+                    Log.w(TAG, "evaluatePositionNative received invalid FEN: ${valRes.reason}")
+                    return@runCatching ""
+                }
                 val bots = BrawlChessCore.loadBotsFromAssets(this@BrawlOverlayService)
                 val bot = bots.firstOrNull { it.id == botId }
                     ?: BrawlChessCore.DEFAULT_BOTS.firstOrNull { it.id == "bot_strategist_1800" }
                     ?: bots.first()
-                val raw = BrawlChessCore.evaluateLocally(fen, bot, personality.ifBlank { "balanced" })
+                val raw = BrawlChessCore.evaluateLocally(valRes.fen, bot, personality.ifBlank { "balanced" })
                     ?: return@runCatching ""
-                val enriched = BrawlChessCore.enrichSuggestion(fen, raw, bot)
+                val enriched = BrawlChessCore.enrichSuggestion(valRes.fen, raw, bot)
                 JSONObject().apply {
                     put("uci", enriched.uci)
                     put("san", enriched.san)
@@ -477,6 +586,8 @@ class BrawlOverlayService : Service() {
                     put("consequence", enriched.consequence)
                     put("legalMovesCount", enriched.legalMovesCount)
                 }.toString()
+            }.onFailure {
+                Log.w(TAG, "evaluatePositionNative failed", it)
             }.getOrDefault("")
         }
 
@@ -625,16 +736,20 @@ class BrawlOverlayService : Service() {
                 restoreFloatingLogo()
                 showFloatingPanel()
                 if (intent.getBooleanExtra(EXTRA_SCAN_CANCELLED, false)) {
+                    val cancelReason = intent.getStringExtra(EXTRA_SCAN_REASON)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Screen capture permission was not granted. Tap Scan to try again."
                     state = state.copy(scanning = false)
                     prefs.save(state)
                     orbView?.setScanning(false)
+                    lastStageReported = ""
                     updateNotification()
                     pushBoardResultToWeb(
                         JSONObject().apply {
                             put("found", false)
                             put("scanning", false)
                             put("hasPermission", mediaProjection != null)
-                            put("reason", "Screen capture permission was not granted. Tap Scan to try again.")
+                            put("reason", cancelReason)
                         }
                     )
                     notifyFloatingWebStateSync()
@@ -659,41 +774,71 @@ class BrawlOverlayService : Service() {
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
         val autoScanOnce = intent?.getBooleanExtra(EXTRA_AUTO_SCAN_ONCE, false) == true
-        @Suppress("DEPRECATION")
-        val resultData: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        val resultData: Intent? = intent?.let {
+            IntentCompat.getParcelableExtra(it, EXTRA_RESULT_DATA, Intent::class.java)
+        }
         if (resultCode == Activity.RESULT_OK && resultData != null) {
+            var errorMsg: String? = null
             val fgOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching { startForegroundCompat(hasProjection = true) }
-                    .onFailure { Log.w(TAG, "Foreground mediaProjection start failed", it) }
+                    .onFailure {
+                        Log.w(TAG, "Foreground mediaProjection start failed", it)
+                        errorMsg = "Starting screen capture failed (foreground service): ${it.localizedMessage ?: it.javaClass.simpleName}"
+                    }
                     .isSuccess
             } else {
                 true
             }
             val projOk = fgOk && runCatching { setupMediaProjection(resultCode, resultData) }
-                .onFailure { Log.w(TAG, "setupMediaProjection failed", it) }
+                .onFailure {
+                    Log.w(TAG, "setupMediaProjection failed", it)
+                    errorMsg = "Starting screen capture failed: ${it.localizedMessage ?: it.javaClass.simpleName}"
+                }
                 .getOrDefault(false)
+            if (fgOk && !projOk && errorMsg == null) {
+                errorMsg = "Starting screen capture failed: VirtualDisplay could not be created."
+            }
+
+            // Acknowledge ScreenCaptureRequestActivity immediately after foreground + MediaProjection setup
+            val ack = projectionAckCallback
+            projectionAckCallback = null
+            ack?.invoke(projOk, errorMsg)
+
             restoreFloatingLogo()
-            showFloatingPanel()
             if (!projOk) {
                 state = state.copy(scanning = false)
                 prefs.save(state)
                 orbView?.setScanning(false)
+                lastStageReported = ""
                 updateNotification()
+                showFloatingPanel()
                 pushBoardResultToWeb(
                     JSONObject().apply {
                         put("found", false)
                         put("scanning", false)
                         put("hasPermission", false)
-                        put("reason", "Screen capture could not start on this device. Tap Scan to try again.")
+                        put("reason", errorMsg ?: "Screen capture could not start on this device. Tap Scan to try again.")
                     }
                 )
                 notifyFloatingWebStateSync()
             } else if (autoScanOnce) {
+                lastStageReported = ""
+                pushStageOnce("starting", scanning = true, hasPermission = true, reason = "Starting screen capture...")
+                // Keep the panel momentarily hidden during the first capture so it never covers the chessboard.
+                pendingInitialPanelReveal = true
+                mainHandler.removeCallbacks(revealPanelFallbackRunnable)
+                mainHandler.postDelayed(revealPanelFallbackRunnable, INITIAL_PANEL_REVEAL_TIMEOUT_MS)
+                showMiniToast("Screen scan authorized — detecting board...")
                 startAutoScanLoop()
-                mainHandler.postDelayed({ captureBoardFrameOnce() }, 280L)
+                mainHandler.postDelayed({ captureBoardFrameOnce() }, 240L)
             } else {
+                showFloatingPanel()
                 notifyFloatingWebStateSync()
             }
+        } else if (autoScanOnce && mediaProjection != null) {
+            restoreFloatingLogo()
+            startAutoScanLoop()
+            mainHandler.postDelayed({ captureBoardFrameOnce() }, 180L)
         }
         return START_STICKY
     }
@@ -723,6 +868,8 @@ class BrawlOverlayService : Service() {
         instance = null
         isServiceRunning = false
         isBubbleVisible = false
+        projectionAckCallback = null
+        mainHandler.removeCallbacks(revealPanelFallbackRunnable)
         edgeSnapAnimator?.cancel()
         edgeSnapAnimator = null
         super.onDestroy()
@@ -783,6 +930,8 @@ class BrawlOverlayService : Service() {
         state = state.copy(scanning = true)
         prefs.save(state)
         orbView?.setScanning(true)
+        scanStartedAtMs = SystemClock.elapsedRealtime()
+        lastStageReported = ""
         updateNotification()
         notifyFloatingWebStateSync()
         if (!scanTimerRunning) {
@@ -795,7 +944,10 @@ class BrawlOverlayService : Service() {
         state = state.copy(scanning = false)
         prefs.save(state)
         scanTimerRunning = false
+        pendingInitialPanelReveal = false
+        lastStageReported = ""
         mainHandler.removeCallbacks(scanRunnable)
+        mainHandler.removeCallbacks(revealPanelFallbackRunnable)
         if (releaseProjection) {
             teardownMediaProjection()
         }
@@ -841,19 +993,34 @@ class BrawlOverlayService : Service() {
         val dpi = metrics.densityDpi
 
         val nextReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        nextReader.setOnImageAvailableListener({
+            val now = SystemClock.elapsedRealtime()
+            lastFrameReceivedAtMs = now
+            if (state.scanning && state.active && !isFrameProcessing.get() &&
+                now - lastImageTriggerAtMs >= IMAGE_LISTENER_MIN_INTERVAL_MS
+            ) {
+                lastImageTriggerAtMs = now
+                captureBoardFrameOnce()
+            }
+        }, mainHandler)
+
         val existingDisplay = virtualDisplay
         if (existingDisplay != null) {
-            runCatching {
+            val resized = runCatching {
                 existingDisplay.resize(w, h, dpi)
                 existingDisplay.surface = nextReader.surface
+                imageReader?.setOnImageAvailableListener(null, null)
                 imageReader?.close()
                 imageReader = nextReader
-                return
-            }
+                true
+            }.getOrDefault(false)
+            if (resized) return
         }
 
         runCatching { virtualDisplay?.release() }
-        imageReader?.close()
+        virtualDisplay = null
+        imageReader?.setOnImageAvailableListener(null, null)
+        runCatching { imageReader?.close() }
         imageReader = nextReader
         virtualDisplay = projection.createVirtualDisplay(
             "NexusBrawlVision",
@@ -863,174 +1030,327 @@ class BrawlOverlayService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             nextReader.surface,
             null,
-            null
+            mainHandler
         )
     }
 
     private fun releaseCaptureResourcesOnly() {
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
+        imageReader?.setOnImageAvailableListener(null, null)
         runCatching { imageReader?.close() }
         imageReader = null
         mediaProjection = null
+        lastFrameReceivedAtMs = 0L
+        isFrameProcessing.set(false)
     }
 
     private fun teardownMediaProjection() {
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
+        imageReader?.setOnImageAvailableListener(null, null)
         runCatching { imageReader?.close() }
         imageReader = null
         runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
+        lastFrameReceivedAtMs = 0L
+        isFrameProcessing.set(false)
+    }
+
+    private fun copyImageToBitmap(image: android.media.Image): Bitmap? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer: ByteBuffer = plane.buffer
+        buffer.rewind()
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val imgW = image.width
+        val imgH = image.height
+        if (imgW <= 0 || imgH <= 0 || pixelStride <= 0 || rowStride < pixelStride * imgW) {
+            return null
+        }
+
+        val rowPadding = rowStride - pixelStride * imgW
+        val rawWidth = imgW + rowPadding / pixelStride
+        val exactByteCount = rawWidth * imgH * 4
+        if (rowPadding == 0 || (rowPadding % pixelStride == 0 && buffer.remaining() >= exactByteCount)) {
+            val rawBitmap = Bitmap.createBitmap(rawWidth, imgH, Bitmap.Config.ARGB_8888)
+            rawBitmap.copyPixelsFromBuffer(buffer)
+            return if (rawWidth == imgW) {
+                rawBitmap
+            } else {
+                val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, imgW, imgH)
+                rawBitmap.recycle()
+                cropped
+            }
+        }
+
+        // Safe row-by-row copy fallback when vendor buffers omit trailing row padding or misalign stride
+        val pixels = IntArray(imgW * imgH)
+        val rowBytes = ByteArray(rowStride)
+        val limit = buffer.limit()
+        for (y in 0 until imgH) {
+            val rowStart = y * rowStride
+            if (rowStart >= limit) break
+            buffer.position(rowStart)
+            val toRead = min(rowStride, limit - rowStart)
+            buffer.get(rowBytes, 0, toRead)
+            val dstRow = y * imgW
+            for (x in 0 until imgW) {
+                val off = x * pixelStride
+                if (off + 3 >= toRead) break
+                val r = rowBytes[off].toInt() and 0xFF
+                val g = rowBytes[off + 1].toInt() and 0xFF
+                val b = rowBytes[off + 2].toInt() and 0xFF
+                val a = rowBytes[off + 3].toInt() and 0xFF
+                pixels[dstRow + x] = Color.argb(a, r, g, b)
+            }
+        }
+        return Bitmap.createBitmap(pixels, imgW, imgH, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun mapFrameBoundsToScreen(bounds: RectF, frameW: Int, frameH: Int, metrics: DisplayMetrics): RectF {
+        val screenW = metrics.widthPixels.toFloat().coerceAtLeast(1f)
+        val screenH = metrics.heightPixels.toFloat().coerceAtLeast(1f)
+        val fw = frameW.toFloat().coerceAtLeast(1f)
+        val fh = frameH.toFloat().coerceAtLeast(1f)
+        val frameAspect = fw / fh
+        val screenAspect = screenW / screenH
+        val aspectDelta = abs(frameAspect - screenAspect)
+        if (aspectDelta < 0.08f) {
+            val scaleX = screenW / fw
+            val scaleY = screenH / fh
+            return RectF(bounds.left * scaleX, bounds.top * scaleY, bounds.right * scaleX, bounds.bottom * scaleY)
+        }
+        // Single-app or rotated capture frame: preserve uniform fit inside screen metrics.
+        val scale = min(screenW / fw, screenH / fh)
+        val offsetX = (screenW - fw * scale) / 2f
+        val offsetY = (screenH - fh * scale) / 2f
+        return RectF(
+            bounds.left * scale + offsetX,
+            bounds.top * scale + offsetY,
+            bounds.right * scale + offsetX,
+            bounds.bottom * scale + offsetY
+        )
     }
 
     private fun captureBoardFrameOnce() {
         if (!state.scanning || mediaProjection == null) return
-        val reader = imageReader ?: return
-        val image = reader.acquireLatestImage() ?: return
-        try {
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * image.width
-            val rawBitmap = Bitmap.createBitmap(
-                image.width + rowPadding / pixelStride,
-                image.height,
-                Bitmap.Config.ARGB_8888
+        val reader = imageReader ?: run {
+            pushStageOnce("no_reader", scanning = false, hasPermission = false, reason = "Starting screen capture failed: ImageReader unavailable.")
+            return
+        }
+        if (!isFrameProcessing.compareAndSet(false, true)) return
+
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (err: Exception) {
+            isFrameProcessing.set(false)
+            Log.w(TAG, "acquireLatestImage failed", err)
+            pushStageOnce(
+                "frame_err",
+                scanning = true,
+                hasPermission = true,
+                reason = "Starting screen capture error: ${err.localizedMessage ?: err.javaClass.simpleName}"
             )
-            rawBitmap.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
-            rawBitmap.recycle()
+            return
+        }
 
-            val metrics = getRealMetrics()
-            val scaleX = metrics.widthPixels.toFloat() / cropped.width.toFloat()
-            val scaleY = metrics.heightPixels.toFloat() / cropped.height.toFloat()
-            val sideHint = state.whichPlay
+        if (image == null) {
+            isFrameProcessing.set(false)
+            val waitedMs = SystemClock.elapsedRealtime() - scanStartedAtMs
+            if (activeBoard == null && lastFrameReceivedAtMs == 0L && waitedMs > FRAME_WAIT_WARNING_MS) {
+                pushStageOnce(
+                    "waiting_frame",
+                    scanning = true,
+                    hasPermission = true,
+                    reason = "Waiting for screen frame... Switch to the chessboard app or tap Scan to re-select capture."
+                )
+            }
+            return
+        }
 
+        lastFrameReceivedAtMs = SystemClock.elapsedRealtime()
+        val cropped: Bitmap?
+        try {
+            cropped = copyImageToBitmap(image)
+        } catch (err: Exception) {
+            isFrameProcessing.set(false)
+            Log.w(TAG, "copyImageToBitmap failed", err)
+            pushStageOnce(
+                "bitmap_err",
+                scanning = true,
+                hasPermission = true,
+                reason = "Reading screen frame failed: ${err.localizedMessage ?: err.javaClass.simpleName}"
+            )
+            return
+        } finally {
+            runCatching { image.close() }
+        }
+
+        if (cropped == null) {
+            isFrameProcessing.set(false)
+            pushStageOnce(
+                "empty_bitmap",
+                scanning = true,
+                hasPermission = true,
+                reason = "Captured frame was empty or unsupported. Ensure the chessboard is visible and try again."
+            )
+            return
+        }
+
+        if (activeBoard == null) {
+            pushStageOnce(
+                "detecting",
+                scanning = true,
+                hasPermission = true,
+                reason = "Detecting chessboard..."
+            )
+        }
+
+        val metrics = getRealMetrics()
+        val frameW = cropped.width
+        val frameH = cropped.height
+        val sideHint = state.whichPlay
+
+        try {
             worker.execute {
-                val res = BrawlBoardVision.detectBoard(cropped, sideHint)
-                cropped.recycle()
+                val res = try {
+                    BrawlBoardVision.detectBoard(cropped, sideHint)
+                } catch (err: Throwable) {
+                    Log.w(TAG, "BrawlBoardVision.detectBoard crashed", err)
+                    VisionResult(
+                        found = false,
+                        board = null,
+                        confidence = 0,
+                        reason = "Detecting chessboard failed: ${err.localizedMessage ?: err.javaClass.simpleName}"
+                    )
+                } finally {
+                    cropped.recycle()
+                }
                 val detected = res.board
                 mainHandler.post {
-                    if (!state.scanning) return@post
-                    if (!res.found || detected == null) {
-                        val uncertain = res.found
-                        val emptySig = "none|$uncertain|${res.confidence}"
-                        if (emptySig != lastSentBoardSig) {
-                            lastSentBoardSig = emptySig
-                            activeBoard = null
-                            activeOverlayFen = null
-                            activeOverlayFrom = null
-                            activeOverlayTo = null
-                            activeOverlaySan = ""
-                            activeOverlayPiece = ""
-                            activeOverlayEval = ""
-                            updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
-                            pushBoardResultToWeb(
-                                JSONObject().apply {
-                                    put("found", uncertain)
-                                    put("uncertain", uncertain)
-                                    put("confidence", res.confidence)
-                                    put("scanning", true)
-                                    put("hasPermission", true)
-                                    put(
-                                        "reason",
-                                        if (uncertain) {
-                                            res.reason ?: "Board confidence is low. Align the full 8×8 board clearly and scan again."
-                                        } else {
-                                            "No chessboard detected. Open a chessboard and try again."
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                        return@post
-                    }
-
-                    val screenBounds = RectF(
-                        detected.bounds.left * scaleX,
-                        detected.bounds.top * scaleY,
-                        detected.bounds.right * scaleX,
-                        detected.bounds.bottom * scaleY
-                    )
-                    val scaledBoard = detected.copy(bounds = screenBounds)
-                    val isUncertain = scaledBoard.confidence < MIN_BOARD_CONFIDENCE
-
-                    if (isUncertain) {
-                        clearBoardAndOverlayNow()
-                    } else {
-                        val prevBoard = activeBoard
-                        val positionChanged = prevBoard != null &&
-                            (prevBoard.fen.substringBefore(" ") != scaledBoard.fen.substringBefore(" ") ||
-                                prevBoard.orientation != scaledBoard.orientation)
-                        if (positionChanged) {
-                            activeOverlayFen = null
-                            activeOverlayFrom = null
-                            activeOverlayTo = null
-                            activeOverlaySan = ""
-                            activeOverlayPiece = ""
-                            activeOverlayEval = ""
-                        }
-                        activeBoard = scaledBoard
-                        val overlayMatchesBoard =
-                            !activeOverlayFrom.isNullOrBlank() &&
-                                !activeOverlayTo.isNullOrBlank() &&
-                                (activeOverlayFen.isNullOrBlank() ||
-                                    activeOverlayFen!!.substringBefore(" ") == scaledBoard.fen.substringBefore(" "))
-                        updateMoveOverlaySafely(
-                            scaledBoard,
-                            if (overlayMatchesBoard) activeOverlayFrom else null,
-                            if (overlayMatchesBoard) activeOverlayTo else null,
-                            state.overlayEnabled,
-                            state.overlayOpacity
-                        )
-                    }
-
-                    val boardSig = buildString {
-                        append(scaledBoard.fen).append('|')
-                        append(scaledBoard.orientation).append('|')
-                        append(scaledBoard.turn).append('|')
-                        append(isUncertain).append('|')
-                        append((screenBounds.left / 12f).toInt()).append(',')
-                        append((screenBounds.top / 12f).toInt()).append(',')
-                        append((screenBounds.width() / 12f).toInt()).append(',')
-                        append((screenBounds.height() / 12f).toInt())
-                    }
-                    if (boardSig == lastSentBoardSig) {
-                        return@post
-                    }
-                    lastSentBoardSig = boardSig
-
-                    pushBoardResultToWeb(
-                        JSONObject().apply {
-                            put("found", true)
-                            put("uncertain", isUncertain)
-                            put("fen", scaledBoard.fen)
-                            put("orientation", scaledBoard.orientation.toString())
-                            put("turn", scaledBoard.turn.toString())
-                            put("confidence", scaledBoard.confidence)
-                            put("legalMovesCount", scaledBoard.legalMovesCount)
-                            put("scanning", true)
-                            put("hasPermission", true)
-                            if (isUncertain) {
-                                put("reason", "Low confidence (${scaledBoard.confidence}%). Ensure the full 8×8 board is visible.")
+                    try {
+                        if (!state.scanning) return@post
+                        if (!res.found || detected == null) {
+                            val uncertain = res.found
+                            val reasonText = res.reason ?: if (uncertain) {
+                                "Recognizing pieces failed. Align the full 8×8 board clearly and scan again."
+                            } else {
+                                "No chessboard detected. Open a chessboard and try again."
                             }
-                            put("rect", JSONObject().apply {
-                                put("left", (screenBounds.left / metrics.density).toDouble())
-                                put("top", (screenBounds.top / metrics.density).toDouble())
-                                put("width", (screenBounds.width() / metrics.density).toDouble())
-                                put("height", (screenBounds.height() / metrics.density).toDouble())
-                            })
+                            val emptySig = "none|$uncertain|${res.confidence}|$reasonText"
+                            if (emptySig != lastSentBoardSig) {
+                                lastSentBoardSig = emptySig
+                                lastStageReported = ""
+                                activeBoard = null
+                                activeOverlayFen = null
+                                activeOverlayFrom = null
+                                activeOverlayTo = null
+                                activeOverlaySan = ""
+                                activeOverlayPiece = ""
+                                activeOverlayEval = ""
+                                updateMoveOverlaySafely(null, null, null, state.overlayEnabled, state.overlayOpacity)
+                                pushBoardResultToWeb(
+                                    JSONObject().apply {
+                                        put("found", uncertain)
+                                        put("uncertain", uncertain)
+                                        put("confidence", res.confidence)
+                                        put("scanning", true)
+                                        put("hasPermission", true)
+                                        put("reason", reasonText)
+                                    }
+                                )
+                            }
+                            revealPanelIfPending()
+                            return@post
                         }
-                    )
+
+                        val screenBounds = mapFrameBoundsToScreen(detected.bounds, frameW, frameH, metrics)
+                        val scaledBoard = detected.copy(bounds = screenBounds)
+                        val isUncertain = scaledBoard.confidence < MIN_BOARD_CONFIDENCE
+
+                        if (isUncertain) {
+                            clearBoardAndOverlayNow(
+                                "Recognizing pieces: confidence ${scaledBoard.confidence}% is below $MIN_BOARD_CONFIDENCE%. Keep the full 8×8 board unobstructed."
+                            )
+                            revealPanelIfPending()
+                        } else {
+                            val prevBoard = activeBoard
+                            val positionChanged = prevBoard != null &&
+                                (prevBoard.fen.substringBefore(" ") != scaledBoard.fen.substringBefore(" ") ||
+                                    prevBoard.orientation != scaledBoard.orientation)
+                            if (positionChanged) {
+                                activeOverlayFen = null
+                                activeOverlayFrom = null
+                                activeOverlayTo = null
+                                activeOverlaySan = ""
+                                activeOverlayPiece = ""
+                                activeOverlayEval = ""
+                            }
+                            activeBoard = scaledBoard
+                            lastStageReported = ""
+                            val overlayMatchesBoard =
+                                !activeOverlayFrom.isNullOrBlank() &&
+                                    !activeOverlayTo.isNullOrBlank() &&
+                                    (activeOverlayFen.isNullOrBlank() ||
+                                        activeOverlayFen!!.substringBefore(" ") == scaledBoard.fen.substringBefore(" "))
+                            updateMoveOverlaySafely(
+                                scaledBoard,
+                                if (overlayMatchesBoard) activeOverlayFrom else null,
+                                if (overlayMatchesBoard) activeOverlayTo else null,
+                                state.overlayEnabled,
+                                state.overlayOpacity
+                            )
+                            revealPanelIfPending()
+                        }
+
+                        val boardSig = buildString {
+                            append(scaledBoard.fen).append('|')
+                            append(scaledBoard.orientation).append('|')
+                            append(scaledBoard.turn).append('|')
+                            append(isUncertain).append('|')
+                            append((screenBounds.left / 12f).toInt()).append(',')
+                            append((screenBounds.top / 12f).toInt()).append(',')
+                            append((screenBounds.width() / 12f).toInt()).append(',')
+                            append((screenBounds.height() / 12f).toInt())
+                        }
+                        if (boardSig == lastSentBoardSig) {
+                            return@post
+                        }
+                        lastSentBoardSig = boardSig
+
+                        pushBoardResultToWeb(
+                            JSONObject().apply {
+                                put("found", true)
+                                put("uncertain", isUncertain)
+                                put("fen", scaledBoard.fen)
+                                put("orientation", scaledBoard.orientation.toString())
+                                put("turn", scaledBoard.turn.toString())
+                                put("confidence", scaledBoard.confidence)
+                                put("legalMovesCount", scaledBoard.legalMovesCount)
+                                put("scanning", true)
+                                put("hasPermission", true)
+                                if (isUncertain) {
+                                    put("reason", "Low confidence (${scaledBoard.confidence}%). Ensure the full 8×8 board is visible.")
+                                }
+                                put("rect", JSONObject().apply {
+                                    put("left", (screenBounds.left / metrics.density).toDouble())
+                                    put("top", (screenBounds.top / metrics.density).toDouble())
+                                    put("width", (screenBounds.width() / metrics.density).toDouble())
+                                    put("height", (screenBounds.height() / metrics.density).toDouble())
+                                })
+                            }
+                        )
+                    } finally {
+                        isFrameProcessing.set(false)
+                    }
                 }
             }
-        } catch (_: Exception) {
-            // ignore transient frame read errors
-        } finally {
-            image.close()
+        } catch (err: Exception) {
+            cropped.recycle()
+            isFrameProcessing.set(false)
+            Log.w(TAG, "worker.execute rejected frame", err)
         }
     }
 

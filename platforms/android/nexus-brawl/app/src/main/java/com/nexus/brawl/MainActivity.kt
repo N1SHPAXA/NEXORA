@@ -1423,6 +1423,7 @@ class MainActivity : AppCompatActivity() {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 putExtra(BrawlOverlayService.EXTRA_RESULT_CODE, resultCode)
                 putExtra(BrawlOverlayService.EXTRA_RESULT_DATA, data)
+                putExtra(BrawlOverlayService.EXTRA_AUTO_SCAN_ONCE, true)
             }
         }
         ContextCompat.startForegroundService(this, intent)
