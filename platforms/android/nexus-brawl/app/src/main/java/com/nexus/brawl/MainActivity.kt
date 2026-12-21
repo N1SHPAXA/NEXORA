@@ -215,6 +215,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun downloadAndInstallUpdate(payloadJson: String) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::updateChecker.isInitialized && ::prefs.isInitialized) {
+                    updateChecker.downloadFromJsonPayload(prefs.load().serverUrl, payloadJson)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun getAppVersion(): String = appVersionLabel
 
         @JavascriptInterface
@@ -666,8 +675,18 @@ class MainActivity : AppCompatActivity() {
             cookieManager.setAcceptCookie(true)
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
-            setDownloadListener { url, _, _, _, _ ->
-                if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+            setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                if (url.isNullOrBlank()) return@setDownloadListener
+                val looksLikeApk =
+                    url.lowercase().contains(".apk") ||
+                        url.lowercase().contains("/api/brawl/download/") ||
+                        (contentDisposition?.lowercase()?.contains(".apk") == true) ||
+                        mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+                if (looksLikeApk && ::updateChecker.isInitialized && ::prefs.isInitialized) {
+                    updateChecker.downloadLatestNow(prefs.load().serverUrl)
+                    return@setDownloadListener
+                }
+                if (url.startsWith("https://") || url.startsWith("http://")) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 }
             }
@@ -1157,6 +1176,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         if (::updateChecker.isInitialized && ::prefs.isInitialized) {
+            updateChecker.onResume()
             updateChecker.checkForUpdate(prefs.load().serverUrl, manual = false)
         }
         updateStatusLabel()

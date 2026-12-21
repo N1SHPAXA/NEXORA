@@ -2779,7 +2779,7 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
 const ANDROID_DEFAULT_VERSION = '1.404';
-const ANDROID_DEFAULT_VERSION_CODE = 271;
+const ANDROID_DEFAULT_VERSION_CODE = 273;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 
@@ -2980,9 +2980,15 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
           sha256 = apkAsset.digest.slice(7);
         }
         let certSha256: string | null = null;
-        let version = apkAsset.name!.match(/(\d+\.\d+\.\d+)/)?.[1] || rel.tag_name?.match(/(\d+\.\d+\.\d+)/)?.[1] || ANDROID_DEFAULT_VERSION;
+        let version =
+          apkAsset.name!.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1] ||
+          rel.tag_name?.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1] ||
+          ANDROID_DEFAULT_VERSION;
         const verParts = version.split('.').map((n) => Number(n) || 0);
-        let versionCode = (verParts[0] || 0) * 100 + (verParts[1] || 0) * 10 + (verParts[2] || 0);
+        let versionCode =
+          verParts.length >= 3
+            ? (verParts[0] || 0) * 100 + (verParts[1] || 0) * 10 + (verParts[2] || 0)
+            : 0;
 
         const metaAsset = rel.assets.find(
           (a) => a.name === 'release-metadata.json' && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://')
@@ -3071,15 +3077,15 @@ function toPublicAndroidRelease(info: AndroidApkReleaseInfo) {
   return publicInfo;
 }
 
-app.get('/api/brawl/android/release', async (req, res) => {
+app.get(['/api/brawl/android/release', '/api/brawl/latest'], async (req, res) => {
   const forceRefresh = req.query.refresh === '1';
   const info = await resolveAndroidApkRelease(forceRefresh);
   res.setHeader('Cache-Control', 'no-store');
   res.json(toPublicAndroidRelease(info));
 });
 
-app.get('/api/brawl/download/nexus-brawl.apk', async (_req, res) => {
-  const info = await resolveAndroidApkRelease(false);
+app.get('/api/brawl/download/nexus-brawl.apk', async (req, res) => {
+  const info = await resolveAndroidApkRelease(req.query.refresh === '1');
   if (!info.available) {
     res.status(404).json({
       available: false,
@@ -3091,15 +3097,53 @@ app.get('/api/brawl/download/nexus-brawl.apk', async (_req, res) => {
   }
 
   if (info.source === 'local' && info.localFilePath && fs.existsSync(info.localFilePath)) {
+    const total = info.sizeBytes;
+    const safeFilename = info.filename.replace(/["\r\n]/g, '_');
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', `attachment; filename="${info.filename}"`);
-    res.setHeader('Content-Length', String(info.sizeBytes));
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (info.sha256) {
+      res.setHeader('X-Nexus-Apk-Sha256', info.sha256);
+    }
+
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+    const rangeMatch = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
+    if (rangeMatch && total > 0) {
+      const start = rangeMatch[1] ? Number(rangeMatch[1]) : 0;
+      const end = rangeMatch[2] ? Math.min(total - 1, Number(rangeMatch[2])) : total - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+        res.setHeader('Content-Range', `bytes */${total}`);
+        res.status(416).end();
+        return;
+      }
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(chunkSize));
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(info.localFilePath, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500).json({ error: `Failed to stream ${safeFilename}.` });
+        else res.destroy();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(total));
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
     const stream = fs.createReadStream(info.localFilePath);
     stream.on('error', () => {
       if (!res.headersSent) {
-        res.status(500).json({ error: `Failed to stream ${info.filename}.` });
+        res.status(500).json({ error: `Failed to stream ${safeFilename}.` });
       } else {
         res.destroy();
       }

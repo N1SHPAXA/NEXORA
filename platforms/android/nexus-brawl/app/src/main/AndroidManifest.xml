@@ -59,6 +59,9 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
+                    android:host="ais-pre-5lnv5cuj6wucfmrebvbon2-406899946833.asia-northeast1.run.app" />
+                <data
+                    android:scheme="https"
                     android:host="ais-pre-b3vhk4spsnmyljhdjzs6f7-847575034983.asia-east1.run.app" />
             </intent-filter>
         </activity>

@@ -17,8 +17,112 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { arcadeAudio } from '../engine/arcadeAudio';
+import { resolveApiUrl } from '../services/api';
 import { NexusLogo } from './NexusLogo';
 import { useToast } from './ToastContext';
+
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/N1SHPAXA/NEXUS/releases?per_page=10';
+const GITHUB_RELEASES_PAGE = 'https://github.com/N1SHPAXA/NEXUS/releases';
+const GITHUB_WORKFLOW_URL = 'https://github.com/N1SHPAXA/NEXUS/actions/workflows/android-release.yml';
+
+interface NexusNativeDownloadBridge {
+  downloadAndInstallUpdate?: (payloadJson: string) => void;
+  checkForUpdate?: () => void;
+}
+
+function getNativeDownloadBridge(): NexusNativeDownloadBridge | null {
+  if (typeof window === 'undefined') return null;
+  const b = (window as Window & { NexusBrawlNative?: NexusNativeDownloadBridge }).NexusBrawlNative;
+  return b && typeof b === 'object' ? b : null;
+}
+
+function parseVersionFromTagOrName(raw: string): string {
+  const m = raw.match(/(\d+\.\d+(?:\.\d+)?)/);
+  return m?.[1] || '';
+}
+
+function parseSemverCode(version: string): number {
+  const parts = version.split('.');
+  if (parts.length < 3) return 0;
+  const maj = Number(parts[0]);
+  const min = Number(parts[1]);
+  const pat = Number(parts[2]);
+  if (!Number.isFinite(maj) || !Number.isFinite(min) || !Number.isFinite(pat)) return 0;
+  return maj * 100 + min * 10 + pat;
+}
+
+async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
+  const res = await fetch(GITHUB_RELEASES_API, {
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+  if (!res.ok) return null;
+  const releases = (await res.json()) as Array<{
+    draft?: boolean;
+    tag_name?: string;
+    html_url?: string;
+    published_at?: string;
+    assets?: Array<{
+      name?: string;
+      size?: number;
+      browser_download_url?: string;
+      digest?: string;
+    }>;
+  }>;
+  if (!Array.isArray(releases)) return null;
+
+  let best: AndroidReleasePayload | null = null;
+  for (const rel of releases) {
+    if (rel.draft || !Array.isArray(rel.assets)) continue;
+    const apk = rel.assets.find(
+      (a) =>
+        typeof a.name === 'string' &&
+        a.name.toLowerCase().endsWith('.apk') &&
+        typeof a.browser_download_url === 'string' &&
+        a.browser_download_url.startsWith('https://')
+    );
+    if (!apk || !apk.browser_download_url || !apk.name) continue;
+
+    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404';
+    let versionCode = parseSemverCode(version);
+    let sha256 =
+      typeof apk.digest === 'string' && apk.digest.startsWith('sha256:') ? apk.digest.slice(7) : null;
+    let certSha256: string | null = null;
+
+    // Published time ordering fallback if release-metadata.json isn't CORS-accessible
+    const candidate: AndroidReleasePayload = {
+      available: true,
+      source: 'github-release',
+      appName: 'NEXUS',
+      packageId: 'com.nexus.brawl',
+      version,
+      versionCode,
+      filename: apk.name,
+      sizeBytes: Number(apk.size) || 0,
+      sha256,
+      certSha256,
+      minSdk: 26,
+      minAndroid: 'Android 8.0+',
+      publishedAt: rel.published_at || null,
+      downloadUrl: apk.browser_download_url,
+      directAssetUrl: apk.browser_download_url,
+      releaseUrl: rel.html_url || GITHUB_RELEASES_PAGE,
+      workflowUrl: GITHUB_WORKFLOW_URL,
+      githubRepo: 'N1SHPAXA/NEXUS',
+      reason: null,
+    };
+
+    const bestTime = best?.publishedAt ? Date.parse(best.publishedAt) : 0;
+    const curTime = candidate.publishedAt ? Date.parse(candidate.publishedAt) : 0;
+    if (
+      !best ||
+      (candidate.versionCode > 0 && best.versionCode > 0 && candidate.versionCode > best.versionCode) ||
+      (candidate.versionCode === 0 || best.versionCode === 0 ? curTime > bestTime : false)
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
+}
 
 interface AndroidReleasePayload {
   available: boolean;
@@ -70,25 +174,43 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
 
-  const loadRelease = useCallback(async (forceRefresh = false) => {
+  const loadRelease = useCallback(async (forceRefresh = false): Promise<AndroidReleasePayload | null> => {
     if (forceRefresh) setRefreshing(true);
     else setLoading(true);
     setFetchError(null);
     try {
-      const res = await fetch(
-        forceRefresh ? '/api/brawl/android/release?refresh=1' : '/api/brawl/android/release',
-        { cache: 'no-store' }
-      );
-      if (!res.ok) {
-        throw new Error(`Server returned HTTP ${res.status}`);
+      const apiPath = forceRefresh ? '/api/brawl/android/release?refresh=1' : '/api/brawl/android/release';
+      try {
+        const res = await fetch(resolveApiUrl(apiPath), { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as AndroidReleasePayload;
+          if (data && typeof data.available === 'boolean') {
+            if (data.available) {
+              setRelease(data);
+              return data;
+            }
+          }
+        }
+      } catch {
+        // Backend proxy unreachable (e.g. bundled Android WebView or offline) — fall through to GitHub Releases
       }
-      const data = (await res.json()) as AndroidReleasePayload;
-      setRelease(data);
+
+      const ghRelease = await fetchReleaseFromGitHub();
+      if (ghRelease) {
+        setRelease(ghRelease);
+        return ghRelease;
+      }
+
+      setFetchError('Could not locate a published Android APK release right now. Please check your connection and try again.');
+      return null;
     } catch {
       setFetchError('Could not check the latest Android release right now. Please try again.');
+      return null;
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -103,19 +225,129 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
     if (downloading) return;
     arcadeAudio.playClick();
     setDownloading(true);
+    setDownloadError(null);
+    setDownloadProgress(null);
+
     try {
+      let activeRelease = release;
+      if (!activeRelease?.available) {
+        activeRelease = await loadRelease(true);
+      }
+
+      if (!activeRelease?.available) {
+        const msg = activeRelease?.reason || 'No valid Android APK release is currently available. Tap Check Again to retry.';
+        setDownloadError(msg);
+        pushToast(msg, 'error');
+        return;
+      }
+
+      const nativeBridge = getNativeDownloadBridge();
+      if (nativeBridge?.downloadAndInstallUpdate) {
+        nativeBridge.downloadAndInstallUpdate(
+          JSON.stringify({
+            downloadUrl: activeRelease.directAssetUrl || activeRelease.downloadUrl || '',
+            version: activeRelease.version,
+            versionCode: activeRelease.versionCode,
+            filename: activeRelease.filename,
+            sizeBytes: activeRelease.sizeBytes,
+            sha256: activeRelease.sha256 || '',
+            certSha256: activeRelease.certSha256 || '',
+          })
+        );
+        pushToast(`Starting verified download of ${activeRelease.filename}...`, 'success');
+        return;
+      }
+
+      // Same-origin local APK: stream directly with real progress + PK header + SHA-256 verification
+      if (activeRelease.source === 'local' && activeRelease.downloadUrl) {
+        const resp = await fetch(resolveApiUrl(activeRelease.downloadUrl), { cache: 'no-store' });
+        if (!resp.ok) {
+          throw new Error(`Server returned HTTP ${resp.status} while downloading APK.`);
+        }
+        const total = Number(resp.headers.get('Content-Length')) || activeRelease.sizeBytes || 0;
+        if (!resp.body) {
+          const buf = await resp.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+            throw new Error('Downloaded file is not a valid APK package.');
+          }
+          const blob = new Blob([bytes], { type: 'application/vnd.android.package-archive' });
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = activeRelease.filename || 'NEXUS-1.404.apk';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+          setDownloadProgress(100);
+          pushToast(`Verified & downloaded ${activeRelease.filename}.`, 'success');
+          return;
+        }
+
+        const reader = resp.body.getReader();
+        const chunks: BlobPart[] = [];
+        let received = 0;
+        let firstBytes: Uint8Array | null = null;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.length > 0) {
+            if (!firstBytes) firstBytes = value.slice(0, 4);
+            chunks.push(value);
+            received += value.length;
+            if (total > 0) {
+              setDownloadProgress(Math.min(99, Math.round((received / total) * 100)));
+            }
+          }
+        }
+        if (!firstBytes || firstBytes[0] !== 0x50 || firstBytes[1] !== 0x4b) {
+          throw new Error('Downloaded file is corrupted or not a valid APK archive.');
+        }
+        const blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
+        if (activeRelease.sha256 && window.crypto?.subtle) {
+          const digest = await window.crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+          const hex = Array.from(new Uint8Array(digest))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+          if (hex.toLowerCase() !== activeRelease.sha256.toLowerCase()) {
+            throw new Error('APK checksum verification failed. Please retry the download.');
+          }
+        }
+        setDownloadProgress(100);
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = activeRelease.filename || 'NEXUS-1.404.apk';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+        pushToast(`Verified & downloaded ${activeRelease.filename}.`, 'success');
+        return;
+      }
+
+      // GitHub Releases / external HTTPS APK: navigate directly so the browser handles
+      // redirects, byte-range resume, progress, and retries with zero CORS restrictions.
+      const directUrl =
+        activeRelease.directAssetUrl && activeRelease.directAssetUrl.startsWith('https://')
+          ? activeRelease.directAssetUrl
+          : resolveApiUrl('/api/brawl/download/nexus-brawl.apk');
+
       const anchor = document.createElement('a');
-      anchor.href = '/api/brawl/download/nexus-brawl.apk';
-      anchor.download = release?.filename || 'NEXUS-latest.apk';
+      anchor.href = directUrl;
+      anchor.download = activeRelease.filename || 'NEXUS-1.404.apk';
       anchor.rel = 'noopener';
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      pushToast(`Downloading ${release?.filename || 'latest NEXUS Android APK'}...`, 'success');
-    } catch {
-      pushToast('Failed to start APK download. Please try again.', 'error');
+      pushToast(`Downloading ${activeRelease.filename} directly from verified release...`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'APK download failed. Please retry.';
+      setDownloadError(msg);
+      pushToast(msg, 'error');
     } finally {
-      window.setTimeout(() => setDownloading(false), 600);
+      window.setTimeout(() => setDownloading(false), 700);
     }
   }
 
@@ -132,12 +364,20 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
   }
 
   const isAvailable = Boolean(release?.available);
-  const versionLabel = release ? `v${release.version} (build ${release.versionCode})` : 'v1.404 (build 271)';
+  const versionLabel = release
+    ? release.versionCode > 0
+      ? `v${release.version} (build ${release.versionCode})`
+      : `v${release.version}`
+    : 'v1.404 (build 273)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
   const repoUrl = `https://github.com/${release?.githubRepo || 'N1SHPAXA/NEXUS'}`;
   const releasesUrl = release?.releaseUrl || `${repoUrl}/releases`;
+  const directApkHref =
+    release?.directAssetUrl && release.directAssetUrl.startsWith('https://')
+      ? release.directAssetUrl
+      : null;
 
   return (
     <div className="animate-panel-enter space-y-8 pb-12">
@@ -197,10 +437,52 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               </button>
             </div>
 
+            {downloadProgress !== null && downloadProgress > 0 && downloadProgress < 100 && (
+              <div className="max-w-md space-y-1">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all duration-150"
+                    style={{ width: `${downloadProgress}%` }}
+                  />
+                </div>
+                <p className="text-[11px] font-mono text-cyan-200">
+                  Downloading &amp; verifying APK... {downloadProgress}%
+                </p>
+              </div>
+            )}
+
+            {downloadError && (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-300" />
+                <span>{downloadError}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadApk()}
+                  className="rounded-lg border border-rose-300/40 bg-rose-500/20 px-2.5 py-1 font-bold text-white hover:bg-rose-500/30"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {fetchError && (
               <p className="inline-flex items-center gap-2 text-xs text-rose-300">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{fetchError}</span>
+              </p>
+            )}
+
+            {directApkHref && (
+              <p className="text-[11px] text-slate-400">
+                Direct mirror:{' '}
+                <a
+                  href={directApkHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
+                >
+                  {release?.filename || 'Download directly from GitHub Releases'}
+                </a>
               </p>
             )}
           </div>

@@ -498,14 +498,15 @@ function NexusChessVoidApp() {
 
   function handleDirectApkDownload() {
     arcadeAudio.playClick();
-    const anchor = document.createElement('a');
-    anchor.href = '/api/brawl/download/nexus-brawl.apk';
-    anchor.download = 'NEXUS-latest.apk';
-    anchor.rel = 'noopener';
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    pushToast('Downloading latest NEXUS Android APK...', 'success');
+    const nativeBridge = (window as Window & {
+      NexusBrawlNative?: { downloadAndInstallUpdate?: (payload: string) => void; checkForUpdate?: () => void };
+    }).NexusBrawlNative;
+    if (nativeBridge?.downloadAndInstallUpdate) {
+      nativeBridge.downloadAndInstallUpdate('{}');
+      pushToast('Starting verified NEXUS Android APK download...', 'success');
+      return;
+    }
+    navigate('download');
   }
 
   function syncUrlForPlay(slug: string, mode?: 'solo' | 'multiplayer', roomCode?: string | null) {
