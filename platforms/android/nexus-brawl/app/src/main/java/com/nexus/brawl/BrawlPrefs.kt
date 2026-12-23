@@ -50,6 +50,16 @@ class BrawlPrefs(context: Context) {
         const val RESPONSE_DELAY_STEP_MS = 50L
         val RESPONSE_DELAY_OPTIONS_MS = longArrayOf(250L, 500L, 1000L, 1500L, 2000L, 3000L)
 
+        const val MIN_SCAN_INTERVAL_MS = 250L
+        const val MAX_SCAN_INTERVAL_MS = 15000L
+        const val SCAN_INTERVAL_STEP_MS = 50L
+
+        fun clampScanIntervalMs(rawMs: Long): Long {
+            val clamped = rawMs.coerceIn(MIN_SCAN_INTERVAL_MS, MAX_SCAN_INTERVAL_MS)
+            val rounded = ((clamped.toDouble() / SCAN_INTERVAL_STEP_MS.toDouble()).roundToLong() * SCAN_INTERVAL_STEP_MS)
+            return rounded.coerceIn(MIN_SCAN_INTERVAL_MS, MAX_SCAN_INTERVAL_MS)
+        }
+
         fun clampResponseDelayMs(rawMs: Long): Long {
             val clamped = rawMs.coerceIn(MIN_RESPONSE_DELAY_MS, MAX_RESPONSE_DELAY_MS)
             val rounded = ((clamped.toDouble() / RESPONSE_DELAY_STEP_MS.toDouble()).roundToLong() * RESPONSE_DELAY_STEP_MS)
@@ -111,7 +121,7 @@ class BrawlPrefs(context: Context) {
             whichPlay = side,
             botId = prefs.getString("botId", "bot_strategist_1800") ?: "bot_strategist_1800",
             personality = prefs.getString("personality", "balanced") ?: "balanced",
-            timeLoopMs = prefs.getLong("timeLoopMs", 650L).coerceIn(250L, 5000L),
+            timeLoopMs = clampScanIntervalMs(prefs.getLong("timeLoopMs", 650L)),
             overlayEnabled = prefs.getBoolean("overlayEnabled", true),
             overlayOpacity = prefs.getFloat("overlayOpacity", 0.94f).coerceIn(0.25f, 1.0f),
             strictFairPlay = prefs.getBoolean("strictFairPlay", false),
@@ -141,7 +151,7 @@ class BrawlPrefs(context: Context) {
             .putString("whichPlay", safeSide.name)
             .putString("botId", state.botId)
             .putString("personality", state.personality)
-            .putLong("timeLoopMs", state.timeLoopMs.coerceIn(250L, 5000L))
+            .putLong("timeLoopMs", clampScanIntervalMs(state.timeLoopMs))
             .putBoolean("overlayEnabled", state.overlayEnabled)
             .putFloat("overlayOpacity", state.overlayOpacity.coerceIn(0.25f, 1.0f))
             .putBoolean("strictFairPlay", state.strictFairPlay)

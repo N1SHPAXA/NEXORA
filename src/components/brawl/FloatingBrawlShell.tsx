@@ -25,6 +25,21 @@ import type { ChessBotProfile } from '../../types/chess';
 import { BrawlCompactPanel } from './BrawlCompactPanel';
 
 const MIN_BOARD_CONFIDENCE = 75;
+const MIN_SCAN_INTERVAL_MS = 250;
+const MAX_SCAN_INTERVAL_MS = 15000;
+const SCAN_INTERVAL_STEP_MS = 50;
+
+function clampScanIntervalMs(raw: number): number {
+  if (!Number.isFinite(raw)) return 650;
+  const clamped = Math.max(MIN_SCAN_INTERVAL_MS, Math.min(MAX_SCAN_INTERVAL_MS, raw));
+  return Math.round(clamped / SCAN_INTERVAL_STEP_MS) * SCAN_INTERVAL_STEP_MS;
+}
+
+function formatScanIntervalLabel(ms: number): string {
+  const sec = clampScanIntervalMs(ms) / 1000;
+  if (Number.isInteger(sec)) return `${sec}s`;
+  return `${sec.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}s`;
+}
 
 function payloadToDetectedBoard(
   payload: NativeFloatingBoardPayload | null,
@@ -322,6 +337,9 @@ export function FloatingBrawlShell() {
             if (typeof parsed.responseDelayMs === 'number') {
               patch.responseDelayMs = clampResponseTimeMs(parsed.responseDelayMs);
             }
+            if (typeof parsed.timeLoopMs === 'number') {
+              patch.timeLoopMs = clampScanIntervalMs(parsed.timeLoopMs);
+            }
             if (typeof parsed.scanning === 'boolean') {
               patch.scanningEnabled = parsed.scanning;
             }
@@ -424,6 +442,10 @@ export function FloatingBrawlShell() {
     updateBrawlSettings({ responseDelayMs: clampResponseTimeMs(ms) });
   }, []);
 
+  const handleChangeScanInterval = useCallback((ms: number) => {
+    updateBrawlSettings({ timeLoopMs: clampScanIntervalMs(ms) });
+  }, []);
+
   const handleMinimize = useCallback(() => {
     getNexusFloatingBridge()?.minimizePanel?.();
   }, []);
@@ -468,6 +490,28 @@ export function FloatingBrawlShell() {
         onMinimize={handleMinimize}
         onNativeHeaderDrag={handleNativeHeaderDrag}
       />
+      <div className="mt-1.5 rounded-xl border border-purple-500/35 bg-[#0b0916]/95 px-3 py-2 shadow-lg backdrop-blur-md">
+        <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-purple-200/90">
+          <span className="tracking-wide uppercase text-[10px] text-purple-300/80">Scan Interval</span>
+          <span className="font-mono text-white">{formatScanIntervalLabel(settings.timeLoopMs)}</span>
+        </div>
+        <input
+          type="range"
+          min={MIN_SCAN_INTERVAL_MS}
+          max={MAX_SCAN_INTERVAL_MS}
+          step={SCAN_INTERVAL_STEP_MS}
+          value={clampScanIntervalMs(settings.timeLoopMs)}
+          onChange={(e) => handleChangeScanInterval(Number(e.target.value))}
+          aria-label="Scan interval seconds"
+          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-purple-950/90 accent-purple-500"
+        />
+        <div className="mt-0.5 flex justify-between text-[9px] font-mono text-purple-300/60">
+          <span>0.25s</span>
+          <span>5s</span>
+          <span>10s</span>
+          <span>15s</span>
+        </div>
+      </div>
     </div>
   );
 }

@@ -67,6 +67,68 @@ object BrawlChessCore {
         'k' to 20000
     )
 
+    // Standard lightweight piece-square tables (White perspective, row 0 = rank 8).
+    private val PST_PAWN = intArrayOf(
+        0,  0,  0,  0,  0,  0,  0,  0,
+       50, 50, 50, 50, 50, 50, 50, 50,
+       10, 10, 20, 30, 30, 20, 10, 10,
+        5,  5, 10, 25, 25, 10,  5,  5,
+        0,  0,  0, 20, 20,  0,  0,  0,
+        5, -5,-10,  0,  0,-10, -5,  5,
+        5, 10, 10,-20,-20, 10, 10,  5,
+        0,  0,  0,  0,  0,  0,  0,  0
+    )
+    private val PST_KNIGHT = intArrayOf(
+      -50,-40,-30,-30,-30,-30,-40,-50,
+      -40,-20,  0,  0,  0,  0,-20,-40,
+      -30,  0, 10, 15, 15, 10,  0,-30,
+      -30,  5, 15, 20, 20, 15,  5,-30,
+      -30,  0, 15, 20, 20, 15,  0,-30,
+      -30,  5, 10, 15, 15, 10,  5,-30,
+      -40,-20,  0,  5,  5,  0,-20,-40,
+      -50,-40,-30,-30,-30,-30,-40,-50
+    )
+    private val PST_BISHOP = intArrayOf(
+      -20,-10,-10,-10,-10,-10,-10,-20,
+      -10,  0,  0,  0,  0,  0,  0,-10,
+      -10,  0,  5, 10, 10,  5,  0,-10,
+      -10,  5,  5, 10, 10,  5,  5,-10,
+      -10,  0, 10, 10, 10, 10,  0,-10,
+      -10, 10, 10, 10, 10, 10, 10,-10,
+      -10,  5,  0,  0,  0,  0,  5,-10,
+      -20,-10,-10,-10,-10,-10,-10,-20
+    )
+    private val PST_ROOK = intArrayOf(
+        0,  0,  0,  0,  0,  0,  0,  0,
+        5, 10, 10, 10, 10, 10, 10,  5,
+       -5,  0,  0,  0,  0,  0,  0, -5,
+       -5,  0,  0,  0,  0,  0,  0, -5,
+       -5,  0,  0,  0,  0,  0,  0, -5,
+       -5,  0,  0,  0,  0,  0,  0, -5,
+       -5,  0,  0,  0,  0,  0,  0, -5,
+        0,  0,  0,  5,  5,  0,  0,  0
+    )
+    private val PST_QUEEN = intArrayOf(
+      -20,-10,-10, -5, -5,-10,-10,-20,
+      -10,  0,  0,  0,  0,  0,  0,-10,
+      -10,  0,  5,  5,  5,  5,  0,-10,
+       -5,  0,  5,  5,  5,  5,  0, -5,
+        0,  0,  5,  5,  5,  5,  0, -5,
+      -10,  5,  5,  5,  5,  5,  0,-10,
+      -10,  0,  5,  0,  0,  0,  0,-10,
+      -20,-10,-10, -5, -5,-10,-10,-20
+    )
+    private val PST_KING_MID = intArrayOf(
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -30,-40,-40,-50,-50,-40,-40,-30,
+      -20,-30,-30,-40,-40,-30,-30,-20,
+      -10,-20,-20,-20,-20,-20,-20,-10,
+       20, 20,  0,  0,  0,  0, 20, 20,
+       20, 30, 10,  0,  0, 10, 30, 20
+    )
+
     val DEFAULT_BOTS: List<BrawlBotInfo> = listOf(
         BrawlBotInfo("bot_rookie_400", "THE ROOKIE", 400, "Casual"),
         BrawlBotInfo("bot_brie_520", "Brie Spark", 520, "Aggressive"),
@@ -247,6 +309,35 @@ object BrawlChessCore {
         val cleanFen = "${parts[0]} $turn $normalizedCastles $normalizedEp ${state.halfMove} ${state.fullMove}"
 
         return FenValidationResult(true, cleanFen, turn, legal.size, inCheck, state, null)
+    }
+
+    /**
+     * Rewrites the active side-to-move in a FEN string (clearing en passant when side changes)
+     * and validates the resulting position so manual White/Black toggles stay strictly legal.
+     */
+    fun withTurn(fen: String, turn: Char): String? {
+        val target = if (turn == 'b') 'b' else 'w'
+        val parts = fen.trim().split(Regex("\\s+")).toMutableList()
+        if (parts.isEmpty() || parts[0].isBlank()) return null
+        while (parts.size < 6) {
+            parts.add(
+                when (parts.size) {
+                    1 -> target.toString()
+                    2 -> "-"
+                    3 -> "-"
+                    4 -> "0"
+                    else -> "1"
+                }
+            )
+        }
+        val prevTurn = if (parts[1] == "b") 'b' else 'w'
+        parts[1] = target.toString()
+        if (prevTurn != target) {
+            parts[3] = "-"
+        }
+        val candidate = parts.take(6).joinToString(" ")
+        val check = validateFen(candidate)
+        return if (check.valid) check.fen else null
     }
 
     fun generateLegalMoves(state: ChessGameState): List<ChessMove> {
@@ -560,12 +651,20 @@ object BrawlChessCore {
             else -> 2
         }
 
-        val scoredMoves = legal.map { m ->
+        val nodeCounter = IntArray(1)
+        val maxNodes = when {
+            bot.isInfinit || bot.elo >= 2200 -> 24000
+            bot.elo < 800 -> 4000
+            else -> 12000
+        }
+
+        val orderedRoot = legal.sortedByDescending { moveOrderScore(state, it) }
+        val scoredMoves = orderedRoot.map { m ->
             val next = applyMove(state, m)
-            val baseScore = if (searchDepth <= 1) {
+            val baseScore = if (searchDepth <= 1 || nodeCounter[0] >= maxNodes) {
                 -staticEval(next)
             } else {
-                -alphaBeta(next, searchDepth - 1, -999999, 999999)
+                -alphaBeta(next, searchDepth - 1, -999999, 999999, nodeCounter, maxNodes)
             }
             val bonus = personalityBonus(state, m, personality)
             Triple(m, baseScore + bonus, next)
@@ -630,22 +729,42 @@ object BrawlChessCore {
         )
     }
 
-    private fun alphaBeta(state: ChessGameState, depth: Int, alpha: Int, beta: Int): Int {
+    private fun moveOrderScore(state: ChessGameState, m: ChessMove): Int {
+        val attacker = state.board[m.fr][m.fc]
+        val victim = if (m.enPassant) ChessPiece('p', 'p') else state.board[m.tr][m.tc]
+        var s = 0
+        if (victim != null) {
+            val vVal = PIECE_VALUES[victim.type] ?: 100
+            val aVal = attacker?.let { PIECE_VALUES[it.type] } ?: 100
+            s += 10 * vVal - aVal
+        }
+        if (m.promo != null) s += (PIECE_VALUES[m.promo] ?: 800) + 200
+        if (m.castle != null) s += 160
+        if (m.tr in 2..5 && m.tc in 2..5) s += 18
+        return s
+    }
+
+    private fun alphaBeta(
+        state: ChessGameState,
+        depth: Int,
+        alpha: Int,
+        beta: Int,
+        nodeCounter: IntArray,
+        maxNodes: Int
+    ): Int {
+        nodeCounter[0]++
         val legal = generateLegalMoves(state)
         if (legal.isEmpty()) {
             return if (isInCheck(state.board, state.turn)) -50000 - depth else 0
         }
-        if (depth <= 0) return staticEval(state)
+        if (depth <= 0 || nodeCounter[0] >= maxNodes) return staticEval(state)
 
         var a = alpha
-        val ordered = legal.sortedByDescending { m ->
-            val cap = state.board[m.tr][m.tc]
-            (if (cap != null) PIECE_VALUES[cap.type] ?: 0 else 0) + (if (m.promo != null) 800 else 0)
-        }
+        val ordered = legal.sortedByDescending { moveOrderScore(state, it) }
 
         for (m in ordered) {
             val next = applyMove(state, m)
-            val score = -alphaBeta(next, depth - 1, -beta, -a)
+            val score = -alphaBeta(next, depth - 1, -beta, -a, nodeCounter, maxNodes)
             if (score >= beta) return beta
             if (score > a) a = score
         }
@@ -657,12 +776,17 @@ object BrawlChessCore {
         for (r in 0 until 8) {
             for (c in 0 until 8) {
                 val p = state.board[r][c] ?: continue
-                var v = PIECE_VALUES[p.type] ?: 0
-                if (p.type != 'k' && r in 2..5 && c in 2..5) v += 18
-                if (p.type == 'p') {
-                    val advance = if (p.color == 'w') 6 - r else r - 1
-                    v += max(0, advance) * 6
+                val sqIdx = (if (p.color == 'w') r else 7 - r) * 8 + c
+                val pstBonus = when (p.type) {
+                    'p' -> PST_PAWN[sqIdx]
+                    'n' -> PST_KNIGHT[sqIdx]
+                    'b' -> PST_BISHOP[sqIdx]
+                    'r' -> PST_ROOK[sqIdx]
+                    'q' -> PST_QUEEN[sqIdx]
+                    'k' -> PST_KING_MID[sqIdx]
+                    else -> 0
                 }
+                val v = (PIECE_VALUES[p.type] ?: 0) + pstBonus
                 score += if (p.color == 'w') v else -v
             }
         }

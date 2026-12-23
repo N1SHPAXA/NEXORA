@@ -45,6 +45,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webProgress: ProgressBar
     private lateinit var offlineCard: LinearLayout
     private lateinit var offlineReasonText: TextView
+    private var scanIntervalLabel: TextView? = null
+    private var scanIntervalSeek: SeekBar? = null
 
     private var orbOverlayOpen: Boolean = false
     private var lastLoadedUrl: String = ""
@@ -299,8 +302,8 @@ class MainActivity : AppCompatActivity() {
                     BrawlPrefs.clampResponseDelayMs(obj.optLong("responseDelayMs", cur.responseDelayMs))
                 } else cur.responseDelayMs
                 val nextLoop = if (obj.has("timeLoopMs")) {
-                    obj.optLong("timeLoopMs", cur.timeLoopMs).coerceIn(250L, 5000L)
-                } else cur.timeLoopMs
+                    BrawlPrefs.clampScanIntervalMs(obj.optLong("timeLoopMs", cur.timeLoopMs))
+                } else BrawlPrefs.clampScanIntervalMs(cur.timeLoopMs)
                 val nextOverlayEnabled = if (obj.has("overlayEnabled")) {
                     obj.optBoolean("overlayEnabled", cur.overlayEnabled)
                 } else cur.overlayEnabled
@@ -1177,6 +1180,43 @@ class MainActivity : AppCompatActivity() {
             runCatching { startActivity(Intent(this, ScanDiagnosticsActivity::class.java)) }
         })
 
+        val initialLoopMs = BrawlPrefs.clampScanIntervalMs(prefs.load().timeLoopMs)
+        val intervalTitle = TextView(this).apply {
+            text = "Scan Interval: ${String.format(java.util.Locale.US, "%.2fs", initialLoopMs / 1000.0)} (0.25s – 15.00s)"
+            textSize = 12f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.rgb(216, 180, 254))
+            setPadding(0, (16 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        scanIntervalLabel = intervalTitle
+        col.addView(intervalTitle)
+
+        val intervalSeek = SeekBar(this).apply {
+            max = ((BrawlPrefs.MAX_SCAN_INTERVAL_MS - BrawlPrefs.MIN_SCAN_INTERVAL_MS) / BrawlPrefs.SCAN_INTERVAL_STEP_MS).toInt()
+            progress = ((initialLoopMs - BrawlPrefs.MIN_SCAN_INTERVAL_MS) / BrawlPrefs.SCAN_INTERVAL_STEP_MS).toInt().coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                    val ms = BrawlPrefs.clampScanIntervalMs(
+                        BrawlPrefs.MIN_SCAN_INTERVAL_MS + value * BrawlPrefs.SCAN_INTERVAL_STEP_MS
+                    )
+                    intervalTitle.text = "Scan Interval: ${String.format(java.util.Locale.US, "%.2fs", ms / 1000.0)} (0.25s – 15.00s)"
+                    if (fromUser) {
+                        val updated = prefs.load().copy(
+                            timeLoopMs = ms,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                        prefs.save(updated)
+                        BrawlOverlayService.applyExternalSettings(updated)
+                        updateStatusLabel()
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        scanIntervalSeek = intervalSeek
+        col.addView(intervalSeek)
+
         col.addView(TextView(this).apply {
             text = "Optional Live Backend Server URL (HTTPS)"
             textSize = 11.5f
@@ -1446,12 +1486,19 @@ class MainActivity : AppCompatActivity() {
             saved.floatingLogoTempHidden -> "HIDDEN TEMPORARILY"
             else -> "ACTIVE"
         }
+        val safeLoopMs = BrawlPrefs.clampScanIntervalMs(saved.timeLoopMs)
+        scanIntervalLabel?.text = "Scan Interval: ${String.format(java.util.Locale.US, "%.2fs", safeLoopMs / 1000.0)} (0.25s – 15.00s)"
+        val expectedProgress = ((safeLoopMs - BrawlPrefs.MIN_SCAN_INTERVAL_MS) / BrawlPrefs.SCAN_INTERVAL_STEP_MS).toInt()
+        if (scanIntervalSeek != null && scanIntervalSeek!!.progress != expectedProgress) {
+            scanIntervalSeek!!.progress = expectedProgress.coerceIn(0, scanIntervalSeek!!.max)
+        }
         statusText.text = buildString {
             append("Floating Logo:      $logoState\n")
             append("Dual-Launch Icon:   ${if (saved.dualLaunchEnabled) "ON" else "OFF"}\n")
             append("Overlay Permission: ${if (hasOverlay) "GRANTED" else "REQUIRED"}\n")
             append("Notifications:      ${if (hasNotificationPermission()) "GRANTED" else "RECOMMENDED"}\n")
             append("Battery Mode:       ${if (isBatteryUnrestricted()) "UNRESTRICTED" else "OPTIMIZED"}\n")
+            append("Scan Interval:      ${String.format(java.util.Locale.US, "%.2fs", safeLoopMs / 1000.0)}\n")
             append("Response Delay:     ${String.format(java.util.Locale.US, "%.2fs", saved.responseDelayMs / 1000.0)}\n")
             append("Connection:         ${if (online) "ONLINE" else "OFFLINE"}\n")
             append("Fair-Play Consent:  ${if (hasConsent) "ACCEPTED" else "PENDING"}")

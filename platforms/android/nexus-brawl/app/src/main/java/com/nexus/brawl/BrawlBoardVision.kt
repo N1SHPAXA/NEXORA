@@ -27,6 +27,15 @@ data class VisionResult(
     val diagnostics: VisionDiagnostics = VisionDiagnostics()
 )
 
+data class CleanFrameSignature(
+    val bounds: RectF,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val excludeSquares: Set<Int>,
+    val cellLums: IntArray,   // 64 visual squares (row * 8 + col); -1 if excluded
+    val marginLums: IntArray  // 12 outer margin probes; -1 if out of bounds
+)
+
 /**
  * Multi-strategy RGB chessboard detector backed by `BrawlChessCore.validateFen(...)`.
  *
@@ -48,7 +57,11 @@ object BrawlBoardVision {
         val massRatio: Double,
         val upperFill: Double,
         val lowerFill: Double,
+        val headFill: Double,
+        val midFill: Double,
+        val baseFill: Double,
         val edgeSharpness: Double,
+        val edgeNorm: Double,
         var color: Char = 'w',
         var piece: Char = 'p'
     )
@@ -213,53 +226,111 @@ object BrawlBoardVision {
         }
         val occupied = mutableListOf<OccupiedSquare>()
 
+        val contrastNorm = max(12.0, parityEval.rgbDiff)
+
         for (row in 0 until 8) {
             for (col in 0 until 8) {
                 val localBg = parityEval.squareBg[row][col]
-                val x0 = (refined.x + (col + 0.20f) * sqSize).toInt().coerceIn(1, w - 2)
-                val x1 = (refined.x + (col + 0.80f) * sqSize).toInt().coerceIn(x0 + 1, w - 1)
-                val y0 = (refined.y + (row + 0.15f) * sqSize).toInt().coerceIn(1, h - 2)
-                val y1 = (refined.y + (row + 0.85f) * sqSize).toInt().coerceIn(y0 + 1, h - 1)
+                val localBgLum = 0.299 * localBg[0] + 0.587 * localBg[1] + 0.114 * localBg[2]
+                val x0 = (refined.x + (col + 0.18f) * sqSize).toInt().coerceIn(1, w - 2)
+                val x1 = (refined.x + (col + 0.82f) * sqSize).toInt().coerceIn(x0 + 1, w - 1)
+                val y0 = (refined.y + (row + 0.14f) * sqSize).toInt().coerceIn(1, h - 2)
+                val y1 = (refined.y + (row + 0.86f) * sqSize).toInt().coerceIn(y0 + 1, h - 1)
+                val boxH = max(1, y1 - y0)
                 val midY = (y0 + y1) / 2f
+                val headEndY = y0 + (boxH * 0.32f).toInt()
+                val midEndY = y0 + (boxH * 0.68f).toInt()
+                val interiorStartY = y0 + (boxH * 0.34f).toInt()
+                val interiorEndY = y0 + (boxH * 0.72f).toInt()
 
                 var fgCount = 0
                 var totalCount = 0
                 var upperFg = 0; var upperTot = 0
                 var lowerFg = 0; var lowerTot = 0
+                var headFg = 0; var headTot = 0
+                var midFg = 0; var midTot = 0
+                var baseFg = 0; var baseTot = 0
                 var edgeSum = 0.0
-                val fgLums = FloatArray(max(1, (x1 - x0) * (y1 - y0)))
+                val maxSamples = max(1, (x1 - x0) * boxH)
+                val fgLums = FloatArray(maxSamples)
+                val interiorLums = FloatArray(maxSamples)
+                var interiorCount = 0
 
                 for (py in y0 until y1) {
                     val rowOff = py * w
+                    val prevRowOff = (py - 1) * w
+                    val nextRowOff = (py + 1) * w
+                    var rowFirstFg = -1
+                    var rowLastFg = -1
                     for (px in x0 until x1) {
                         val idx = rowOff + px
                         val cInt = pixels[idx]
-                        val distSq = colorDistSq(
-                            ((cInt shr 16) and 0xFF).toDouble(),
-                            ((cInt shr 8) and 0xFF).toDouble(),
-                            (cInt and 0xFF).toDouble(),
-                            localBg[0], localBg[1], localBg[2]
-                        )
+                        val rVal = ((cInt shr 16) and 0xFF).toDouble()
+                        val gVal = ((cInt shr 8) and 0xFF).toDouble()
+                        val bVal = (cInt and 0xFF).toDouble()
+                        val distSq = colorDistSq(rVal, gVal, bVal, localBg[0], localBg[1], localBg[2])
                         totalCount++
                         if (py < midY) upperTot++ else lowerTot++
+                        when {
+                            py < headEndY -> headTot++
+                            py < midEndY -> midTot++
+                            else -> baseTot++
+                        }
                         if (distSq > fgDistThresholdSq) {
                             if (fgCount < fgLums.size) fgLums[fgCount] = lum[idx]
                             fgCount++
                             if (py < midY) upperFg++ else lowerFg++
+                            when {
+                                py < headEndY -> headFg++
+                                py < midEndY -> midFg++
+                                else -> baseFg++
+                            }
+                            if (rowFirstFg < 0) rowFirstFg = px
+                            rowLastFg = px
                         }
-                        edgeSum += abs(lum[idx + 1] - lum[idx - 1])
+                        val gx = abs(lum[idx + 1] - lum[idx - 1])
+                        val gy = abs(lum[nextRowOff + px] - lum[prevRowOff + px])
+                        edgeSum += (gx + gy)
+                    }
+                    // Recover enclosed piece interior luminance so white pieces on light squares
+                    // aren't misclassified as black from their dark outer stroke alone.
+                    if (py in interiorStartY until interiorEndY && rowFirstFg >= 0 && rowLastFg - rowFirstFg >= 4) {
+                        for (ix in (rowFirstFg + 1) until rowLastFg) {
+                            if (interiorCount < interiorLums.size) {
+                                interiorLums[interiorCount] = lum[rowOff + ix]
+                                interiorCount++
+                            }
+                        }
                     }
                 }
 
                 val massRatio = if (totalCount > 0) fgCount.toDouble() / totalCount else 0.0
                 val edgeSharpness = if (totalCount > 0) edgeSum / totalCount else 0.0
-                // Require both foreground mass and piece-edge energy so flat last-move highlights never trigger.
-                if (massRatio > 0.14 && fgCount >= 8 && edgeSharpness > 2.2) {
+                val edgeNorm = edgeSharpness / contrastNorm
+                // Require both foreground mass and 2D piece-edge energy so flat last-move highlights never trigger.
+                if (massRatio > 0.13 && fgCount >= 8 && edgeSharpness > 3.6 && edgeNorm > 0.08) {
                     val sampleCount = min(fgCount, fgLums.size)
                     val sorted = fgLums.copyOf(sampleCount)
                     sorted.sort()
-                    // Core luminance slightly above median reduces bias from dark piece outlines.
-                    val coreLum = sorted[(sampleCount * 0.55f).toInt().coerceIn(0, sampleCount - 1)].toDouble()
+                    val fgCoreLum = sorted[(sampleCount * 0.55f).toInt().coerceIn(0, sampleCount - 1)].toDouble()
+
+                    val coreLum = if (interiorCount >= 10) {
+                        val sortedInterior = interiorLums.copyOf(interiorCount)
+                        sortedInterior.sort()
+                        val interiorMed = sortedInterior[(interiorCount * 0.58f).toInt().coerceIn(0, interiorCount - 1)].toDouble()
+                        // If a light-square background subtracted out a white piece's cream fill,
+                        // its foreground pixels contain mostly the dark outline while enclosed interior is bright.
+                        if (localBgLum >= 130.0 && interiorMed > 145.0 && interiorMed - fgCoreLum > 42.0) {
+                            interiorMed
+                        } else if (interiorMed < fgCoreLum && fgCoreLum > 160.0 && localBgLum < 120.0) {
+                            fgCoreLum
+                        } else {
+                            (fgCoreLum * 0.45 + interiorMed * 0.55)
+                        }
+                    } else {
+                        fgCoreLum
+                    }
+
                     occupied.add(
                         OccupiedSquare(
                             r = row,
@@ -268,7 +339,11 @@ object BrawlBoardVision {
                             massRatio = massRatio,
                             upperFill = if (upperTot > 0) upperFg.toDouble() / upperTot else 0.0,
                             lowerFill = if (lowerTot > 0) lowerFg.toDouble() / lowerTot else 0.0,
-                            edgeSharpness = edgeSharpness
+                            headFill = if (headTot > 0) headFg.toDouble() / headTot else 0.0,
+                            midFill = if (midTot > 0) midFg.toDouble() / midTot else 0.0,
+                            baseFill = if (baseTot > 0) baseFg.toDouble() / baseTot else 0.0,
+                            edgeSharpness = edgeSharpness,
+                            edgeNorm = edgeNorm
                         )
                     )
                 }
@@ -354,21 +429,22 @@ object BrawlBoardVision {
         val markers = ArrayList<PreviewPieceMarker>(occupied.size)
         for (cell in occupied) {
             val onBackRank = cell.r == 0 || cell.r == 7
+            val hasWideTop = cell.headFill > max(0.24, cell.midFill * 0.85)
             val baseType = when {
                 cell === wKing || cell === bKing -> 'k'
                 onBackRank -> {
                     // Pawns can never legally occupy rank 1 or rank 8.
                     when {
-                        cell.massRatio > 0.44 && cell.upperFill > 0.30 -> 'q'
-                        cell.massRatio > 0.36 && cell.lowerFill >= cell.upperFill * 0.98 -> 'r'
-                        cell.edgeSharpness > 14.0 -> 'n'
+                        cell.massRatio > 0.42 && cell.headFill > 0.28 -> 'q'
+                        cell.massRatio > 0.34 && cell.baseFill >= cell.headFill * 1.02 && hasWideTop -> 'r'
+                        cell.edgeNorm > 0.46 || (cell.midFill > 0.36 && cell.headFill > 0.22 && cell.baseFill > 0.32) -> 'n'
                         else -> 'b'
                     }
                 }
-                cell.massRatio > 0.46 && cell.upperFill > 0.34 -> 'q'
-                cell.massRatio > 0.38 && cell.lowerFill > cell.upperFill * 1.1 -> 'r'
-                cell.upperFill > 0.28 && cell.edgeSharpness > 14.0 -> 'n'
-                cell.upperFill > 0.24 -> 'b'
+                cell.massRatio > 0.44 && cell.headFill > 0.30 -> 'q'
+                cell.massRatio > 0.35 && cell.baseFill > cell.headFill * 1.06 && hasWideTop -> 'r'
+                cell.upperFill > 0.26 && cell.edgeNorm > 0.46 -> 'n'
+                cell.upperFill > 0.22 && cell.midFill > 0.24 -> 'b'
                 else -> 'p'
             }
             cell.piece = baseType
@@ -688,12 +764,12 @@ object BrawlBoardVision {
     ): GridParityEval {
         val sq = size / 8f
         val squareBg = Array(8) { Array(8) { DoubleArray(3) } }
-        // Sample 4 edge points per square (avoids centered pieces & top-left/bottom-right coordinate text).
+        // Sample 4 clean mid-edge points per square to dodge centered pieces and corner coordinate text (1..8 / a..h).
         val offsets = arrayOf(
-            floatArrayOf(0.14f, 0.82f),
-            floatArrayOf(0.86f, 0.18f),
-            floatArrayOf(0.14f, 0.50f),
-            floatArrayOf(0.86f, 0.50f)
+            floatArrayOf(0.09f, 0.50f),
+            floatArrayOf(0.91f, 0.50f),
+            floatArrayOf(0.50f, 0.08f),
+            floatArrayOf(0.50f, 0.92f)
         )
         val rBuf = IntArray(4)
         val gBuf = IntArray(4)
@@ -889,5 +965,141 @@ object BrawlBoardVision {
         val copy = arr.copyOf(count)
         copy.sort()
         return copy[count / 2].toDouble()
+    }
+
+    /**
+     * Computes a compact luminance signature across the non-excluded board squares and outer margins.
+     * Used by BrawlOverlayService to avoid re-detecting against its own purple move overlay.
+     */
+    fun computeCleanFrameSignature(
+        bitmap: Bitmap,
+        bounds: RectF,
+        excludeSquares: Set<Int>
+    ): CleanFrameSignature {
+        val w = bitmap.width
+        val h = bitmap.height
+        val cells = IntArray(64) { -1 }
+        val sqW = bounds.width() / 8f
+        val sqH = bounds.height() / 8f
+        val frac = floatArrayOf(0.26f, 0.50f, 0.74f)
+
+        for (vr in 0 until 8) {
+            for (vc in 0 until 8) {
+                val idx = vr * 8 + vc
+                if (idx in excludeSquares) continue
+                var sum = 0
+                var cnt = 0
+                for (fy in frac) {
+                    val py = (bounds.top + (vr + fy) * sqH).toInt().coerceIn(0, h - 1)
+                    for (fx in frac) {
+                        val px = (bounds.left + (vc + fx) * sqW).toInt().coerceIn(0, w - 1)
+                        val p = bitmap.getPixel(px, py)
+                        sum += ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+                        cnt++
+                    }
+                }
+                if (cnt > 0) cells[idx] = sum / cnt
+            }
+        }
+
+        val margins = sampleMarginLums(bitmap, bounds)
+        return CleanFrameSignature(
+            bounds = RectF(bounds),
+            frameWidth = w,
+            frameHeight = h,
+            excludeSquares = excludeSquares,
+            cellLums = cells,
+            marginLums = margins
+        )
+    }
+
+    fun hasCleanFrameChanged(
+        prev: CleanFrameSignature,
+        currBitmap: Bitmap,
+        excludeSquares: Set<Int> = prev.excludeSquares
+    ): Boolean {
+        if (prev.frameWidth != currBitmap.width || prev.frameHeight != currBitmap.height) return true
+        val w = currBitmap.width
+        val h = currBitmap.height
+        val bounds = prev.bounds
+        val sqW = bounds.width() / 8f
+        val sqH = bounds.height() / 8f
+        val frac = floatArrayOf(0.26f, 0.50f, 0.74f)
+
+        var cellChanges = 0
+        var strongChanges = 0
+        for (vr in 0 until 8) {
+            for (vc in 0 until 8) {
+                val idx = vr * 8 + vc
+                val prevLum = prev.cellLums[idx]
+                if (prevLum < 0 || idx in excludeSquares) continue
+                var sum = 0
+                var cnt = 0
+                for (fy in frac) {
+                    val py = (bounds.top + (vr + fy) * sqH).toInt().coerceIn(0, h - 1)
+                    for (fx in frac) {
+                        val px = (bounds.left + (vc + fx) * sqW).toInt().coerceIn(0, w - 1)
+                        val p = currBitmap.getPixel(px, py)
+                        sum += ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+                        cnt++
+                    }
+                }
+                if (cnt > 0) {
+                    val diff = abs((sum / cnt) - prevLum)
+                    if (diff >= 22) strongChanges++
+                    if (diff >= 13) cellChanges++
+                }
+            }
+        }
+        if (strongChanges >= 1 || cellChanges >= 2) return true
+
+        val curMargins = sampleMarginLums(currBitmap, bounds)
+        var marginChanges = 0
+        for (i in prev.marginLums.indices) {
+            val pl = prev.marginLums[i]
+            val cl = curMargins[i]
+            if (pl >= 0 && cl >= 0 && abs(cl - pl) >= 18) marginChanges++
+        }
+        return marginChanges >= 3
+    }
+
+    private fun sampleMarginLums(bitmap: Bitmap, bounds: RectF): IntArray {
+        val w = bitmap.width
+        val h = bitmap.height
+        val out = IntArray(12) { -1 }
+        val offset = max(10f, min(bounds.width(), bounds.height()) * 0.04f)
+        val xs = floatArrayOf(0.2f, 0.5f, 0.8f)
+        var k = 0
+        for (fx in xs) {
+            val px = (bounds.left + bounds.width() * fx).toInt()
+            val topY = (bounds.top - offset).toInt()
+            if (px in 0 until w && topY in 0 until h) {
+                val p = bitmap.getPixel(px, topY)
+                out[k] = ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+            }
+            k++
+            val botY = (bounds.bottom + offset).toInt()
+            if (px in 0 until w && botY in 0 until h) {
+                val p = bitmap.getPixel(px, botY)
+                out[k] = ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+            }
+            k++
+        }
+        for (fy in xs) {
+            val py = (bounds.top + bounds.height() * fy).toInt()
+            val leftX = (bounds.left - offset).toInt()
+            if (leftX in 0 until w && py in 0 until h) {
+                val p = bitmap.getPixel(leftX, py)
+                out[k] = ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+            }
+            k++
+            val rightX = (bounds.right + offset).toInt()
+            if (rightX in 0 until w && py in 0 until h) {
+                val p = bitmap.getPixel(rightX, py)
+                out[k] = ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+            }
+            k++
+        }
+        return out
     }
 }
