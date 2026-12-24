@@ -587,7 +587,8 @@ object BrawlBoardVision {
             pieces = markers
         )
 
-        if (!validation.valid || validation.fen == null) {
+        val validatedFen = validation.fen
+        if (!validation.valid || validatedFen == null) {
             val msg = "FEN validation failed: ${validation.reason ?: "illegal position."}"
             return VisionResult(
                 found = true,
@@ -614,11 +615,11 @@ object BrawlBoardVision {
             board = DetectedBoard(
                 bounds = rawBounds,
                 orientation = orientation,
-                fen = validation.fen,
+                fen = validatedFen,
                 turn = validation.turn,
                 legalMovesCount = validation.legalMovesCount,
                 confidence = confidence,
-                positionSignature = "$orientation:${validation.fen}"
+                positionSignature = "$orientation:$validatedFen"
             ),
             confidence = confidence,
             reason = null,
