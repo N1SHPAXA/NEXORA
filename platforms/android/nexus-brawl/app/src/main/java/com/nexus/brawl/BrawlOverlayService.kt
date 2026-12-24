@@ -108,8 +108,8 @@ class BrawlOverlayService : Service() {
         private const val CHANNEL_ID = "nexus_brawl_overlay_channel"
         private const val NOTIF_ID = 7071
         private const val HOLD_TO_DEACTIVATE_MS = 3000L
-        private const val CLEAN_HIDE_SETTLE_MS = 65L
-        private const val CLEAN_RECHECK_MIN_MS = 2200L
+        private const val CLEAN_HIDE_SETTLE_MS = 48L
+        private const val CLEAN_RECHECK_MIN_MS = 1600L
         private const val NATIVE_FALLBACK_DELAY_MS = 4500L
         private const val FRAME_WAIT_WARNING_MS = 1800L
         private const val MIN_BOARD_CONFIDENCE = 75
@@ -940,7 +940,14 @@ class BrawlOverlayService : Service() {
         prefs.save(state)
 
         createNotificationChannel()
-        startForegroundCompat(hasProjection = false)
+        val fgStarted = runCatching { startForegroundCompat(hasProjection = false) }
+            .onFailure { Log.w(TAG, "Initial foreground start rejected by OS", it) }
+            .isSuccess
+        if (!fgStarted) {
+            isServiceRunning = false
+            stopSelf()
+            return
+        }
 
         if (!Settings.canDrawOverlays(this)) {
             isServiceRunning = false
@@ -1240,6 +1247,15 @@ class BrawlOverlayService : Service() {
         if (!scanTimerRunning) {
             scanTimerRunning = true
             mainHandler.post(scanRunnable)
+        }
+        // Silently pre-warm the floating WebView + Stockfish 17.1 WASM so full-strength analysis
+        // runs immediately and opening the orb panel over other apps feels instant.
+        if (panelContainer == null && panelWebView == null) {
+            mainHandler.postDelayed({
+                if (isServiceRunning && state.active && panelContainer == null) {
+                    runCatching { ensureFloatingPanelAttached() }
+                }
+            }, 350L)
         }
     }
 
@@ -1624,11 +1640,18 @@ class BrawlOverlayService : Service() {
         val frameW = cropped.width
         val frameH = cropped.height
         val sideHint = state.whichPlay
+        val prevCleanBounds = lastCleanFrameSig?.bounds
+        val prevOrientation = activeBoard?.orientation
 
         try {
             worker.execute {
                 val res = try {
-                    BrawlBoardVision.detectBoard(cropped, sideHint)
+                    BrawlBoardVision.detectBoard(
+                        cropped,
+                        sideHint,
+                        hintBounds = prevCleanBounds,
+                        hintOrientation = prevOrientation
+                    )
                 } catch (err: Throwable) {
                     Log.w(TAG, "BrawlBoardVision.detectBoard crashed", err)
                     VisionResult(
@@ -1993,7 +2016,8 @@ class BrawlOverlayService : Service() {
             widthPx,
             heightPx,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
@@ -2043,13 +2067,20 @@ class BrawlOverlayService : Service() {
             .setInterpolator(DecelerateInterpolator())
             .start()
         panelOpen = true
-        panelWebView?.requestFocus()
         notifyFloatingWebStateSync()
     }
 
     private fun hideFloatingPanel(keepAlive: Boolean) {
         panelOpen = false
         val container = panelContainer
+        // Always release window focus when minimized so Chess.com / other apps keep full back & keyboard handling.
+        panelParams?.let { lp ->
+            if ((lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0 && container != null) {
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                runCatching { windowManager.updateViewLayout(container, lp) }
+            }
+        }
+        panelWebView?.clearFocus()
         if (keepAlive) {
             if (container != null && container.visibility == View.VISIBLE) {
                 container.animate().cancel()
@@ -2612,15 +2643,19 @@ class BrawlOverlayService : Service() {
                 .addAction(android.R.drawable.ic_menu_view, "Restore", restorePi)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable", disablePi)
         } else {
-            val hideIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_HIDE_TEMP }
-            val hidePi = PendingIntent.getService(
-                this, 4, hideIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val toggleScanIntent = Intent(this, BrawlOverlayService::class.java).apply { action = ACTION_TOGGLE_SCAN }
+            val toggleScanPi = PendingIntent.getService(
+                this, 5, toggleScanIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder
                 .setContentTitle("NEXUS BRAWL Active")
-                .setContentText(if (state.scanning) "Board scan active · Tap to open BRAWL" else "Floating BRAWL ready · Same engine & settings")
-                .addAction(android.R.drawable.ic_menu_compass, "Open BRAWL", openPanelPi)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide", hidePi)
+                .setContentText(if (state.scanning) "Live scan active · Tap to open BRAWL" else "Floating BRAWL ready · Tap Scan to start")
+                .addAction(
+                    if (state.scanning) android.R.drawable.ic_media_pause else android.R.drawable.ic_menu_search,
+                    if (state.scanning) "Pause Scan" else "Scan Now",
+                    toggleScanPi
+                )
+                .addAction(android.R.drawable.ic_menu_compass, "Open", openPanelPi)
                 .addAction(android.R.drawable.ic_delete, "Disable", disablePi)
         }
         return builder.build()
@@ -2791,6 +2826,21 @@ private class PurpleMoveOverlayView(context: Context) : View(context) {
         enabled: Boolean,
         overlayOpacity: Float
     ) {
+        val nextOpacity = overlayOpacity.coerceIn(0.25f, 1.0f)
+        val sameBounds = this.board?.bounds == detectedBoard?.bounds &&
+            this.board?.orientation == detectedBoard?.orientation &&
+            this.board?.fen == detectedBoard?.fen
+        if (sameBounds &&
+            this.fromSq == from &&
+            this.toSq == to &&
+            this.pieceCode == piece &&
+            this.sanText == san &&
+            this.evalText == evalLabel &&
+            this.enabledFlag == enabled &&
+            abs(this.opacity - nextOpacity) < 0.005f
+        ) {
+            return
+        }
         this.board = detectedBoard
         this.fromSq = from
         this.toSq = to
@@ -2798,7 +2848,7 @@ private class PurpleMoveOverlayView(context: Context) : View(context) {
         this.sanText = san
         this.evalText = evalLabel
         this.enabledFlag = enabled
-        this.opacity = overlayOpacity.coerceIn(0.25f, 1.0f)
+        this.opacity = nextOpacity
         invalidate()
     }
 

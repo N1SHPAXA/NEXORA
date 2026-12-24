@@ -88,7 +88,12 @@ object BrawlBoardVision {
 
     private data class RangeCandidate(val pos: Int, val size: Int, val score: Double)
 
-    fun detectBoard(bitmap: Bitmap, sideHint: WhichPlay): VisionResult {
+    fun detectBoard(
+        bitmap: Bitmap,
+        sideHint: WhichPlay,
+        hintBounds: RectF? = null,
+        hintOrientation: Char? = null
+    ): VisionResult {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 180 || h < 180) {
@@ -117,73 +122,109 @@ object BrawlBoardVision {
                 0.114f * (px and 0xFF)
         }
 
-        // Trim solid dark/black letterbox bars (common in Android 14+ single-app capture).
+        // Fast tracked-bounds path: when the previous board rect is still valid and unobstructed,
+        // skip the expensive multi-scale 1D/2D search so live move tracking stays smooth and low-CPU.
+        var usedTrackedLock = false
         var roiTop = 0
         var roiBottom = h - 1
         var roiLeft = 0
         var roiRight = w - 1
-        while (roiTop < h / 4 && isSolidBarRow(lum, w, roiTop)) roiTop++
-        while (roiBottom > (h * 3) / 4 && isSolidBarRow(lum, w, roiBottom)) roiBottom--
-        while (roiLeft < w / 4 && isSolidBarCol(lum, w, h, roiLeft)) roiLeft++
-        while (roiRight > (w * 3) / 4 && isSolidBarCol(lum, w, h, roiRight)) roiRight--
+        var roiW = w
+        var roiH = h
+        var refined: CombCandidate? = null
+        var parityEval: GridParityEval? = null
 
-        val roiW = roiRight - roiLeft + 1
-        val roiH = roiBottom - roiTop + 1
-        if (roiW < 150 || roiH < 150) {
-            val msg = "Visible frame region is too dark or narrow (${roiW}×${roiH})."
-            return VisionResult(
-                found = false,
-                board = null,
-                confidence = 0,
-                reason = msg,
-                diagnostics = VisionDiagnostics(
-                    method = "roi-trim",
-                    frameWidth = w,
-                    frameHeight = h,
-                    roiLeft = roiLeft,
-                    roiTop = roiTop,
-                    roiWidth = roiW,
-                    roiHeight = roiH,
-                    validationError = msg
+        if (hintBounds != null) {
+            val hx = hintBounds.left.roundToInt()
+            val hy = hintBounds.top.roundToInt()
+            val hSize = min(hintBounds.width(), hintBounds.height()).roundToInt()
+            if (hSize >= 144 && hx >= 0 && hy >= 0 && hx + hSize <= w && hy + hSize <= h) {
+                val trackedParity = evaluateGridParity(pixels, w, h, hx, hy, hSize)
+                if (trackedParity.rgbDiff >= 14.0 && trackedParity.parityHits >= 46) {
+                    val edgeScore = computeLocal2DEdgeScore(lum, w, h, hx, hy, hSize)
+                    refined = CombCandidate(
+                        x = hx,
+                        y = hy,
+                        size = hSize,
+                        edgeX = edgeScore,
+                        edgeY = edgeScore,
+                        rgbDiff = trackedParity.rgbDiff,
+                        parityHits = trackedParity.parityHits,
+                        totalScore = trackedParity.parityHits.toDouble(),
+                        method = "tracked-lock"
+                    )
+                    parityEval = trackedParity
+                    usedTrackedLock = true
+                }
+            }
+        }
+
+        if (refined == null || parityEval == null) {
+            // Trim solid dark/black letterbox bars (common in Android 14+ single-app capture).
+            while (roiTop < h / 4 && isSolidBarRow(lum, w, roiTop)) roiTop++
+            while (roiBottom > (h * 3) / 4 && isSolidBarRow(lum, w, roiBottom)) roiBottom--
+            while (roiLeft < w / 4 && isSolidBarCol(lum, w, h, roiLeft)) roiLeft++
+            while (roiRight > (w * 3) / 4 && isSolidBarCol(lum, w, h, roiRight)) roiRight--
+
+            roiW = roiRight - roiLeft + 1
+            roiH = roiBottom - roiTop + 1
+            if (roiW < 150 || roiH < 150) {
+                val msg = "Visible frame region is too dark or narrow (${roiW}×${roiH})."
+                return VisionResult(
+                    found = false,
+                    board = null,
+                    confidence = 0,
+                    reason = msg,
+                    diagnostics = VisionDiagnostics(
+                        method = "roi-trim",
+                        frameWidth = w,
+                        frameHeight = h,
+                        roiLeft = roiLeft,
+                        roiTop = roiTop,
+                        roiWidth = roiW,
+                        roiHeight = roiH,
+                        validationError = msg
+                    )
                 )
-            )
-        }
+            }
 
-        val minDim = min(roiW, roiH)
-        val minSide = max(144, (minDim * 0.28f).toInt())
-        val maxSide = (minDim * 1.00f).toInt()
+            val minDim = min(roiW, roiH)
+            val minSide = max(144, (minDim * 0.28f).toInt())
+            val maxSide = (minDim * 1.00f).toInt()
 
-        // --- Strategy 1: 1D gradient-comb grid localization + 2D parity verification ---
-        var winner = findBoardByEdgeComb(pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide)
+            // --- Strategy 1: 1D gradient-comb grid localization + 2D parity verification ---
+            var winner = findBoardByEdgeComb(pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide)
 
-        // --- Strategy 2: Fallback 2D checkerboard parity scan (soft/blurred/wood themes) ---
-        if (winner == null) {
-            winner = findBoardBy2DParity(pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide)
-        }
+            // --- Strategy 2: Fallback 2D checkerboard parity scan (soft/blurred/wood themes) ---
+            if (winner == null) {
+                winner = findBoardBy2DParity(pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide)
+            }
 
-        if (winner == null) {
-            val msg = "No unobstructed 8×8 chessboard grid found in ${w}×${h} frame."
-            return VisionResult(
-                found = false,
-                board = null,
-                confidence = 0,
-                reason = msg,
-                diagnostics = VisionDiagnostics(
-                    method = "none",
-                    frameWidth = w,
-                    frameHeight = h,
-                    roiLeft = roiLeft,
-                    roiTop = roiTop,
-                    roiWidth = roiW,
-                    roiHeight = roiH,
-                    validationError = msg
+            if (winner == null) {
+                val msg = "No unobstructed 8×8 chessboard grid found in ${w}×${h} frame."
+                return VisionResult(
+                    found = false,
+                    board = null,
+                    confidence = 0,
+                    reason = msg,
+                    diagnostics = VisionDiagnostics(
+                        method = "none",
+                        frameWidth = w,
+                        frameHeight = h,
+                        roiLeft = roiLeft,
+                        roiTop = roiTop,
+                        roiWidth = roiW,
+                        roiHeight = roiH,
+                        validationError = msg
+                    )
                 )
-            )
+            }
+
+            // Refine exact square boundary strictly inside [x..x+size] x [y..y+size] so UI outside never shifts edges
+            refined = refineBoundsLocally(lum, w, h, winner, minSide, maxSide)
+            parityEval = evaluateGridParity(pixels, w, h, refined.x, refined.y, refined.size)
         }
 
-        // Refine exact square boundary strictly inside [x..x+size] x [y..y+size] so UI outside never shifts edges
-        val refined = refineBoundsLocally(lum, w, h, winner, minSide, maxSide)
-        val parityEval = evaluateGridParity(pixels, w, h, refined.x, refined.y, refined.size)
         val rawBounds = RectF(
             refined.x.toFloat(),
             refined.y.toFloat(),
@@ -415,11 +456,20 @@ object BrawlBoardVision {
             )
         }
 
-        val orientation = when (sideHint) {
-            WhichPlay.WHICH_BLACK ->
-                if (wRowSum / wCnt > bRowSum / bCnt) 'w' else 'b'
-            else ->
-                if (wRowSum / wCnt < bRowSum / bCnt) 'b' else 'w'
+        val wMeanRow = wRowSum / wCnt
+        val bMeanRow = bRowSum / bCnt
+        val rowDiff = wMeanRow - bMeanRow
+        val inferredOrientation = when (sideHint) {
+            WhichPlay.WHICH_BLACK -> if (rowDiff > 0.0) 'w' else 'b'
+            else -> if (rowDiff < 0.0) 'b' else 'w'
+        }
+        val orientation = if (usedTrackedLock && (hintOrientation == 'w' || hintOrientation == 'b')) {
+            // Keep locked orientation on the same board rect unless piece mass clearly flipped sides.
+            if (hintOrientation == 'w' && rowDiff < -1.15) 'b'
+            else if (hintOrientation == 'b' && rowDiff > 1.15) 'w'
+            else hintOrientation
+        } else {
+            inferredOrientation
         }
 
         // Pick non-adjacent White King & Black King (preferring larger silhouette and back rank on ties)
@@ -730,7 +780,7 @@ object BrawlBoardVision {
             if (gx in 1 until w - 1) {
                 var py = y + sampleStep
                 while (py < y + size - sampleStep) {
-                    if (py in 0 until h) {
+                    if (py in 1 until h - 1) {
                         val idx = py * w + gx
                         sum += min(90.0, abs(lum[idx + 1] - lum[idx - 1]).toDouble())
                         count++
@@ -742,7 +792,7 @@ object BrawlBoardVision {
             if (gy in 1 until h - 1) {
                 var px = x + sampleStep
                 while (px < x + size - sampleStep) {
-                    if (px in 0 until w) {
+                    if (px in 1 until w - 1) {
                         val idx = gy * w + px
                         sum += min(90.0, abs(lum[idx + w] - lum[idx - w]).toDouble())
                         count++
