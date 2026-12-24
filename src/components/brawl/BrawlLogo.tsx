@@ -9,8 +9,8 @@ interface BrawlMarkProps {
 }
 
 /**
- * Dimensional NEXUS × BRAWL emblem.
- * Shares NEXUS's obsidian frame, orbital ring, and electric blue→indigo→purple
+ * Dimensional NEXORA × BRAWL emblem.
+ * Shares NEXORA's obsidian frame, orbital ring, and electric blue→indigo→purple
  * spectrum while forming a sharp, recognizable geometric "B" / knight-blade core.
  */
 export function BrawlMark({
@@ -82,7 +82,7 @@ export function BrawlMark({
           </filter>
         </defs>
 
-        {/* Hexagonal tactical energy crest (echoes NEXUS precision) */}
+        {/* Hexagonal tactical energy crest (echoes NEXORA precision) */}
         <polygon
           points="32,4 56,17.5 56,46.5 32,60 8,46.5 8,17.5"
           fill="none"
@@ -91,7 +91,7 @@ export function BrawlMark({
           opacity={active ? '0.68' : '0.32'}
         />
 
-        {/* Orbital energy arc inherited from NEXUS logo */}
+        {/* Orbital energy arc inherited from NEXORA logo */}
         <ellipse
           cx="32"
           cy="32"
@@ -119,7 +119,7 @@ export function BrawlMark({
           />
         )}
 
-        {/* Geometric BRAWL Emblem: Twin NEXUS pillars forged into an armored "B" */}
+        {/* Geometric BRAWL Emblem: Twin NEXORA pillars forged into an armored "B" */}
         <g filter={active ? `url(#br_glow_${uid})` : undefined}>
           {/* Left blade spine (shared N-blade silhouette) */}
           <path
@@ -145,7 +145,7 @@ export function BrawlMark({
             strokeLinejoin="round"
             strokeLinecap="round"
           />
-          {/* Diagonal lightning cross-slash unifying NEXUS energy language */}
+          {/* Diagonal lightning cross-slash unifying NEXORA energy language */}
           <path
             d="M12.5 39.5 L51.5 23.5"
             fill="none"
@@ -191,7 +191,7 @@ interface BrawlLogoProps {
 }
 
 /**
- * Full NEXUS × BRAWL brand lockup with futuristic typography & dimensional purple/blue lighting.
+ * Full NEXORA × BRAWL brand lockup with futuristic typography & dimensional purple/blue lighting.
  */
 export function BrawlLogo({
   size = 'md',

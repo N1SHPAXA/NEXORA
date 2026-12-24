@@ -13,7 +13,7 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 
 /**
- * Shared local asset server serving the bundled NEXUS web app (`assets/www/`)
+ * Shared local asset server serving the bundled NEXORA web app (`assets/www/`)
  * and Stockfish 17.1 WASM engine (`assets/brawl/`) over https://appassets.androidplatform.net/
  * for BOTH MainActivity and the floating BRAWL overlay WebView.
  *
@@ -179,7 +179,7 @@ object NexusAssetServer {
 
         // Return clean JSON error if anything hits relative /api/* on the local asset origin
         if (normalized.startsWith("/api/")) {
-            val body = """{"error":"Live NEXUS backend is currently unreachable."}""".toByteArray(Charsets.UTF_8)
+            val body = """{"error":"Live NEXORA backend is currently unreachable."}""".toByteArray(Charsets.UTF_8)
             return WebResourceResponse(
                 "application/json",
                 "UTF-8",

@@ -243,7 +243,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
       }
     }
 
-    // 2. Automatic DOM chessboard detection (NEXUS, Chess.com, Lichess, embedded boards)
+    // 2. Automatic DOM chessboard detection (NEXORA, Chess.com, Lichess, embedded boards)
     const boards = scanDomBoards();
     const primary = boards[0] || null;
     if (!primary) {
@@ -607,7 +607,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     }
     updateBrawlSettings({ active: true, scanningEnabled: true });
     setStatusMessage(
-      'No chessboard detected on this screen. Open a NEXUS chess board (Chess Void or Custom Lab) and tap Scan.'
+      'No chessboard detected on this screen. Open a NEXORA chess board (Chess Void or Custom Lab) and tap Scan.'
     );
     setPhase('not_found');
   }, [startVisualScan]);
@@ -799,7 +799,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
               Disable Floating BRAWL?
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-              All settings, bot selection, and internal BRAWL are preserved. You can re-enable it anytime in NEXUS.
+              All settings, bot selection, and internal BRAWL are preserved. You can re-enable it anytime in NEXORA.
             </p>
             <div className="mt-4 flex flex-col gap-2">
               <button

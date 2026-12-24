@@ -217,7 +217,10 @@ function NexusChessVoidApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const brawlSettings = useBrawlSettings();
   const isInsideAndroidApp = useMemo(
-    () => typeof navigator !== 'undefined' && navigator.userAgent.includes('NexusAndroidApp/'),
+    () =>
+      typeof navigator !== 'undefined' &&
+      (navigator.userAgent.includes('NexoraAndroidApp/') ||
+        navigator.userAgent.includes('NexusAndroidApp/')),
     []
   );
 
@@ -503,7 +506,7 @@ function NexusChessVoidApp() {
     }).NexusAndroid;
     if (nativeBridge?.downloadAndInstallUpdate) {
       nativeBridge.downloadAndInstallUpdate('{}');
-      pushToast('Starting verified NEXUS Android APK download...', 'success');
+      pushToast('Starting verified NEXORA Android APK download...', 'success');
       return;
     }
     navigate('download');
@@ -688,7 +691,7 @@ function NexusChessVoidApp() {
   ];
 
   const nexusNavItems: NavItem[] = [
-    { id: 'home', label: 'NEXUS Home', icon: Home },
+    { id: 'home', label: 'NEXORA Home', icon: Home },
     { id: 'friends', label: 'Friends', icon: Users, count: incomingFriendCount },
   ];
 
@@ -696,27 +699,27 @@ function NexusChessVoidApp() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Adaptive Sticky Navigation: NEXUS Landing vs CHESS WORLD */}
+      {/* Adaptive Sticky Navigation: NEXORA Landing vs CHESS WORLD */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070910]/92 backdrop-blur-xl">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6">
-          {/* Left: Brand or Exit to NEXUS */}
+          {/* Left: Brand or Exit to NEXORA */}
           <div className="flex items-center gap-2 shrink-0">
             {inChessWorld && (
               <button
                 type="button"
                 onClick={() => navigate('home')}
-                title="Exit Chess World back to NEXUS"
+                title="Exit Chess World back to NEXORA"
                 className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#101320] hover:border-white/25 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">NEXUS</span>
+                <span className="hidden sm:inline">NEXORA</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => navigate(inChessWorld ? 'chess-home' : 'home')}
               onMouseEnter={() => arcadeAudio.playHover()}
-              aria-label={inChessWorld ? 'CHESS WORLD Home' : 'NEXUS Home'}
+              aria-label={inChessWorld ? 'CHESS WORLD Home' : 'NEXORA Home'}
               className="flex items-center gap-2 text-left focus-visible:outline-none rounded-xl"
             >
               <span className="sm:hidden">
@@ -772,7 +775,7 @@ function NexusChessVoidApp() {
             })}
           </nav>
 
-          {/* Right: Download NEXUS (Android only) + Brawl + Sound + AI Modal (in Chess World) + Wallet + Account */}
+          {/* Right: Download NEXORA (Android only) + Brawl + Sound + AI Modal (in Chess World) + Wallet + Account */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {!isInsideAndroidApp && (
               <div className="flex items-center gap-1.5 shrink-0">
@@ -780,13 +783,13 @@ function NexusChessVoidApp() {
                   type="button"
                   onClick={handleDirectApkDownload}
                   onMouseEnter={() => arcadeAudio.playHover()}
-                  title="Download latest NEXUS for Android (APK)"
-                  aria-label="Download NEXUS for Android"
+                  title="Download latest NEXORA for Android (APK)"
+                  aria-label="Download NEXORA for Android"
                   className="inline-flex items-center gap-1 rounded-xl border border-violet-300/35 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-500 hover:via-indigo-500 hover:to-blue-500 px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(99,102,241,0.75)] whitespace-nowrap shrink-0 transition-all"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0" />
                   <span className="sm:hidden">APK</span>
-                  <span className="hidden sm:inline">Download NEXUS</span>
+                  <span className="hidden sm:inline">Download NEXORA</span>
                 </button>
                 <span className="hidden xl:inline text-[10px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap leading-none">
                   Android
@@ -1399,8 +1402,8 @@ function NexusChessVoidApp() {
             )}
             <p>
               {inChessWorld
-                ? 'NEXUS CHESS WORLD · CHESS VOID Arena · Stockfish 17.1 WASM'
-                : 'NEXUS Multi-Gaming Platform · Nepexo Ecosystem & Friends'}
+                ? 'NEXORA CHESS WORLD · CHESS VOID Arena · Stockfish 17.1 WASM'
+                : 'NEXORA Multi-Gaming Platform · Nepexo Ecosystem & Friends'}
             </p>
           </div>
         </div>

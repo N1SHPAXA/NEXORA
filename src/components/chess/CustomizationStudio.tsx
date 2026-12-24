@@ -117,7 +117,7 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
       if (draft.soundEffects) arcadeAudio.playClick();
       pushToast(
         isAuthed
-          ? 'Board & piece customization saved to your NEXUS account.'
+          ? 'Board & piece customization saved to your NEXORA account.'
           : 'Board & piece preferences applied for this browser.',
         'success'
       );
@@ -147,7 +147,7 @@ export function CustomizationStudio({ isAuthed, onBackToPlay }: Props) {
           </h1>
           <p className="text-xs text-slate-400">
             Preview every square texture, piece set, animation, and indicator live before saving{' '}
-            {isAuthed ? 'across all your NEXUS devices.' : 'locally (sign in to sync across devices).'}
+            {isAuthed ? 'across all your NEXORA devices.' : 'locally (sign in to sync across devices).'}
           </p>
         </div>
 

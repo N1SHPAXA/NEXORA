@@ -315,7 +315,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onPlayChess }: P
         nepexo?.platforms.filter((p) => p.status === 'active').length ?? 0,
         'wallet_sync',
         user.credits,
-        'NEXUS Arcade (Nepexo)'
+        'NEXORA Arcade (Nepexo)'
       );
       const snap = await loadFirestoreWalletOverview();
       setFbSnapshot(snap);
@@ -671,7 +671,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onPlayChess }: P
             <div>
               <h2 className="font-display text-lg font-bold text-white">Nepexo NEX Bridge Vouchers</h2>
               <p className="text-[11px] text-slate-400">
-                Move NEX between NEXUS and sibling Nepexo platforms with portable voucher codes
+                Move NEX between NEXORA and sibling Nepexo platforms with portable voucher codes
               </p>
             </div>
           </div>
@@ -720,7 +720,7 @@ export function WalletView({ user, onOpenAuth, onBalanceUpdate, onPlayChess }: P
                 className="w-full rounded-lg border border-white/10 bg-[#101320] px-2.5 py-1.5 font-mono text-xs text-white focus:border-violet-400 focus:outline-none"
               />
               <p className="text-[11px] text-slate-400">
-                Redeeming credits your shared NEXUS wallet immediately.
+                Redeeming credits your shared NEXORA wallet immediately.
               </p>
               <button
                 type="submit"

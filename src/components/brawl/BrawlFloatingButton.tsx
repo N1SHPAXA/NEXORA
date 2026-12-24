@@ -361,7 +361,7 @@ export function BrawlFloatingButton({
           }`}
         />
 
-        {/* Unified Futuristic NEXUS × BRAWL Emblem */}
+        {/* Unified Futuristic NEXORA × BRAWL Emblem */}
         <svg viewBox="0 0 64 64" className="relative z-10 h-9 w-9" aria-hidden="true">
           <defs>
             <linearGradient id={`brawl_orb_n_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">

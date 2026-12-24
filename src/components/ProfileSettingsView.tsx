@@ -122,7 +122,7 @@ export function ProfileSettingsView({
           <UserIcon className="h-10 w-10 text-cyan-400 mx-auto" />
           <h1 className="font-display text-2xl font-bold text-white">Chess Profile &amp; Account Settings</h1>
           <p className="text-sm text-slate-400">
-            Sign in to view your CHESS VOID ratings, game history, rating progression, and NEXUS privacy settings.
+            Sign in to view your CHESS VOID ratings, game history, rating progression, and NEXORA privacy settings.
           </p>
           <button
             type="button"
@@ -436,7 +436,7 @@ export function ProfileSettingsView({
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">Account Link</label>
             <div className="rounded-xl border border-white/10 bg-slate-950 px-3 py-2.5 text-sm text-slate-300">
-              {user.firebase_uid ? 'Google Firebase Linked' : 'Standard NEXUS Account'}
+              {user.firebase_uid ? 'Google Firebase Linked' : 'Standard NEXORA Account'}
             </div>
           </div>
         </div>
@@ -542,7 +542,7 @@ function RecoveryCodeGenerator() {
         method: 'POST',
       });
       setCode(res.recoveryCode);
-      pushToast('Single-use NEXUS recovery code generated. Save it securely.', 'success');
+      pushToast('Single-use NEXORA recovery code generated. Save it securely.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Unable to generate recovery code', 'error');
     } finally {

@@ -362,7 +362,7 @@
       <div class="perm-card">
         <div class="perm-title">SCREEN VISION &amp; FAIR-PLAY CONSENT</div>
         <p class="perm-desc">
-          To detect chessboards outside NEXUS (Chrome, Edge, Chess.com analysis/puzzles, Lichess studies, desktop apps), BRAWL captures only frames on your active display locally in memory. Nothing is uploaded.
+          To detect chessboards outside NEXORA (Chrome, Edge, Chess.com analysis/puzzles, Lichess studies, desktop apps), BRAWL captures only frames on your active display locally in memory. Nothing is uploaded.
         </p>
         <ul class="perm-list">
           <li>• All board recognition &amp; Stockfish 17.1 WASM analysis run 100% locally.</li>
@@ -542,7 +542,7 @@
     return `
       <div class="nx-card">
         <div class="setting-row">
-          <label class="setting-label"><span>NEXUS BOT PROFILE (25)</span><span style="color:var(--nx-blue);">${escHtml(getActiveBot().style)}</span></label>
+          <label class="setting-label"><span>NEXORA BOT PROFILE (25)</span><span style="color:var(--nx-blue);">${escHtml(getActiveBot().style)}</span></label>
           <select id="set-bot" class="nx-select">${botOpts}</select>
         </div>
 

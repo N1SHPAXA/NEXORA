@@ -10,7 +10,7 @@ struct BrawlVisionDetection {
 }
 
 /// Low-memory ReplayKit screen vision detector (respects iOS Broadcast Upload Extension 50MB RAM limit).
-/// Detects 8x8 chessboards on Chess.com, Lichess, and NEXUS themes from CVPixelBuffer screenshots
+/// Detects 8x8 chessboards on Chess.com, Lichess, and NEXORA themes from CVPixelBuffer screenshots
 /// and reconstructs a verified legal FEN via BrawlChessCore.
 final class BrawlBoardVisionIOS {
 

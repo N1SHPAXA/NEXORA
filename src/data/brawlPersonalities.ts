@@ -373,7 +373,7 @@ const EXPLICIT_IDENTITIES: Record<string, BrawlCharacterIdentity> = {
     ttsModel: 'gemini-3.8-flash-lite-tts',
     archetype: 'Unrestricted Void Core',
     personalityDirective:
-      'Elite NEXUS neural engine delivering crisp, high-altitude strategic verdicts with zero small talk.',
+      'Elite NEXORA neural engine delivering crisp, high-altitude strategic verdicts with zero small talk.',
     immutableVoiceStyle:
       'Deep authoritative bass voice, sharp poised articulation, controlled power',
     speechCadence: 'Minimal, high-authority, exact',
@@ -525,7 +525,7 @@ export const FAMOUS_BRAWL_MATCHUPS: Array<{
   {
     id: 'infinit_vs_elite',
     label: '∞ INFINIT vs 3200 Elite',
-    subtitle: 'UNRATED MAX vs NEXUS PRIME',
+    subtitle: 'UNRATED MAX vs NEXORA PRIME',
     whiteId: 'bot_infinit',
     blackId: 'bot_nexus_prime_3200',
   },

@@ -84,13 +84,13 @@ interface FloatingDetectedBoardOverlayProps {
   boardFen?: string | null;
   orientation?: Color;
   suggestion?: BrawlSuggestion | null;
-  /** True only for non-NEXUS / external boards (NEXUS boards render directly inside ChessBoardView beneath pieces). */
+  /** True only for non-NEXORA / external boards (NEXORA boards render directly inside ChessBoardView beneath pieces). */
   showMoveHighlight?: boolean;
 }
 
 /**
  * Universal board-lock scanner border + external board 3-state purple move highlight.
- * NEXUS boards render BoardPurpleHighlight directly inside ChessBoardView beneath z-10 pieces.
+ * NEXORA boards render BoardPurpleHighlight directly inside ChessBoardView beneath z-10 pieces.
  * External boards (Chess.com, Lichess, embedded DOM, screen capture) render it here seamlessly.
  */
 export function FloatingDetectedBoardOverlay({

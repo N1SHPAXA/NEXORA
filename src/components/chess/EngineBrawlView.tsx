@@ -1048,7 +1048,7 @@ export function EngineBrawlView({
         whiteName: `${curWhite.name} (${formatBotRating(curWhite)})`,
         blackName: `${curBlack.name} (${formatBotRating(curBlack)})`,
         result: params.result as '1-0' | '0-1' | '1/2-1/2',
-        event: 'NEXUS CHESS — ENGINE DEATHBATTEL',
+        event: 'NEXORA CHESS — ENGINE DEATHBATTEL',
         timeControl: selectedTimeControlRef.current.label,
         initialFen: stateToFen(initialStateSnapshot) === STANDARD_FEN ? undefined : stateToFen(initialStateSnapshot),
       });
@@ -2231,7 +2231,7 @@ export function EngineBrawlView({
         whiteName: `${whiteBot.name} (${formatBotRating(whiteBot)})`,
         blackName: `${blackBot.name} (${formatBotRating(blackBot)})`,
         result: (resultBanner?.result as '1-0' | '0-1' | '1/2-1/2') || '*',
-        event: 'NEXUS CHESS — ENGINE DEATHBATTEL',
+        event: 'NEXORA CHESS — ENGINE DEATHBATTEL',
         timeControl: selectedTimeControl.label,
         initialFen:
           stateToFen(initialStateSnapshot) === STANDARD_FEN
@@ -2408,7 +2408,7 @@ export function EngineBrawlView({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-wider text-cyan-300">
             <Swords className="h-4 w-4 text-violet-400" />
-            <span>NEXUS CHESS ARENA</span>
+            <span>NEXORA CHESS ARENA</span>
             <span className="text-slate-600">·</span>
             <span className="text-violet-300 font-bold">LET THE MACHINES FIGHT.</span>
           </div>
@@ -2490,7 +2490,7 @@ export function EngineBrawlView({
         </div>
       </section>
 
-      {/* Unified NEXUS BRAWL Master Control Hub (ACTIVE / INACTIVE + 4 Purple Boxes) */}
+      {/* Unified NEXORA BRAWL Master Control Hub (ACTIVE / INACTIVE + 4 Purple Boxes) */}
       <BrawlControlHub />
 
       {/* Expandable Audio & Voice Mixer */}

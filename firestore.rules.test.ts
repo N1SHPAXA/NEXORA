@@ -1,5 +1,5 @@
 /**
- * Phase 0 Payload-First Security TDD specification for NEXUS Firestore Rules.
+ * Phase 0 Payload-First Security TDD specification for NEXORA Firestore Rules.
  * Verifies the "Dirty Dozen" adversarial payloads against the Eight Pillars.
  */
 export const DIRTY_DOZEN_CASES = [

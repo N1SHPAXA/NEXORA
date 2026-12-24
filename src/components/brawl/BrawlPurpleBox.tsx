@@ -41,7 +41,7 @@ interface BrawlPurpleBoxProps {
 }
 
 /**
- * Restored original NEXUS BRAWL purple guidance box.
+ * Restored original NEXORA BRAWL purple guidance box.
  * Always positioned BELOW the 64-square chessboard, outside pieces, squares, and coordinates.
  * Displays strictly ONE best move from the selected AI bot engine:
  *   PIECE TO MOVE · Piece Name · FROM: SQ · TO: SQ · Notation (SAN)

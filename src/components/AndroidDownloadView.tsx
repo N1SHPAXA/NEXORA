@@ -82,7 +82,7 @@ async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
     );
     if (!apk || !apk.browser_download_url || !apk.name) continue;
 
-    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404';
+    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404.01';
     let versionCode = parseSemverCode(version);
     let sha256 =
       typeof apk.digest === 'string' && apk.digest.startsWith('sha256:') ? apk.digest.slice(7) : null;
@@ -92,7 +92,7 @@ async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
     const candidate: AndroidReleasePayload = {
       available: true,
       source: 'github-release',
-      appName: 'NEXUS',
+      appName: 'NEXORA',
       packageId: 'com.nexus.brawl',
       version,
       versionCode,
@@ -275,7 +275,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
           const blobUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = blobUrl;
-          a.download = activeRelease.filename || 'NEXUS-1.404.apk';
+          a.download = activeRelease.filename || 'NEXORA-1.404.01.apk';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -318,7 +318,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = activeRelease.filename || 'NEXUS-1.404.apk';
+        a.download = activeRelease.filename || 'NEXORA-1.404.01.apk';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -336,7 +336,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
 
       const anchor = document.createElement('a');
       anchor.href = directUrl;
-      anchor.download = activeRelease.filename || 'NEXUS-1.404.apk';
+      anchor.download = activeRelease.filename || 'NEXORA-1.404.01.apk';
       anchor.rel = 'noopener';
       document.body.appendChild(anchor);
       anchor.click();
@@ -368,7 +368,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
     ? release.versionCode > 0
       ? `v${release.version} (build ${release.versionCode})`
       : `v${release.version}`
-    : 'v1.404 (build 273)';
+    : 'v1.404.01 (build 277)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
@@ -395,14 +395,14 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               <span className="h-5 w-px bg-white/15" />
               <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold tracking-[0.2em] text-cyan-300 uppercase">
                 <Swords className="h-3.5 w-3.5 text-violet-300" />
-                NEXUS BRAWL · Android Edition
+                NEXORA BRAWL · Android Edition
               </span>
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.06]">
               Download{' '}
               <span className="bg-gradient-to-r from-violet-300 via-indigo-300 to-cyan-300 bg-clip-text text-transparent">
-                NEXUS for Android
+                NEXORA for Android
               </span>
             </h1>
 
@@ -423,7 +423,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
                 ) : (
                   <Download className="h-4 w-4" />
                 )}
-                <span>{downloading ? 'Starting APK Download...' : 'DOWNLOAD NEXUS FOR ANDROID'}</span>
+                <span>{downloading ? 'Starting APK Download...' : 'DOWNLOAD NEXORA FOR ANDROID'}</span>
               </button>
 
               <button
@@ -585,7 +585,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               Release metadata is refreshing
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Tap <strong>DOWNLOAD NEXUS FOR ANDROID</strong> above to pull the latest signed APK directly, or tap <strong>Check Again</strong> to refresh version details.
+              Tap <strong>DOWNLOAD NEXORA FOR ANDROID</strong> above to pull the latest signed APK directly, or tap <strong>Check Again</strong> to refresh version details.
             </p>
           </div>
         </section>
@@ -595,9 +595,9 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="rounded-2xl border border-white/10 bg-[#0C101C] p-5 space-y-2.5">
           <Crown className="h-6 w-6 text-violet-300" />
-          <h3 className="font-display text-base font-bold text-white">Full NEXUS Platform</h3>
+          <h3 className="font-display text-base font-bold text-white">Full NEXORA Platform</h3>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Launches straight into your live NEXUS experience — CHESS VOID, 25 bots, DEATHBATTEL, multiplayer rooms, friend invite codes, board customization, sounds, and NEX wallet.
+            Launches straight into your live NEXORA experience — CHESS VOID, 25 bots, DEATHBATTEL, multiplayer rooms, friend invite codes, board customization, sounds, and NEX wallet.
           </p>
         </div>
 
@@ -629,11 +629,11 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
           <ol className="space-y-3 text-sm text-slate-300">
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">01</span>
-              <span>Tap <strong>DOWNLOAD NEXUS FOR ANDROID</strong> on your Android phone (Android 8.0 or newer).</span>
+              <span>Tap <strong>DOWNLOAD NEXORA FOR ANDROID</strong> on your Android phone (Android 8.0 or newer).</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">02</span>
-              <span>Wait for the <code className="font-mono text-xs text-white">NEXUS-{release?.version || '1.404'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
+              <span>Wait for the <code className="font-mono text-xs text-white">NEXORA-{release?.version || '1.404.01'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">03</span>
@@ -641,7 +641,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">04</span>
-              <span>Open <strong>NEXUS</strong> from your home screen. Grant overlay permission only if you want to use the optional Floating BRAWL Orb over other apps.</span>
+              <span>Open <strong>NEXORA</strong> from your home screen. Grant overlay permission only if you want to use the optional Floating BRAWL Orb over other apps.</span>
             </li>
           </ol>
         </div>
@@ -657,10 +657,10 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               <strong className="text-white">Sign-in note:</strong> Email &amp; password sign-in works seamlessly inside the Android app with persistent sessions. Google Sign-In popups are restricted by Google inside embedded Android WebViews on some devices, so use email/password in the app if Google blocks the popup.
             </li>
             <li>
-              <strong className="text-white">Back navigation:</strong> Pressing your phone&apos;s Back button navigates inside NEXUS history first before switching tabs or exiting the app.
+              <strong className="text-white">Back navigation:</strong> Pressing your phone&apos;s Back button navigates inside NEXORA history first before switching tabs or exiting the app.
             </li>
             <li>
-              <strong className="text-white">Automatic updates:</strong> The Android app bundles the exact full-screen NEXUS website inside the APK (so it opens identically even offline) and automatically checks for newer signed APK releases on launch, downloads them inside Android, and launches the 1-tap installer with all data intact.
+              <strong className="text-white">Automatic updates:</strong> The Android app bundles the exact full-screen NEXORA website inside the APK (so it opens identically even offline) and automatically checks for newer signed APK releases on launch, downloads them inside Android, and launches the 1-tap installer with all data intact.
             </li>
           </ul>
 
@@ -677,7 +677,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
               onClick={onBackHome}
               className="rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 px-4 py-2 text-xs font-bold text-slate-200"
             >
-              Back to NEXUS Home
+              Back to NEXORA Home
             </button>
           </div>
         </div>

@@ -110,7 +110,7 @@ export function ChessAiControlPanel({
   onTakeManualControl,
   onPauseAutoPlay,
   boardId = 'nexus-chess',
-  boardLabel = 'NEXUS Chess',
+  boardLabel = 'NEXORA Chess',
   defaultExpanded = false,
 }: ChessAiControlPanelProps) {
   const settings = useChessAiControlSettings();

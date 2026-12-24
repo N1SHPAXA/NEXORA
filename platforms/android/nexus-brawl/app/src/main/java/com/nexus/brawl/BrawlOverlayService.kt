@@ -78,7 +78,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Floating BRAWL Service — hosts the EXACT SAME internal NEXUS BRAWL React interface
+ * Floating BRAWL Service — hosts the EXACT SAME internal NEXORA BRAWL React interface
  * (`https://appassets.androidplatform.net/floating-brawl`), engine (Stockfish 17.1 WASM + sharedCore),
  * 25 official bots (+ INFINIT), and response-time logic inside a transparent floating Android WebView.
  *
@@ -2027,7 +2027,7 @@ class BrawlOverlayService : Service() {
                 textZoom = 100
                 val baseUa = userAgentString ?: ""
                 if (!baseUa.contains("NexusFloatingBrawl/")) {
-                    userAgentString = "$baseUa NexusFloatingBrawl/1.404".trim()
+                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.01".trim()
                 }
             }
 
@@ -2556,7 +2556,7 @@ class BrawlOverlayService : Service() {
             gravity = Gravity.CENTER
         }
         val subtitle = TextView(this).apply {
-            text = "All settings, bot selection, and internal BRAWL are preserved. You can re-enable it anytime in NEXUS."
+            text = "All settings, bot selection, and internal BRAWL are preserved. You can re-enable it anytime in NEXORA."
             textSize = 12f
             setTextColor(Color.rgb(180, 185, 205))
             gravity = Gravity.CENTER
@@ -2681,7 +2681,7 @@ class BrawlOverlayService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "NEXUS BRAWL Floating Assistant",
+                "NEXORA BRAWL Floating Assistant",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(ch)
@@ -2713,7 +2713,7 @@ class BrawlOverlayService : Service() {
                 this, 3, restoreIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder
-                .setContentTitle("NEXUS BRAWL Hidden")
+                .setContentTitle("NEXORA BRAWL Hidden")
                 .setContentText("Temporarily hidden · Tap Restore to show Floating BRAWL")
                 .addAction(android.R.drawable.ic_menu_view, "Restore", restorePi)
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disable", disablePi)
@@ -2723,7 +2723,7 @@ class BrawlOverlayService : Service() {
                 this, 5, toggleScanIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder
-                .setContentTitle("NEXUS BRAWL Active")
+                .setContentTitle("NEXORA BRAWL Active")
                 .setContentText(if (state.scanning) "Live scan active · Tap to open BRAWL" else "Floating BRAWL ready · Tap Scan to start")
                 .addAction(
                     if (state.scanning) android.R.drawable.ic_media_pause else android.R.drawable.ic_menu_search,

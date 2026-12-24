@@ -1,4 +1,4 @@
-name: Build & Publish NEXUS Android Release APK
+name: Build & Publish NEXORA Android Release APK
 
 on:
   push:
@@ -56,9 +56,9 @@ jobs:
           fi
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
           echo "version_code=$APP_VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "apk_name=NEXUS-${APP_VERSION}.apk" >> "$GITHUB_OUTPUT"
-          echo "tag_name=nexus-android-v${APP_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Prepared release build for NEXUS v${APP_VERSION} (build ${APP_VERSION_CODE})"
+          echo "apk_name=NEXORA-${APP_VERSION}.apk" >> "$GITHUB_OUTPUT"
+          echo "tag_name=nexora-android-v${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release build for NEXORA v${APP_VERSION} (build ${APP_VERSION_CODE})"
 
       - name: Set up Temurin JDK 17
         uses: actions/setup-java@v4
@@ -124,7 +124,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build real NEXUS web app for Android bundle
+      - name: Build real NEXORA web app for Android bundle
         run: |
           if [ -f package-lock.json ]; then
             echo "Installing dependencies via npm ci..."
@@ -335,7 +335,7 @@ jobs:
           printf '%s  %s\n' "$SHA256" "$APK_NAME" > "$OUT_DIR/$APK_NAME.sha256"
           cat > "$OUT_DIR/release-metadata.json" <<EOF
           {
-            "appName": "NEXUS",
+            "appName": "NEXORA",
             "packageId": "$APP_ID",
             "version": "$APP_VERSION",
             "versionCode": $APP_VERSION_CODE,
@@ -358,7 +358,7 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexus-android-v${{ steps.version.outputs.version }}
+          name: nexora-android-v${{ steps.version.outputs.version }}
           path: |
             ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}
             ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}.sha256
@@ -371,15 +371,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
-          name: NEXUS Android v${{ steps.version.outputs.version }}
+          name: NEXORA Android v${{ steps.version.outputs.version }}
           body: |
-            Official signed Android release APK for **NEXUS** (`com.nexus.brawl`).
+            Official signed Android release APK for **NEXORA** (`com.nexus.brawl`).
 
             - **Version**: `${{ steps.version.outputs.version }}` (build `${{ steps.version.outputs.version_code }}`)
             - **Minimum Android**: Android 8.0 (API 26)
             - **SHA-256**: `${{ steps.verify.outputs.sha256 }}`
             - **Size**: `${{ steps.verify.outputs.size_bytes }}` bytes
-            - **Includes**: Full NEXUS platform (CHESS VOID, 25 bots, DEATHBATTEL, multiplayer, friends, wallet, customization, sounds) plus native floating draggable BRAWL orb and offline Stockfish 17.1 WASM.
+            - **Includes**: Full NEXORA platform (CHESS VOID, 25 bots, DEATHBATTEL, multiplayer, friends, wallet, customization, sounds) plus native floating draggable BRAWL orb and offline Stockfish 17.1 WASM.
           files: |
             ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}
             ${{ runner.temp }}/nexus-android-release/${{ steps.version.outputs.apk_name }}.sha256
@@ -392,7 +392,7 @@ jobs:
         if: failure()
         run: |
           {
-            echo "### NEXUS Android Release APK — Build Failed"
+            echo "### NEXORA Android Release APK — Build Failed"
             echo ""
             echo "| Step | Outcome |"
             echo "|---|---|"

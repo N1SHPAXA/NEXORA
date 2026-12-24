@@ -476,7 +476,7 @@ export function GameDetailView({
               {game.title}
             </h1>
             <p className="text-xs text-slate-400 truncate">
-              {game.category} · {game.is_official ? 'NEXUS Official' : `By ${game.creator_name}`} ·{' '}
+              {game.category} · {game.is_official ? 'NEXORA Official' : `By ${game.creator_name}`} ·{' '}
               <span className="font-mono tabular-nums text-slate-300">
                 {playsCount.toLocaleString()} plays
               </span>

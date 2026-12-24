@@ -171,7 +171,7 @@ class ScreenCaptureRequestActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Scan Chessboard Permission")
             .setMessage(
-                "NEXUS BRAWL needs Android screen-capture permission to detect the chessboard currently visible on your screen.\n\n" +
+                "NEXORA BRAWL needs Android screen-capture permission to detect the chessboard currently visible on your screen.\n\n" +
                     "• Frames are processed strictly on your device to read squares & pieces.\n" +
                     "• Nothing is recorded, stored, or uploaded.\n" +
                     "• Use only in permitted analysis, puzzles, studies, and bot games."

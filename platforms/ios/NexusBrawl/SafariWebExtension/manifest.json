@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "NEXUS BRAWL for Safari (iOS & iPadOS)",
+  "name": "NEXORA BRAWL for Safari (iOS & iPadOS)",
   "version": "2.2.0",
-  "description": "Floating circular 3D BRAWL chess assistant for Chess.com, Lichess, and NEXUS in Safari on iPhone and iPad.",
+  "description": "Floating circular 3D BRAWL chess assistant for Chess.com, Lichess, and NEXORA in Safari on iPhone and iPad.",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
     "https://www.chess.com/*",
@@ -30,6 +30,6 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "NEXUS BRAWL"
+    "default_title": "NEXORA BRAWL"
   }
 }

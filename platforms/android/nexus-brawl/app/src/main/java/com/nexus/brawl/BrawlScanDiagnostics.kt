@@ -254,7 +254,7 @@ object BrawlScanDiagnostics {
     fun formatTextReport(): String {
         val s = getSnapshot()
         return buildString {
-            appendLine("=== NEXUS BRAWL ANDROID SCAN DIAGNOSTICS ===")
+            appendLine("=== NEXORA BRAWL ANDROID SCAN DIAGNOSTICS ===")
             appendLine("Permission:        ${s.permissionStatus}")
             appendLine("Capture session:   ${s.captureSessionStatus}")
             appendLine("Capture mode:      ${s.captureModeHint}")

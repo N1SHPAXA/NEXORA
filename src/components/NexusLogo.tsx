@@ -28,30 +28,43 @@ export function NexusMark({
 
   return (
     <div
-      className={`relative inline-flex items-center justify-center rounded-xl bg-[#0D111F] border border-violet-400/25 shadow-[0_0_20px_-6px_rgba(124,58,237,0.55)] overflow-hidden shrink-0 transition-all duration-200 group-hover/logo:scale-105 group-hover/logo:border-violet-400/55 group-hover/logo:shadow-[0_0_26px_-4px_rgba(99,102,241,0.75)] ${dims} ${className}`}
+      className={`relative inline-flex items-center justify-center rounded-xl bg-[#05060C] border border-violet-400/25 shadow-[0_0_24px_-6px_rgba(139,92,246,0.58)] overflow-hidden shrink-0 transition-all duration-200 group-hover/logo:scale-105 group-hover/logo:border-sky-400/55 group-hover/logo:shadow-[0_0_28px_-4px_rgba(56,189,248,0.65)] ${dims} ${className}`}
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(59,130,246,0.28),transparent_55%),radial-gradient(circle_at_75%_80%,rgba(168,85,247,0.28),transparent_60%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_22%_18%,rgba(56,189,248,0.22),transparent_56%),radial-gradient(circle_at_80%_82%,rgba(139,92,246,0.28),transparent_60%)]"
       />
       <svg
         viewBox="0 0 64 64"
-        className="relative z-10 h-[82%] w-[82%]"
+        className="relative z-10 h-[84%] w-[84%]"
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={`nx_grad_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#60A5FA" />
-            <stop offset="50%" stopColor="#818CF8" />
-            <stop offset="100%" stopColor="#C084FC" />
+          <linearGradient id={`nxr_edge_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#38BDF8" />
+            <stop offset="48%" stopColor="#818CF8" />
+            <stop offset="100%" stopColor="#A855F7" />
           </linearGradient>
-          <linearGradient id={`nx_arc_${uid}`} x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.15" />
-            <stop offset="50%" stopColor="#A855F7" stopOpacity="0.95" />
-            <stop offset="100%" stopColor="#60A5FA" stopOpacity="0.15" />
+          <linearGradient id={`nxr_left_facet_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#1E293B" />
+            <stop offset="100%" stopColor="#090D1A" />
           </linearGradient>
-          <filter id={`nx_glow_${uid}`} x="-25%" y="-25%" width="150%" height="150%">
-            <feGaussianBlur stdDeviation="1.6" result="blur" />
+          <linearGradient id={`nxr_diag_facet_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#38BDF8" />
+            <stop offset="52%" stopColor="#6366F1" />
+            <stop offset="100%" stopColor="#A855F7" />
+          </linearGradient>
+          <linearGradient id={`nxr_right_facet_${uid}`} x1="100%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#2E1A4D" />
+            <stop offset="100%" stopColor="#090B16" />
+          </linearGradient>
+          <linearGradient id={`nxr_sheen_${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#E0F2FE" stopOpacity="0.95" />
+            <stop offset="55%" stopColor="#C4B5FD" stopOpacity="0.65" />
+            <stop offset="100%" stopColor="#A855F7" stopOpacity="0.95" />
+          </linearGradient>
+          <filter id={`nxr_glow_${uid}`} x="-25%" y="-25%" width="150%" height="150%">
+            <feGaussianBlur stdDeviation="1.5" result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
               <feMergeNode in="SourceGraphic" />
@@ -59,65 +72,93 @@ export function NexusMark({
           </filter>
         </defs>
 
-        {/* Subtle orbital ring echoing the original NEXUS cosmic portal */}
-        <ellipse
-          cx="32"
-          cy="32"
-          rx="26"
-          ry="13"
-          transform="rotate(-24 32 32)"
-          fill="none"
-          stroke={`url(#nx_arc_${uid})`}
-          strokeWidth="1.2"
-          opacity="0.4"
-        />
-        {animated && (
-          <ellipse
-            cx="32"
-            cy="32"
-            rx="26"
-            ry="13"
-            transform="rotate(-24 32 32)"
-            fill="none"
-            stroke="#A5B4FC"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            opacity="0.85"
-            className="nexus-orbital-ring"
+        {/* Sculpted NEXORA faceted N-prism emblem */}
+        <g filter={`url(#nxr_glow_${uid})`}>
+          {/* Left obsidian vertical blade with inner bevel */}
+          <polygon
+            points="12,52 12,18 22,12 22,46"
+            fill={`url(#nxr_left_facet_${uid})`}
+            stroke="#38BDF8"
+            strokeWidth="1.25"
+            strokeLinejoin="round"
           />
-        )}
+          <polygon
+            points="12,52 22,46 17,33"
+            fill="#0F172A"
+            opacity="0.9"
+          />
+          <polygon
+            points="12,18 22,12 17,33"
+            fill="#334155"
+            opacity="0.55"
+          />
 
-        {/* Core NEXUS N-pillars & diagonal cross-slash */}
-        <g filter={`url(#nx_glow_${uid})`} strokeLinecap="round" strokeLinejoin="round">
-          {/* Left vertical blade */}
-          <path
-            d="M18 49 V15 L32 33"
-            fill="none"
-            stroke={`url(#nx_grad_${uid})`}
-            strokeWidth="4.4"
+          {/* Right obsidian vertical blade with inner violet bevel */}
+          <polygon
+            points="42,18 52,12 52,46 42,52"
+            fill={`url(#nxr_right_facet_${uid})`}
+            stroke="#A855F7"
+            strokeWidth="1.25"
+            strokeLinejoin="round"
           />
-          {/* Right vertical blade */}
-          <path
-            d="M46 15 V49 L32 31"
-            fill="none"
-            stroke={`url(#nx_grad_${uid})`}
-            strokeWidth="4.4"
+          <polygon
+            points="42,18 52,12 47,31"
+            fill="#3B2563"
+            opacity="0.6"
           />
-          {/* Intersecting energetic cross-slash */}
-          <path
-            d="M13 39 L51 25"
-            fill="none"
-            stroke="#C4B5FD"
-            strokeWidth="2.1"
-            opacity="0.85"
+          <polygon
+            points="42,52 52,46 47,31"
+            fill="#0D1020"
+            opacity="0.92"
           />
-          {/* Electric pulse traveling across the N */}
+
+          {/* Central electric-blue to violet prism diagonal connecting N */}
+          <polygon
+            points="12,18 22,12 52,46 42,52"
+            fill={`url(#nxr_diag_facet_${uid})`}
+            stroke={`url(#nxr_sheen_${uid})`}
+            strokeWidth="1.15"
+            strokeLinejoin="round"
+          />
+          {/* Crisp dark glass internal fold along the diagonal for architectural depth */}
+          <polygon
+            points="12,18 22,12 36,34 26,34"
+            fill="#0B1022"
+            opacity="0.46"
+          />
+          <polygon
+            points="52,46 42,52 28,30 38,30"
+            fill="#0B0A1F"
+            opacity="0.5"
+          />
+
+          {/* Razor specular ridge along the diagonal fold */}
+          <path
+            d="M13 18.5 L42.5 51.5"
+            fill="none"
+            stroke="#BAE6FD"
+            strokeWidth="0.95"
+            strokeLinecap="round"
+            opacity="0.88"
+          />
+          <path
+            d="M21.5 12.5 L51 45.5"
+            fill="none"
+            stroke="#E9D5FF"
+            strokeWidth="0.95"
+            strokeLinecap="round"
+            opacity="0.82"
+          />
+
+          {/* Subtle travelling energy pulse across the sculpted prism perimeter */}
           {animated && (
             <path
-              d="M18 49 V15 L46 49 V15"
+              d="M12 52 V18 L22 12 L42 35 V18 L52 12 V46 L42 52 L22 29 V46 Z"
               fill="none"
-              stroke="#E0E7FF"
-              strokeWidth="2.2"
+              stroke={`url(#nxr_edge_${uid})`}
+              strokeWidth="1.7"
+              strokeLinejoin="round"
+              strokeLinecap="round"
               className="nexus-energy-stroke"
             />
           )}
@@ -149,18 +190,18 @@ export function NexusLogo({
       <NexusMark size={size} animated={animated} />
       {showWordmark && (
         <span
-          className={`font-display ${textClass} font-extrabold tracking-[0.06em] transition-transform duration-200 group-hover/logo:translate-x-0.5 ${
+          className={`font-display ${textClass} font-extrabold tracking-[0.1em] transition-transform duration-200 group-hover/logo:translate-x-0.5 ${
             animated ? 'nexus-wordmark-sweep' : 'text-white'
           }`}
         >
-          NEXUS
+          NEXORA
         </span>
       )}
     </span>
   );
 }
 
-export function NexusLoader({ label = 'Loading arcade catalog...' }: { label?: string }) {
+export function NexusLoader({ label = 'Loading NEXORA...' }: { label?: string }) {
   return (
     <div
       role="status"

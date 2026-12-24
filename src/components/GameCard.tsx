@@ -58,7 +58,7 @@ export function GameCard({
           {/* Hover Info Overlay */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3 opacity-0 translate-y-1.5 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-200 bg-gradient-to-t from-[#090B14]/95 via-[#090B14]/75 to-transparent">
             <p className="text-[11px] font-medium text-indigo-200 line-clamp-1">
-              {game.controls_hint || 'Instant play in NEXUS workspace'}
+              {game.controls_hint || 'Instant play in NEXORA workspace'}
             </p>
           </div>
         </button>
@@ -84,7 +84,7 @@ export function GameCard({
           <div>
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-400">
               <span className="truncate">
-                {game.category} · {game.is_official ? 'NEXUS Official' : game.creator_name}
+                {game.category} · {game.is_official ? 'NEXORA Official' : game.creator_name}
               </span>
               <span className="font-mono tabular-nums shrink-0 text-slate-300">
                 {game.plays_count.toLocaleString()} plays

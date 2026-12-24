@@ -12,7 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Restores the persistent NEXUS Floating Logo after device reboot or app update,
+ * Restores the persistent NEXORA Floating Logo after device reboot or app update,
  * strictly respecting user preferences and Android overlay permission.
  */
 class BootReceiver : BroadcastReceiver() {
@@ -56,7 +56,7 @@ class BootReceiver : BroadcastReceiver() {
             nm.createNotificationChannel(
                 NotificationChannel(
                     RESTORE_CHANNEL_ID,
-                    "NEXUS Floating Logo",
+                    "NEXORA Floating Logo",
                     NotificationManager.IMPORTANCE_LOW
                 )
             )
@@ -73,8 +73,8 @@ class BootReceiver : BroadcastReceiver() {
         )
         val notif = NotificationCompat.Builder(context, RESTORE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nexus_brawl)
-            .setContentTitle("NEXUS Floating Logo ready")
-            .setContentText("Tap to restore your floating NEXUS logo.")
+            .setContentTitle("NEXORA Floating Logo ready")
+            .setContentText("Tap to restore your floating NEXORA logo.")
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()

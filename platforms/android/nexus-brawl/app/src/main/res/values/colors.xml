@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="nexus_void_bg">#060710</color>
+    <color name="nexus_void_bg">#05060C</color>
     <color name="nexus_surface">#0E0F20</color>
     <color name="nexus_violet">#A855F7</color>
     <color name="nexus_indigo">#6366F1</color>

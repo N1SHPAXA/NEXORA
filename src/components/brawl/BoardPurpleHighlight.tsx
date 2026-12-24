@@ -288,7 +288,7 @@ interface NexusBoardPurpleHighlightProps {
 }
 
 /**
- * Auto-connected wrapper for all NEXUS boards (ChessBoardView).
+ * Auto-connected wrapper for all NEXORA boards (ChessBoardView).
  * Strictly validates that BRAWL's live suggestion matches this exact board's FEN + turn
  * so stale highlights clear immediately after any move, undo, restart, or bot change.
  */

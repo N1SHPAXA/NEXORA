@@ -44,7 +44,7 @@ struct BrawlLocalAnalysis {
 }
 
 /// Pure Swift chess core synchronized with shared/chessRules.ts & shared/chessBotCatalog.ts.
-/// Provides strict FEN legality checks, 25 NEXUS bot specs, and fast offline alpha-beta fallback
+/// Provides strict FEN legality checks, 25 NEXORA bot specs, and fast offline alpha-beta fallback
 /// for ReplayKit Broadcast Upload Extension and offline WebKit sessions.
 enum BrawlChessCore {
 
@@ -94,7 +94,7 @@ enum BrawlChessCore {
         BrawlBotSpec(id: "bot_grandmaster_2760", name: "THE GRANDMASTER", title: "GM", rating: 2760, tier: "Grandmaster", style: "Solid", isFinalBoss: nil, isInfinit: nil, isUnrated: nil, skillLevel: 19, limitStrengthElo: 2760, moveTimeMs: 680, maxDepth: 15, blunderRate: 0.0, contempt: 10),
         BrawlBotSpec(id: "bot_chronos_2950", name: "Chronos Engine", title: "GM", rating: 2950, tier: "Grandmaster", style: "Tactical", isFinalBoss: nil, isInfinit: nil, isUnrated: nil, skillLevel: 20, limitStrengthElo: 2950, moveTimeMs: 800, maxDepth: 16, blunderRate: 0.0, contempt: 15),
         BrawlBotSpec(id: "bot_aegis_3120", name: "Aegis Sentinel", title: "ELITE", rating: 3120, tier: "Elite", style: "Solid", isFinalBoss: nil, isInfinit: nil, isUnrated: nil, skillLevel: 20, limitStrengthElo: 3120, moveTimeMs: 920, maxDepth: 17, blunderRate: 0.0, contempt: 15),
-        BrawlBotSpec(id: "bot_nexus_prime_3200", name: "NEXUS PRIME", title: "VOID", rating: 3200, tier: "Elite", style: "Hypermodern", isFinalBoss: nil, isInfinit: nil, isUnrated: nil, skillLevel: 20, limitStrengthElo: 3200, moveTimeMs: 1100, maxDepth: 18, blunderRate: 0.0, contempt: 20),
+        BrawlBotSpec(id: "bot_nexus_prime_3200", name: "NEXORA PRIME", title: "VOID", rating: 3200, tier: "Elite", style: "Hypermodern", isFinalBoss: nil, isInfinit: nil, isUnrated: nil, skillLevel: 20, limitStrengthElo: 3200, moveTimeMs: 1100, maxDepth: 18, blunderRate: 0.0, contempt: 20),
         BrawlBotSpec(id: "bot_void_king_3500", name: "THE VOID KING", title: "FINAL BOSS", rating: 3500, tier: "FINAL BOSS", style: "Omniscient", isFinalBoss: true, isInfinit: nil, isUnrated: nil, skillLevel: 20, limitStrengthElo: 3500, moveTimeMs: 1650, maxDepth: 22, blunderRate: 0.0, contempt: 25),
         BrawlBotSpec(id: "bot_infinit", name: "∞ INFINIT", title: "ULTIMATE", rating: 0, tier: "ULTIMATE", style: "Omniscient", isFinalBoss: nil, isInfinit: true, isUnrated: true, skillLevel: 20, limitStrengthElo: 3500, moveTimeMs: 3000, maxDepth: 0, blunderRate: 0.0, contempt: 0),
     ]

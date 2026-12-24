@@ -23,7 +23,7 @@ export const OFFICIAL_GAMES: OfficialSeedGame[] = [
     slug: CHESS_VOID_SLUG,
     title: 'CHESS VOID',
     description:
-      'Flagship competitive chess destination on NEXUS featuring Stockfish-powered bots (400–3200 Elo), server-validated online play, private rooms, full board & piece customization, game analysis, daily puzzles, and opening explorer.',
+      'Flagship competitive chess destination on NEXORA featuring Stockfish-powered bots (400–3200 Elo), server-validated online play, private rooms, full board & piece customization, game analysis, daily puzzles, and opening explorer.',
     instructions:
       'Select a piece to view legal moves. Play rated Bullet, Blitz, Rapid, or Classical online, challenge 26 calibrated AI personalities, solve tactical puzzles, or customize every detail of your board.',
     controls_hint: 'Click or tap piece, then click destination square',
@@ -46,17 +46,17 @@ export function seedDatabase() {
        VALUES (?, ?, ?, ?, ?, ?, ?, '{}', 'public', 'strict', '13plus', ?)`
     ).run(
       'usr_nexus_dev',
-      'NEXUS_Team',
+      'NEXORA_Team',
       'team@nexus-arcade.internal',
       devPass,
-      'Official NEXUS Development Team — creators of CHESS VOID.',
+      'Official NEXORA Development Team — creators of CHESS VOID.',
       10000,
       0,
       now
     );
   } else {
     db.prepare('UPDATE users SET bio = ? WHERE id = ?').run(
-      'Official NEXUS Development Team — creators of CHESS VOID.',
+      'Official NEXORA Development Team — creators of CHESS VOID.',
       'usr_nexus_dev'
     );
   }
@@ -76,7 +76,7 @@ export function seedDatabase() {
          id, slug, creator_id, creator_name, title, description, instructions, controls_hint,
          category, thumbnail_url, blueprint_json, is_official, is_featured, featured_rank,
          is_published, plays_count, likes_count, created_at, updated_at
-       ) VALUES (?, ?, 'usr_nexus_dev', 'NEXUS Team', ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, 1, ?, ?, ?, ?)`
+       ) VALUES (?, ?, 'usr_nexus_dev', 'NEXORA Team', ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, 1, ?, ?, ?, ?)`
     ).run(
       chessVoid.id,
       chessVoid.slug,
@@ -115,7 +115,7 @@ export function seedDatabase() {
     );
   }
 
-  // Migrate any legacy NEXUS Chess user records cleanly to CHESS VOID before removing old games
+  // Migrate any legacy NEXORA Chess user records cleanly to CHESS VOID before removing old games
   if (legacyChess && legacyChess.id !== chessVoid.id) {
     try {
       db.prepare('INSERT OR IGNORE INTO recent_plays (user_id, game_id, last_played_at) SELECT user_id, ?, last_played_at FROM recent_plays WHERE game_id = ?').run(chessVoid.id, legacyChess.id);

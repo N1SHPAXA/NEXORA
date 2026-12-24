@@ -236,9 +236,9 @@ export function FriendsView({
     return (
       <div className="animate-panel-enter rounded-2xl border border-white/10 bg-[#121827] p-8 text-center max-w-xl mx-auto space-y-4">
         <Users className="h-10 w-10 text-cyan-400 mx-auto" />
-        <h1 className="font-display text-2xl font-bold text-white">NEXUS Friends &amp; Squads</h1>
+        <h1 className="font-display text-2xl font-bold text-white">NEXORA Friends &amp; Squads</h1>
         <p className="text-sm text-slate-400">
-          Sign in with your unique NEXUS username to add friends, view live game activity, invite players to matches, and track recent opponents—no phone number needed.
+          Sign in with your unique NEXORA username to add friends, view live game activity, invite players to matches, and track recent opponents—no phone number needed.
         </p>
         <button
           type="button"
@@ -271,7 +271,7 @@ export function FriendsView({
           <div>
             <h1 className="font-display text-2xl font-bold text-white">Friends &amp; Social</h1>
             <p className="text-xs text-slate-400">
-              Your NEXUS ID: <strong className="text-cyan-300 font-mono">{user.username}</strong> · Rating{' '}
+              Your NEXORA ID: <strong className="text-cyan-300 font-mono">{user.username}</strong> · Rating{' '}
               <span className="font-mono text-amber-300 tabular-nums">{user.skill_rating ?? 1000}</span>
             </p>
           </div>
@@ -310,7 +310,7 @@ export function FriendsView({
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Find players by exact or partial NEXUS username..."
+            placeholder="Find players by exact or partial NEXORA username..."
             className="w-full rounded-xl border border-white/10 bg-slate-950 pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
           />
         </div>
@@ -321,7 +321,7 @@ export function FriendsView({
               {searching ? 'Searching...' : `Search Results (${searchResults.length})`}
             </div>
             {searchResults.length === 0 && !searching ? (
-              <p className="text-xs text-slate-500">No NEXUS players matched &ldquo;{searchTerm}&rdquo;.</p>
+              <p className="text-xs text-slate-500">No NEXORA players matched &ldquo;{searchTerm}&rdquo;.</p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {searchResults.map((res) => (
@@ -343,7 +343,7 @@ export function FriendsView({
                           {res.skill_rating}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 truncate">{res.bio || 'NEXUS Player'}</p>
+                      <p className="text-[11px] text-slate-400 truncate">{res.bio || 'NEXORA Player'}</p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {res.relationship === 'none' && (
@@ -428,7 +428,7 @@ export function FriendsView({
                               ? 'Offline'
                               : f.current_game_title
                                 ? `Playing ${f.current_game_title}${f.room_code ? ` · Room ${f.room_code}` : ''}`
-                                : 'Online in NEXUS Lobby'}
+                                : 'Online in NEXORA Lobby'}
                           </p>
                         </div>
 
@@ -649,7 +649,7 @@ export function FriendsView({
           </div>
           {achievements.length === 0 ? (
             <p className="text-xs text-slate-400">
-              Add friends or complete multiplayer matches to unlock NEXUS badges.
+              Add friends or complete multiplayer matches to unlock NEXORA badges.
             </p>
           ) : (
             <ul className="space-y-2">

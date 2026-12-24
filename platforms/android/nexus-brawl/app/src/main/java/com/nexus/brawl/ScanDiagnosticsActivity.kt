@@ -283,7 +283,7 @@ class ScanDiagnosticsActivity : AppCompatActivity() {
 
     private fun copyReport() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("NEXUS BRAWL Diagnostics", BrawlScanDiagnostics.formatTextReport()))
+        cm.setPrimaryClip(ClipData.newPlainText("NEXORA BRAWL Diagnostics", BrawlScanDiagnostics.formatTextReport()))
         Toast.makeText(this, "Diagnostic report copied.", Toast.LENGTH_SHORT).show()
     }
 

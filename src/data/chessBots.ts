@@ -463,7 +463,7 @@ export const CHESS_BOTS: ChessBotProfile[] = [
   },
   {
     id: 'bot_nexus_prime_3200',
-    name: 'NEXUS PRIME',
+    name: 'NEXORA PRIME',
     title: 'VOID',
     rating: 3200,
     tier: 'Elite',
@@ -520,7 +520,7 @@ export const INFINIT_ENTITY: ChessBotProfile = {
   isUnrated: true,
   difficultySummary: 'Maximum practical Stockfish 17.1 multithreaded Big-NNUE computation using available host CPU threads and transposition hash.',
   personality:
-    'The ultimate intelligence within NEXUS Chess. No ordinary opponent. No artificial difficulty ceiling. Only the strongest practical chess computation available.',
+    'The ultimate intelligence within NEXORA Chess. No ordinary opponent. No artificial difficulty ceiling. Only the strongest practical chess computation available.',
   avatarAccent: '#A855F7',
   avatarSecondary: '#09090F',
   avatarMotif: 'void',

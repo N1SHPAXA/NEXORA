@@ -106,7 +106,7 @@
   animation: nexusModalEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* ---------- NEXUS Brand Logo Animations ---------- */
+/* ---------- NEXORA Brand Logo Animations ---------- */
 @keyframes nexusLogoEnter {
   0% {
     opacity: 0;

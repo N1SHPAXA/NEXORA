@@ -1,6 +1,6 @@
 {
   "name": "NEXUS",
-  "description": "NEXUS — Premier browser chess platform featuring CHESS VOID with Stockfish AI bots, online multiplayer, board customization, puzzles, and game analysis.",
+  "description": "NEXORA — Premier browser chess platform featuring CHESS VOID with Stockfish AI bots, online multiplayer, board customization, puzzles, and game analysis.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

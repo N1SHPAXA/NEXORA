@@ -200,7 +200,7 @@
     var nx = document.querySelector('[data-nexus-board="true"]:not([data-brawl-internal="true"])');
     if (nx) {
       var r3 = nx.getBoundingClientRect();
-      if (r3.width >= 120 && r3.height >= 120) return { el: nx, platform: 'nexus', label: 'NEXUS Board' };
+      if (r3.width >= 120 && r3.height >= 120) return { el: nx, platform: 'nexus', label: 'NEXORA Board' };
     }
     var gen = document.querySelector('[data-chess-board="true"]:not([data-brawl-internal="true"]), [data-fen]:not([data-brawl-internal="true"])');
     if (gen && !gen.closest('[data-brawl-internal="true"]')) {

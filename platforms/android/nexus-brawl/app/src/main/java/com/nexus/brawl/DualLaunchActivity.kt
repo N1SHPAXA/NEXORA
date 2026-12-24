@@ -17,7 +17,7 @@ import androidx.core.content.ContextCompat
  * Transparent Dual-Launch trampoline wired to the app's launcher icon:
  *  - 1st tap (Floating BRAWL not visible): starts the native Floating BRAWL bubble
  *    and finishes immediately so the user stays right on their home screen.
- *  - 2nd tap (Floating BRAWL already visible): opens the full NEXUS BRAWL app
+ *  - 2nd tap (Floating BRAWL already visible): opens the full NEXORA BRAWL app
  *    while keeping the floating bubble active with zero duplicates.
  */
 class DualLaunchActivity : AppCompatActivity() {
@@ -52,7 +52,7 @@ class DualLaunchActivity : AppCompatActivity() {
             return
         }
 
-        // Second tap: Floating BRAWL is already visible on screen -> open full NEXUS app
+        // Second tap: Floating BRAWL is already visible on screen -> open full NEXORA app
         if (!forceFloatingOnly && BrawlOverlayService.isBubbleVisible && BrawlOverlayService.isServiceRunning) {
             openFullAppAndExit()
             return
@@ -78,13 +78,13 @@ class DualLaunchActivity : AppCompatActivity() {
             // Best-effort notice only; service still runs smoothly and user can grant inside settings
             Toast.makeText(
                 this,
-                "NEXUS Floating BRAWL active · Tap icon again for full app",
+                "NEXORA Floating BRAWL active · Tap icon again for full app",
                 Toast.LENGTH_SHORT
             ).show()
         } else {
             Toast.makeText(
                 this,
-                "NEXUS BRAWL active · Tap icon again to open full app",
+                "NEXORA BRAWL active · Tap icon again to open full app",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -119,9 +119,9 @@ class DualLaunchActivity : AppCompatActivity() {
     private fun promptOverlayPermission() {
         waitingForOverlayPermission = true
         AlertDialog.Builder(this)
-            .setTitle("Enable NEXUS Floating BRAWL")
+            .setTitle("Enable NEXORA Floating BRAWL")
             .setMessage(
-                "To show the persistent floating NEXUS logo on your home screen and over other apps, please grant \"Display over other apps\".\n\n" +
+                "To show the persistent floating NEXORA logo on your home screen and over other apps, please grant \"Display over other apps\".\n\n" +
                     "After that: 1st tap starts Floating BRAWL, 2nd tap opens the full app."
             )
             .setPositiveButton("Allow Overlay") { _, _ ->

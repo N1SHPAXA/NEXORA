@@ -28,7 +28,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('NEXUS ErrorBoundary caught error:', error, info);
+    console.error('NEXORA ErrorBoundary caught error:', error, info);
   }
 
   public render() {

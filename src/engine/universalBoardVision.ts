@@ -224,7 +224,7 @@ export function getDetectedBoardElement(boardId: string | undefined | null): HTM
 }
 
 /**
- * Universal DOM chessboard detector supporting NEXUS, Chess.com, Lichess,
+ * Universal DOM chessboard detector supporting NEXORA, Chess.com, Lichess,
  * Facebook embeds, and standard data-fen/ARIA chess boards.
  */
 export function detectUniversalDomBoards(preferredBoardId?: string | null): DetectedBoardInfo[] {
@@ -233,7 +233,7 @@ export function detectUniversalDomBoards(preferredBoardId?: string | null): Dete
   const seenElements = new Set<HTMLElement>();
   detectedBoardElements.clear();
 
-  // 1. Explicit NEXUS & attribute-tagged boards
+  // 1. Explicit NEXORA & attribute-tagged boards
   const selector = [
     '[data-nexus-board="true"]',
     'wc-chess-board',

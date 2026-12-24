@@ -2,7 +2,7 @@
   "entities": {
     "UserWallet": {
       "title": "UserWallet",
-      "description": "Synchronized NEXUS NX currency wallet document linked to a Firebase user UID.",
+      "description": "Synchronized NEXORA NX currency wallet document linked to a Firebase user UID.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -104,7 +104,7 @@
     },
     "ExternalPlatformLink": {
       "title": "ExternalPlatformLink",
-      "description": "Registered external web app or platform linked to sync NEXUS NX currency tokens.",
+      "description": "Registered external web app or platform linked to sync NEXORA NX currency tokens.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -161,7 +161,7 @@
     },
     "TokenBridgeVoucher": {
       "title": "TokenBridgeVoucher",
-      "description": "Portable NX currency token voucher shared between NEXUS and external platforms.",
+      "description": "Portable NX currency token voucher shared between NEXORA and external platforms.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -218,7 +218,7 @@
     },
     "UserPrivateProfile": {
       "title": "UserPrivateProfile",
-      "description": "Isolated PII profile linking Firebase user UID to NEXUS account metadata.",
+      "description": "Isolated PII profile linking Firebase user UID to NEXORA account metadata.",
       "type": "object",
       "properties": {
         "ownerUid": {

@@ -56,7 +56,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         private const val MAX_RESUME_ATTEMPTS = 3
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
-        private const val USER_AGENT = "NEXUS-Android-Updater/1.404"
+        private const val USER_AGENT = "NEXORA-Android-Updater/1.404.01"
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -165,7 +165,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         lastCheckMs = now
         val cleanBase = serverUrl.trim().trimEnd('/')
         val installedCode = getInstalledVersionCode()
-        if (manual) onStatus?.invoke("Checking for latest NEXUS release...")
+        if (manual) onStatus?.invoke("Checking for latest NEXORA release...")
 
         executor.execute {
             val release = resolveLatestRelease(cleanBase)
@@ -203,7 +203,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
             startApkDownload(overrideRelease)
             return
         }
-        showIndeterminateDialog("Finding latest signed NEXUS APK...")
+        showIndeterminateDialog("Finding latest signed NEXORA APK...")
         executor.execute {
             val release = resolveLatestRelease(cleanBase)
             mainHandler.post {
@@ -212,7 +212,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 if (release == null || !release.available || !release.downloadUrl.startsWith("https://")) {
                     showErrorDialog(
                         title = "Update Check Failed",
-                        message = "Could not locate the latest signed NEXUS APK right now. Check your internet connection and tap Retry.",
+                        message = "Could not locate the latest signed NEXORA APK right now. Check your internet connection and tap Retry.",
                         onRetry = { downloadLatestNow(serverUrl, overrideRelease) },
                         fallbackBrowserUrl = "https://github.com/N1SHPAXA/NEXUS/releases"
                     )
@@ -232,7 +232,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 available = true,
                 version = json.optString("version", "latest").ifBlank { "latest" },
                 versionCode = json.optInt("versionCode", 0),
-                filename = json.optString("filename", "NEXUS-latest.apk").ifBlank { "NEXUS-latest.apk" },
+                filename = json.optString("filename", "NEXORA-latest.apk").ifBlank { "NEXORA-latest.apk" },
                 sizeBytes = json.optLong("sizeBytes", 0L),
                 downloadUrl = dl,
                 sha256 = json.optString("sha256", "").trim(),
@@ -281,7 +281,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 available = true,
                 version = json.optString("version", ""),
                 versionCode = json.optInt("versionCode", 0),
-                filename = json.optString("filename", "NEXUS-latest.apk"),
+                filename = json.optString("filename", "NEXORA-latest.apk"),
                 sizeBytes = json.optLong("sizeBytes", 0L),
                 downloadUrl = resolvedUrl,
                 sha256 = json.optString("sha256", "").trim(),
@@ -365,7 +365,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                     available = true,
                     version = version.ifBlank { "latest" },
                     versionCode = versionCode,
-                    filename = apkName.ifBlank { "NEXUS-$version.apk" },
+                    filename = apkName.ifBlank { "NEXORA-$version.apk" },
                     sizeBytes = apkSize,
                     downloadUrl = apkUrl,
                     sha256 = apkSha256,
@@ -470,9 +470,9 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
     private fun showUpdateDialog(release: NexusRemoteRelease, sizeLabel: String) {
         if (activity.isFinishing || activity.isDestroyed) return
         AlertDialog.Builder(activity)
-            .setTitle("NEXUS Update Available (v${release.version})")
+            .setTitle("NEXORA Update Available (v${release.version})")
             .setMessage(
-                "A newer signed version of NEXUS ($sizeLabel) is ready. " +
+                "A newer signed version of NEXORA ($sizeLabel) is ready. " +
                     "Tap Update Now to download, verify, and install it — your account and data stay intact."
             )
             .setPositiveButton("Update Now") { _, _ -> startApkDownload(release) }
@@ -500,7 +500,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         progressBar = bar
         progressLabel = label
         progressDialog = AlertDialog.Builder(activity)
-            .setTitle("NEXUS Updater")
+            .setTitle("NEXORA Updater")
             .setView(box)
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ ->
@@ -577,7 +577,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         if (!isNetworkAvailable()) {
             showErrorDialog(
                 title = "No Internet Connection",
-                message = "NEXUS could not download v${release.version} because your device appears offline. Reconnect and tap Retry.",
+                message = "NEXORA could not download v${release.version} because your device appears offline. Reconnect and tap Retry.",
                 onRetry = { startApkDownload(release) },
                 fallbackBrowserUrl = null
             )
@@ -599,7 +599,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         if (!hasEnoughStorage(dir, release.sizeBytes)) {
             showErrorDialog(
                 title = "Not Enough Storage",
-                message = "Please free at least 40 MB of storage space before downloading NEXUS v${release.version}.",
+                message = "Please free at least 40 MB of storage space before downloading NEXORA v${release.version}.",
                 onRetry = { startApkDownload(release) },
                 fallbackBrowserUrl = null
             )
@@ -607,13 +607,13 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         }
 
         val safeName = release.filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .ifBlank { "NEXUS-${release.version}.apk" }
+            .ifBlank { "NEXORA-${release.version}.apk" }
         val finalFile = File(dir, safeName)
         val partFile = File(dir, "$safeName.part")
         pendingVersionLabel = release.version.ifBlank { "latest" }
         downloadCancelled.set(false)
         downloadInProgress = true
-        showIndeterminateDialog("Connecting to verified NEXUS release...")
+        showIndeterminateDialog("Connecting to verified NEXORA release...")
 
         executor.execute {
             try {
@@ -803,13 +803,13 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
 
     private fun promptInstallApk(apkFile: File) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val versionLabel = pendingVersionLabel.ifBlank { apkFile.nameWithoutExtension.removePrefix("NEXUS-") }
+        val versionLabel = pendingVersionLabel.ifBlank { apkFile.nameWithoutExtension.removePrefix("NEXORA-").removePrefix("NEXUS-") }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !activity.packageManager.canRequestPackageInstalls()
         ) {
             waitingForInstallPermission = true
             AlertDialog.Builder(activity)
-                .setTitle("Allow NEXUS to Install Updates")
+                .setTitle("Allow NEXORA to Install Updates")
                 .setMessage(
                     "Android needs one-time permission to install the verified v$versionLabel update. Your download is saved and will launch automatically when you return."
                 )

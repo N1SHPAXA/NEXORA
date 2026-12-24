@@ -290,7 +290,7 @@ function createTray() {
   }
 
   tray = new Tray(trayIcon);
-  tray.setToolTip('NEXUS BRAWL — Independent Chess Assistant');
+  tray.setToolTip('NEXORA BRAWL — Independent Chess Assistant');
 
   const menu = Menu.buildFromTemplate([
     {
@@ -314,7 +314,7 @@ function createTray() {
       click: () => deactivateOverlayWindow(),
     },
     {
-      label: 'Quit NEXUS BRAWL',
+      label: 'Quit NEXORA BRAWL',
       click: () => {
         isQuitting = true;
         app.quit();

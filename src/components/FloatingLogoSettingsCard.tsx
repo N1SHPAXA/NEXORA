@@ -100,9 +100,9 @@ export function FloatingLogoSettingsCard() {
           <NexusLogo size="sm" showWordmark={false} animated />
           <div>
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
-              <span>NEXUS Floating Logo</span>
+              <span>NEXORA Floating Logo</span>
               <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
-                v{status?.version || '1.404'}
+                v{status?.version || '1.404.01'}
               </span>
             </h2>
             <p className="text-xs text-slate-400">
@@ -128,7 +128,7 @@ export function FloatingLogoSettingsCard() {
           <div className="flex items-start gap-2.5 text-xs text-amber-100 leading-relaxed">
             <ShieldAlert className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
             <span>
-              <strong>Overlay permission required:</strong> Allow &ldquo;Display over other apps&rdquo; so Android lets the floating NEXUS logo stay visible on your home screen and over other apps.
+              <strong>Overlay permission required:</strong> Allow &ldquo;Display over other apps&rdquo; so Android lets the floating NEXORA logo stay visible on your home screen and over other apps.
             </span>
           </div>
           <button

@@ -4,7 +4,7 @@ import CoreVideo
 
 /// ReplayKit Broadcast Upload Extension handler for analyzing chessboards outside Safari on iOS/iPadOS.
 /// Respects Fair-Play consent and live-PvP locks, validates FENs via BrawlChessCore, queries the
-/// configured NEXUS server or falls back to local Swift alpha-beta search, and publishes moves to
+/// configured NEXORA server or falls back to local Swift alpha-beta search, and publishes moves to
 /// App Group `group.com.nexus.brawl` for PiPMoveCoordinator.
 class ReplayKitBroadcastHandler: RPBroadcastSampleHandler {
 
@@ -45,7 +45,7 @@ class ReplayKitBroadcastHandler: RPBroadcastSampleHandler {
         guard consentGranted else {
             lastAnalyzedAt = now
             defaults.set("CONSENT REQUIRED IN APP", forKey: "latestStatus")
-            defaults.set("OPEN NEXUS BRAWL", forKey: "latestSuggestedMove")
+            defaults.set("OPEN NEXORA BRAWL", forKey: "latestSuggestedMove")
             defaults.set(now, forKey: "latestUpdateTs")
             return
         }

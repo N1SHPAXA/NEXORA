@@ -32,7 +32,7 @@ import { BrawlLogo } from './BrawlLogo';
 import { formatBrawlPieceName } from './BrawlPurpleBox';
 
 /**
- * Central Master Control Hub inside the main BRAWL section of NEXUS.
+ * Central Master Control Hub inside the main BRAWL section of NEXORA.
  * Connects directly to the EXACT SAME `brawlPreferences` + `brawlLiveStore` +
  * `BrawlAssistantHost` engine as the Floating BRAWL assistant (zero duplicate engines).
  */
@@ -93,7 +93,7 @@ export function BrawlControlHub() {
 
   return (
     <section
-      aria-label="NEXUS BRAWL Master Control"
+      aria-label="NEXORA BRAWL Master Control"
       className="relative rounded-3xl border border-purple-400/35 bg-[linear-gradient(145deg,rgba(14,10,30,0.96)_0%,rgba(7,6,15,0.98)_58%,rgba(8,15,32,0.96)_100%)] p-4 sm:p-5 shadow-[inset_0_1px_0_rgba(233,213,255,0.16),0_26px_64px_-24px_rgba(109,40,217,0.7)] space-y-4"
     >
       {/* Subtle Ambient Electric Blue + Violet Backdrop */}

@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "BRAWL by NEXUS — Global Floating Chess Assistant",
+  "name": "BRAWL by NEXORA — Global Floating Chess Assistant",
   "version": "2.2.0",
   "description": "Global floating circular 3D BRAWL chess assistant across desktop and mobile browsers (Chrome, Edge, Firefox, Safari) with board-locked purple overlays and continuous auto-scan.",
   "permissions": [

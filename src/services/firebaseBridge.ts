@@ -254,7 +254,7 @@ export async function syncWalletToFirestore(
   syncedPlatformsCount: number,
   eventType: 'wallet_sync' | 'voucher_mint' | 'voucher_claim' | 'platform_transfer' = 'wallet_sync',
   amountNx = nexusUser.credits,
-  platformName = 'NEXUS Web'
+  platformName = 'NEXORA Web'
 ): Promise<void> {
   if (!auth || !db) return;
   const fbUser = auth.currentUser;
@@ -315,7 +315,7 @@ export async function syncWalletToFirestore(
       walletId: uid,
       eventType,
       amountNx: Math.max(-10_000_000, Math.min(10_000_000, Math.round(amountNx))),
-      platformName: platformName.slice(0, 64) || 'NEXUS',
+      platformName: platformName.slice(0, 64) || 'NEXORA',
       referenceId: eventId,
       createdAt: serverTimestamp(),
     });

@@ -747,8 +747,8 @@ export function buildPgn(params: {
 }): string {
   const dateStr = (params.dateIso || new Date().toISOString()).slice(0, 10).replace(/-/g, '.');
   const headers = [
-    `[Event "${params.event || 'NEXUS — CHESS VOID'}"]`,
-    `[Site "NEXUS"]`,
+    `[Event "${params.event || 'NEXORA — CHESS VOID'}"]`,
+    `[Site "NEXORA"]`,
     `[Date "${dateStr}"]`,
     `[White "${params.whiteName.replace(/"/g, '')}"]`,
     `[Black "${params.blackName.replace(/"/g, '')}"]`,

@@ -69,7 +69,7 @@ function payloadToDetectedBoard(
  * Floating BRAWL Shell — mounted at `/floating-brawl` inside Android's transparent overlay WebView.
  * Runs the EXACT SAME `BrawlCompactPanel`, `brawlAnalysisEngine` (Stockfish 17.1 WASM + sharedCore),
  * 25 official bots (+ INFINIT), `brawlPreferences` (single sessionId + updatedAt), and continuous
- * 0.25s–15s response-time engine budget as internal NEXUS BRAWL.
+ * 0.25s–15s response-time engine budget as internal NEXORA BRAWL.
  */
 export function FloatingBrawlShell() {
   const settings = useBrawlSettings();

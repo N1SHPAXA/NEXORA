@@ -59,7 +59,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
 
     if (mode === 'recover') {
       if (!trimmedEmail || !recoveryCode.trim() || !password) {
-        setError('Enter your account email, NEXUS recovery code, and new password.');
+        setError('Enter your account email, NEXORA recovery code, and new password.');
         return;
       }
       authInFlightRef.current = true;
@@ -207,17 +207,17 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
             <div>
               <h2 className="font-display text-xl font-bold text-white">
                 {mode === 'login'
-                  ? 'Sign in to NEXUS'
+                  ? 'Sign in to NEXORA'
                   : mode === 'signup'
-                    ? 'Create NEXUS Account'
-                    : 'Recover NEXUS Account'}
+                    ? 'Create NEXORA Account'
+                    : 'Recover NEXORA Account'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
                 {mode === 'login'
                   ? 'Sign in across the Nepexo branch and track your shared NEX balance.'
                   : mode === 'signup'
                     ? 'First-time Nepexo branch logins receive 351 NEX once (0 extra on sibling platforms).'
-                    : 'Reset your local password with a NEXUS recovery key or Google email link.'}
+                    : 'Reset your local password with a NEXORA recovery key or Google email link.'}
               </p>
             </div>
           </div>
@@ -346,7 +346,7 @@ export function AuthModal({ initialMode = 'login', onClose, onSuccess }: Props) 
           {mode === 'recover' && (
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                NEXUS Recovery Code
+                NEXORA Recovery Code
               </label>
               <input
                 type="text"

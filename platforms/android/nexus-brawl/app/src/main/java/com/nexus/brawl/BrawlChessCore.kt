@@ -53,7 +53,7 @@ data class FenValidationResult(
 )
 
 /**
- * Pure Kotlin NEXUS Shared Chess Core + 25 Bot Catalog + FEN Legality Validator + Local Minimax Fallback.
+ * Pure Kotlin NEXORA Shared Chess Core + 25 Bot Catalog + FEN Legality Validator + Local Minimax Fallback.
  * Mirrors `shared/chessRules.ts`, `shared/chessBotCatalog.ts`, and `src/engine/fenValidator.ts`.
  */
 object BrawlChessCore {
@@ -152,7 +152,7 @@ object BrawlChessCore {
         BrawlBotInfo("bot_grandmaster_2760", "THE GRANDMASTER", 2760, "Solid"),
         BrawlBotInfo("bot_chronos_2950", "Chronos Engine", 2950, "Tactical"),
         BrawlBotInfo("bot_aegis_3120", "Aegis Sentinel", 3120, "Solid"),
-        BrawlBotInfo("bot_nexus_prime_3200", "NEXUS PRIME", 3200, "Hypermodern"),
+        BrawlBotInfo("bot_nexus_prime_3200", "NEXORA PRIME", 3200, "Hypermodern"),
         BrawlBotInfo("bot_void_king_3500", "THE VOID KING", 3500, "Omniscient"),
         BrawlBotInfo("bot_infinit", "∞ INFINIT", 0, "ULTIMATE", isInfinit = true)
     )

@@ -1,8 +1,8 @@
 {
   "name": "nexus-brawl-desktop",
   "version": "2.3.0",
-  "description": "NEXUS BRAWL — Independent System-Wide Floating Chess Assistant for Windows",
-  "author": "NEXUS",
+  "description": "NEXORA BRAWL — Independent System-Wide Floating Chess Assistant for Windows",
+  "author": "NEXORA",
   "license": "MIT",
   "main": "main.js",
   "scripts": {
@@ -19,7 +19,7 @@
   },
   "build": {
     "appId": "com.nexus.brawl.desktop",
-    "productName": "NEXUS BRAWL",
+    "productName": "NEXORA BRAWL",
     "asar": true,
     "asarUnpack": [
       "node_modules/stockfish/**"
@@ -68,11 +68,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "NEXUS BRAWL",
-      "artifactName": "NEXUS-BRAWL-Setup-${version}-x64.${ext}"
+      "shortcutName": "NEXORA BRAWL",
+      "artifactName": "NEXORA-BRAWL-Setup-${version}-x64.${ext}"
     },
     "portable": {
-      "artifactName": "NEXUS-BRAWL-Portable-${version}-x64.${ext}"
+      "artifactName": "NEXORA-BRAWL-Portable-${version}-x64.${ext}"
     }
   }
 }

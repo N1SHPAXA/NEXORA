@@ -197,7 +197,7 @@ final class PiPMoveCoordinator: NSObject, ObservableObject, AVPictureInPictureCo
             .font: UIFont.systemFont(ofSize: 13, weight: .bold),
             .foregroundColor: UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0),
         ]
-        ("NEXUS BRAWL · LIVE PiP" as NSString).draw(at: CGPoint(x: 20, y: 18), withAttributes: brandAttrs)
+        ("NEXORA BRAWL · LIVE PiP" as NSString).draw(at: CGPoint(x: 20, y: 18), withAttributes: brandAttrs)
 
         // Eval pill text
         let evalAttrs: [NSAttributedString.Key: Any] = [

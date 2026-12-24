@@ -137,7 +137,7 @@ export function classifyCustomPosition(st: ChessState): CustomPositionAnalysis {
     warnings,
     reason: isStandard
       ? 'Standard Legal Chess — compatible with Stockfish 17.1 and official chess rules.'
-      : 'Custom Experimental Mode — powered by NEXUS Experimental Rules & AI search.',
+      : 'Custom Experimental Mode — powered by NEXORA Experimental Rules & AI search.',
   };
 }
 

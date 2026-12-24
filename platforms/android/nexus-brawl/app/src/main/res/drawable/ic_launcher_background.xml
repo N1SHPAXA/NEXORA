@@ -5,35 +5,35 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Genuine NEXUS website NexusMark base card (#0D111F) -->
+    <!-- NEXORA deep obsidian background -->
     <path
         android:pathData="M0,0h108v108h-108z"
-        android:fillColor="#0D111F" />
-    <!-- Top-left blue radial corner glow matching NexusMark: circle_at_30%_20%, rgba(59,130,246,0.28) -->
+        android:fillColor="#05060C" />
+    <!-- Top-left electric blue atmospheric aura -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="32.4"
-                android:centerY="21.6"
-                android:gradientRadius="59.4"
+                android:centerX="26.0"
+                android:centerY="22.0"
+                android:gradientRadius="62.0"
                 android:type="radial">
-                <item android:color="#473B82F6" android:offset="0.0" />
-                <item android:color="#1F3B82F6" android:offset="0.48" />
-                <item android:color="#003B82F6" android:offset="1.0" />
+                <item android:color="#4438BDF8" android:offset="0.0" />
+                <item android:color="#1C38BDF8" android:offset="0.48" />
+                <item android:color="#0038BDF8" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Bottom-right violet radial corner glow matching NexusMark: circle_at_75%_80%, rgba(168,85,247,0.28) -->
+    <!-- Bottom-right royal violet atmospheric aura -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="81.0"
-                android:centerY="86.4"
-                android:gradientRadius="64.8"
+                android:centerX="82.0"
+                android:centerY="84.0"
+                android:gradientRadius="66.0"
                 android:type="radial">
-                <item android:color="#47A855F7" android:offset="0.0" />
-                <item android:color="#1FA855F7" android:offset="0.48" />
-                <item android:color="#00A855F7" android:offset="1.0" />
+                <item android:color="#4DA855F7" android:offset="0.0" />
+                <item android:color="#228B5CF6" android:offset="0.48" />
+                <item android:color="#008B5CF6" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

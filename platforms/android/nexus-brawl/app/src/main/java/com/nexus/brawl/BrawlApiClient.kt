@@ -70,7 +70,7 @@ class BrawlApiClient {
                 out.add(
                     BrawlBotInfo(
                         id = o.optString("id", "bot_strategist_1800"),
-                        name = o.optString("name", "NEXUS"),
+                        name = o.optString("name", "NEXORA"),
                         elo = o.optInt("rating", o.optInt("elo", 1800)),
                         style = o.optString("style", "Solid"),
                         tier = o.optString("tier", "Advanced"),

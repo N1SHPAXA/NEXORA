@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('nexusBrawlDesktop', {
   captureScreen: () => ipcRenderer.invoke('brawl:capture-screen'),
   getBridgeState: () => ipcRenderer.invoke('brawl:get-bridge-state'),
 
-  // Synchronous chess validator & grid-to-FEN converter from bundled NEXUS shared core
+  // Synchronous chess validator & grid-to-FEN converter from bundled NEXORA shared core
   validateFenSync: (fen) => {
     const res = sharedCore.validateChessPosition(typeof fen === 'string' ? fen : '');
     return {

@@ -537,7 +537,7 @@ function requireAuth(req: AuthedRequest, res: express.Response, next: express.Ne
   if (
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
     !req.headers.authorization &&
-    req.headers['x-requested-with'] !== 'NEXUS'
+    req.headers['x-requested-with'] !== 'NEXORA' && req.headers['x-requested-with'] !== 'NEXUS'
   ) {
     res.status(403).json({ error: 'Missing security header' });
     return;
@@ -575,7 +575,7 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
   }
   const modName = moderateText(username, 'strict');
   if (modName.flagged) {
-    res.status(400).json({ error: 'Username violates NEXUS community guidelines.' });
+    res.status(400).json({ error: 'Username violates NEXORA community guidelines.' });
     return;
   }
   if (password.length < 8 || password.length > 128) {
@@ -608,7 +608,7 @@ app.post('/api/auth/signup', rateLimit('auth_signup', 15, 60_000), (req, res) =>
          avatar_config, privacy_level, chat_filter, age_mode,
          branch_id, origin_platform, nepexo_first_login_claimed, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, 0, '{}', 'public', 'strict', '13plus', ?, ?, 1, ?)`
-    ).run(userId, username, email, pwHash, 'NEXUS Arcade Player & Creator', startingCredits, NEPEXO_BRANCH_ID, originPlatform, now);
+    ).run(userId, username, email, pwHash, 'NEXORA Player & Creator', startingCredits, NEPEXO_BRANCH_ID, originPlatform, now);
 
     if (firstLoginReward) {
       db.prepare(
@@ -739,7 +739,7 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
       .prepare('SELECT user_id FROM linked_firebase_identities WHERE project_id = ? AND firebase_uid = ? AND user_id != ?')
       .get(verifiedProjectId, fbUid, req.user.id);
     if (conflict) {
-      res.status(409).json({ error: 'This Google account is already linked to another NEXUS user.' });
+      res.status(409).json({ error: 'This Google account is already linked to another NEXORA user.' });
       return;
     }
     if (!req.user.firebase_uid && verifiedProjectId === firebasePublicConfig?.projectId) {
@@ -758,7 +758,7 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
     const userId = `usr_${crypto.randomUUID().slice(0, 12)}`;
     const baseName = sanitizeString(decoded.name || email.split('@')[0], 16)
       .replace(/[^a-zA-Z0-9_]/g, '_')
-      .replace(/^_+|_+$/g, '') || 'NexusPlayer';
+      .replace(/^_+|_+$/g, '') || 'NexoraPlayer';
     let candidateName = baseName.length >= 3 ? baseName : `Nx_${baseName}`;
     const nameTaken = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(candidateName.toLowerCase());
     if (nameTaken) {
@@ -783,7 +783,7 @@ app.post('/api/auth/firebase', rateLimit('auth_firebase', 20, 60_000), async (re
         candidateName,
         email,
         randomSecret,
-        'NEXUS Arcade Player & Creator',
+        'NEXORA Player & Creator',
         startingCredits,
         verifiedProjectId === firebasePublicConfig?.projectId ? fbUid : null,
         NEPEXO_BRANCH_ID,
@@ -917,7 +917,7 @@ app.patch('/api/auth/settings', requireAuth, rateLimit('settings', 20, 60_000), 
     }
     const modName = moderateText(candidate, 'strict');
     if (modName.flagged) {
-      res.status(400).json({ error: 'Username violates NEXUS guidelines.' });
+      res.status(400).json({ error: 'Username violates NEXORA guidelines.' });
       return;
     }
     const taken = db.prepare('SELECT id FROM users WHERE LOWER(username) = ? AND id != ?').get(candidate.toLowerCase(), user.id);
@@ -1150,7 +1150,7 @@ app.get('/api/games', (req: AuthedRequest, res) => {
     res.json({ games, recentIds });
   } catch (err) {
     console.error('Failed to query /api/games:', err);
-    res.status(500).json({ error: 'Unable to load the NEXUS game catalog.' });
+    res.status(500).json({ error: 'Unable to load the NEXORA game catalog.' });
   }
 });
 
@@ -2080,7 +2080,7 @@ app.post('/api/chess/brawl/dialogue', rateLimit('brawl_dialogue', 90, 60_000), a
     .join('\n');
 
   const prompt = [
-    `You are roleplaying a distinct chess persona inside NEXUS Engine DEATHBATTEL (an AI-vs-AI spectator chess arena).`,
+    `You are roleplaying a distinct chess persona inside NEXORA Engine DEATHBATTEL (an AI-vs-AI spectator chess arena).`,
     `Generate ONE completely fresh, unscripted in-character spoken remark right now.`,
     ``,
     `YOUR CHARACTER:`,
@@ -2216,7 +2216,7 @@ app.post('/api/chess/brawl/commentary', rateLimit('brawl_commentary', 60, 60_000
   }
 
   const prompt = [
-    `You are the live tournament chess commentator for NEXUS ENGINE DEATHBATTEL.`,
+    `You are the live tournament chess commentator for NEXORA ENGINE DEATHBATTEL.`,
     `Explain why this move matters based STRICTLY on verified Stockfish data.`,
     ``,
     `Match: ${whiteName} (White) vs ${blackName} (Black)`,
@@ -2606,7 +2606,7 @@ app.get('/api/chess/openings/stats', (req, res) => {
   });
 });
 
-// ---------------- NEXUS BRAWL ASSISTANT & ANDROID APK RELEASE ----------------
+// ---------------- NEXORA BRAWL ASSISTANT & ANDROID APK RELEASE ----------------
 
 app.get('/api/chess/brawl/bots', (_req, res) => {
   res.json({ bots: OFFICIAL_NEXUS_BOT_SPECS });
@@ -2778,8 +2778,8 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '1.404';
-const ANDROID_DEFAULT_VERSION_CODE = 274;
+const ANDROID_DEFAULT_VERSION = '1.404.01';
+const ANDROID_DEFAULT_VERSION_CODE = 277;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXUS';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 
@@ -2868,7 +2868,7 @@ function getLocalAndroidApkInfo(githubRepo: string): AndroidApkReleaseInfo | nul
     return {
       available: true,
       source: 'local',
-      appName: 'NEXUS',
+      appName: 'NEXORA',
       packageId: ANDROID_APP_ID,
       version: meta.version || verMatch?.[1] || ANDROID_DEFAULT_VERSION,
       versionCode: Number(meta.versionCode) || ANDROID_DEFAULT_VERSION_CODE,
@@ -2902,11 +2902,11 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
 
   const configuredUrl = getSafeConfiguredApkUrl();
   if (configuredUrl) {
-    const filename = path.basename(new URL(configuredUrl).pathname) || `NEXUS-${ANDROID_DEFAULT_VERSION}.apk`;
+    const filename = path.basename(new URL(configuredUrl).pathname) || `NEXORA-${ANDROID_DEFAULT_VERSION}.apk`;
     return {
       available: true,
       source: 'configured-url',
-      appName: 'NEXUS',
+      appName: 'NEXORA',
       packageId: ANDROID_APP_ID,
       version: filename.match(/(\d+\.\d+\.\d+)/)?.[1] || ANDROID_DEFAULT_VERSION,
       versionCode: ANDROID_DEFAULT_VERSION_CODE,
@@ -3014,7 +3014,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
         const candidate: AndroidApkReleaseInfo = {
           available: true,
           source: 'github-release',
-          appName: 'NEXUS',
+          appName: 'NEXORA',
           packageId: ANDROID_APP_ID,
           version,
           versionCode,
@@ -3049,11 +3049,11 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
   const unavailable: AndroidApkReleaseInfo = {
     available: false,
     source: 'none',
-    appName: 'NEXUS',
+    appName: 'NEXORA',
     packageId: ANDROID_APP_ID,
     version: ANDROID_DEFAULT_VERSION,
     versionCode: ANDROID_DEFAULT_VERSION_CODE,
-    filename: `NEXUS-${ANDROID_DEFAULT_VERSION}.apk`,
+    filename: `NEXORA-${ANDROID_DEFAULT_VERSION}.apk`,
     sizeBytes: 0,
     sha256: null,
     certSha256: null,
@@ -3066,7 +3066,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
     workflowUrl,
     githubRepo,
     localFilePath: null,
-    reason: 'The signed NEXUS Android release APK has not been published to GitHub Releases yet. Push these changes to GitHub, confirm your 4 signing secrets are added, and run the "Build & Publish NEXUS Android Release APK" workflow in Actions.',
+    reason: 'The signed NEXORA Android release APK has not been published to GitHub Releases yet. Push these changes to GitHub, confirm your 4 signing secrets are added, and run the "Build & Publish NEXORA Android Release APK" workflow in Actions.',
   };
   remoteApkCache = { key: cacheKey, fetchedAt: Date.now(), info: unavailable };
   return unavailable;
@@ -3089,7 +3089,7 @@ app.get('/api/brawl/download/nexus-brawl.apk', async (req, res) => {
   if (!info.available) {
     res.status(404).json({
       available: false,
-      error: info.reason || 'The signed NEXUS Android APK is not published yet.',
+      error: info.reason || 'The signed NEXORA Android APK is not published yet.',
       workflowUrl: info.workflowUrl,
       releaseUrl: info.releaseUrl,
     });
@@ -3165,7 +3165,7 @@ app.get('/api/brawl/download/nexus-brawl.apk', async (req, res) => {
 });
 
 app.all('/api/creator/*', (_req, res) => {
-  res.status(410).json({ error: 'NEXUS now exclusively hosts CHESS VOID.' });
+  res.status(410).json({ error: 'NEXORA now exclusively hosts CHESS VOID.' });
 });
 
 // ---------------- NEX WALLET & TRANSACTIONS ----------------
@@ -4083,7 +4083,7 @@ app.use('/api', (_req, res) => {
 });
 
 app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  console.error('NEXUS API error:', err);
+  console.error('NEXORA API error:', err);
   const message = err instanceof Error && err.message ? err.message : 'Internal server error.';
   res.status(500).json({ error: message });
 });
@@ -4158,7 +4158,7 @@ async function start() {
       if (fs.existsSync(distIndex)) {
         res.sendFile(distIndex);
       } else {
-        res.status(503).send('NEXUS frontend build (dist/index.html) not found. Run npm run build.');
+        res.status(503).send('NEXORA frontend build (dist/index.html) not found. Run npm run build.');
       }
     });
   };
@@ -4226,7 +4226,7 @@ async function start() {
   const PORT = cliPort || Number(process.env.PORT) || 3000;
   const HOST = cliHost || process.env.HOST || '0.0.0.0';
   server.listen(PORT, HOST, () => {
-    console.log(`NEXUS Arcade platform running at http://${HOST}:${PORT}`);
+    console.log(`NEXORA platform running at http://${HOST}:${PORT}`);
   });
 }
 

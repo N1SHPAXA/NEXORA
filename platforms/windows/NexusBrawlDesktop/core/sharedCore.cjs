@@ -733,7 +733,7 @@ var OFFICIAL_NEXUS_BOT_SPECS = [
   { id: "bot_grandmaster_2760", name: "THE GRANDMASTER", title: "GM", rating: 2760, tier: "Grandmaster", style: "Solid", skillLevel: 19, limitStrengthElo: 2760, moveTimeMs: 680, maxDepth: 15, blunderRate: 0, contempt: 10 },
   { id: "bot_chronos_2950", name: "Chronos Engine", title: "GM", rating: 2950, tier: "Grandmaster", style: "Tactical", skillLevel: 20, limitStrengthElo: 2950, moveTimeMs: 800, maxDepth: 16, blunderRate: 0, contempt: 15 },
   { id: "bot_aegis_3120", name: "Aegis Sentinel", title: "ELITE", rating: 3120, tier: "Elite", style: "Solid", skillLevel: 20, limitStrengthElo: 3120, moveTimeMs: 920, maxDepth: 17, blunderRate: 0, contempt: 15 },
-  { id: "bot_nexus_prime_3200", name: "NEXUS PRIME", title: "VOID", rating: 3200, tier: "Elite", style: "Hypermodern", skillLevel: 20, limitStrengthElo: 3200, moveTimeMs: 1100, maxDepth: 18, blunderRate: 0, contempt: 20 },
+  { id: "bot_nexus_prime_3200", name: "NEXORA PRIME", title: "VOID", rating: 3200, tier: "Elite", style: "Hypermodern", skillLevel: 20, limitStrengthElo: 3200, moveTimeMs: 1100, maxDepth: 18, blunderRate: 0, contempt: 20 },
   { id: "bot_void_king_3500", name: "THE VOID KING", title: "FINAL BOSS", rating: 3500, tier: "FINAL BOSS", style: "Omniscient", isFinalBoss: true, skillLevel: 20, limitStrengthElo: 3500, moveTimeMs: 1650, maxDepth: 22, blunderRate: 0, contempt: 25 },
   { id: "bot_infinit", name: "\u221E INFINIT", title: "ULTIMATE", rating: 0, tier: "ULTIMATE", style: "Omniscient", isInfinit: true, isUnrated: true, skillLevel: 20, limitStrengthElo: 3500, moveTimeMs: 3e3, maxDepth: 0, blunderRate: 0, contempt: 0 }
 ];

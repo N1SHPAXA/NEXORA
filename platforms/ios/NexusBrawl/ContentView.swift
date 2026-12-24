@@ -60,7 +60,7 @@ private struct BrawlCompanionSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("NEXUS BRAWL · iOS & iPadOS")
+                        Text("NEXORA BRAWL · iOS & iPadOS")
                             .font(.title3.bold())
                             .foregroundColor(.white)
                         Text("Compliant Cross-App & Safari Chess Engine")
@@ -193,7 +193,7 @@ private struct BrawlCompanionSettingsView: View {
 
                 // Server + Built-in Browser URLs
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("NEXUS Engine Server URL (Optional — works offline)")
+                    Text("NEXORA Engine Server URL (Optional — works offline)")
                         .font(.caption.bold())
                         .foregroundColor(Color(white: 0.7))
                     TextField("http://localhost:3000", text: $serverUrl)
@@ -424,7 +424,7 @@ private struct BrawlWebArenaView: UIViewRepresentable {
           }
 
           const orb = document.createElement("button");
-          orb.setAttribute("aria-label", "NEXUS BRAWL");
+          orb.setAttribute("aria-label", "NEXORA BRAWL");
           orb.style.cssText = "position:fixed;z-index:2147483647;width:56px;height:56px;border-radius:9999px;border:1.5px solid rgba(168,85,247,.75);background:radial-gradient(circle at 32% 28%,rgba(126,34,206,.78),rgba(20,10,40,.96) 62%,rgba(4,3,9,1));box-shadow:0 10px 26px rgba(0,0,0,.78),0 0 22px rgba(147,51,234,.5);color:#f5f3ff;display:flex;align-items:center;justify-content:center;touch-action:none;-webkit-user-select:none;padding:0;left:" + state.pos.x + "px;top:" + state.pos.y + "px;";
           orb.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M5.5 18.5V5.5L18.5 18.5V5.5" stroke="#f5f3ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 

@@ -72,7 +72,7 @@ export function ChessBoardView({
   captureFlashSquare = null,
   maxWidthClass = 'max-w-[560px]',
   boardContext = 'practice',
-  boardLabel = 'NEXUS Board',
+  boardLabel = 'NEXORA Board',
   brawlInternal = false,
   purpleSuggestionOverlay = null,
 }: Props) {

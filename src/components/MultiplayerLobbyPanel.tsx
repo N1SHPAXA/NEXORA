@@ -372,7 +372,7 @@ export function MultiplayerLobbyPanel({
           </div>
           {!user ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-              <span>Sign in to invite NEXUS friends directly, or share the room code above.</span>
+              <span>Sign in to invite NEXORA friends directly, or share the room code above.</span>
               <button
                 type="button"
                 onClick={onOpenAuth}
@@ -567,7 +567,7 @@ export function MultiplayerLobbyPanel({
                   activeTimePreset.untimed
                     ? 'No Time games are Casual'
                     : user
-                      ? 'Affects your NEXUS Chess Elo'
+                      ? 'Affects your NEXORA Chess Elo'
                       : 'Sign in to play Rated'
                 }
                 className={`rounded-lg px-3 py-1 text-xs font-bold border transition-colors ${
@@ -739,7 +739,7 @@ export function MultiplayerLobbyPanel({
                 <h3>Join by Code</h3>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Enter a 6-character NEXUS room code shared by a friend or host.
+                Enter a 6-character NEXORA room code shared by a friend or host.
               </p>
               <input
                 type="text"

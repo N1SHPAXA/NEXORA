@@ -226,7 +226,7 @@ export function NexusChess({
   const boardId = isCustomStart || effectiveExperimental ? 'nexus-custom-chess' : 'nexus-chess';
   const defaultBoardLabel = isCustomStart
     ? customSetupLabel || 'Custom Board Match'
-    : 'NEXUS Chess';
+    : 'NEXORA Chess';
   const startingFen = useMemo(() => stateToFen(parsedInitial), [parsedInitial]);
   const initialHadKings = useMemo(() => {
     const counts = countPieces(parsedInitial.board);
@@ -1458,7 +1458,7 @@ export function NexusChess({
       const activeBudget = sampleResponseBudget(aiControlRef.current.responseTime, () => 0.5);
       const activeDelayMs = Math.max(250, activeBudget.targetMs);
 
-      // Step 3: Select the appropriate piece internally on the live NEXUS chessboard
+      // Step 3: Select the appropriate piece internally on the live NEXORA chessboard
       if (selectionBeatMs > 0) {
         const fromSq = formatSquare(exactLegal.fr, exactLegal.fc);
         const toSq = formatSquare(exactLegal.tr, exactLegal.tc);
@@ -1480,7 +1480,7 @@ export function NexusChess({
         if (!stillAllowed()) return;
       }
 
-      // Step 4: Execute move through the actual NEXUS chessboard interface
+      // Step 4: Execute move through the actual NEXORA chessboard interface
       const latestBeforeCommit = stateRef.current;
       const commitAuthorized =
         latestBeforeCommit.turn === turnAtStart &&

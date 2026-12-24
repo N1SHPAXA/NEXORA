@@ -48,7 +48,7 @@ export async function apiRequest<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
-    'X-Requested-With': 'NEXUS',
+    'X-Requested-With': 'NEXORA',
     ...(options.headers as Record<string, string> | undefined),
   };
 
@@ -78,12 +78,12 @@ export async function apiRequest<T>(
     });
   } catch (err) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      throw new Error('Connection lost while contacting the NEXUS server.');
+      throw new Error('Connection lost while contacting the NEXORA server.');
     }
     throw new Error(
       err instanceof Error && err.message
         ? `Network error: ${err.message}`
-        : 'Network error: unable to reach the NEXUS server.'
+        : 'Network error: unable to reach the NEXORA server.'
     );
   }
 
@@ -103,7 +103,7 @@ export async function apiRequest<T>(
         const trimmedOk = rawText.trim();
         if (trimmedOk.startsWith('<')) {
           throw new Error(
-            `Unexpected HTML response from server for ${path}. Ensure the NEXUS backend server is serving /api routes.`
+            `Unexpected HTML response from server for ${path}. Ensure the NEXORA backend server is serving /api routes.`
           );
         }
         throw new Error(`Invalid JSON response from server (${res.status}).`);
@@ -130,7 +130,7 @@ export async function apiRequest<T>(
       throw new Error(`Request failed (${res.status}): ${trimmed.slice(0, 140)}`);
     }
     if (res.status === 404) {
-      throw new Error(`API route not found (${path} returned 404). Ensure the NEXUS backend server is running.`);
+      throw new Error(`API route not found (${path} returned 404). Ensure the NEXORA backend server is running.`);
     }
     throw new Error(`Request failed (${res.status})`);
   }

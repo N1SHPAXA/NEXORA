@@ -266,7 +266,7 @@ export function ChessModal({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="NEXUS Chess AI Challenge Modal"
+      aria-label="NEXORA Chess AI Challenge Modal"
     >
       <div className="animate-modal-enter relative w-full max-w-6xl max-h-[92vh] overflow-y-auto overscroll-contain rounded-3xl border border-violet-400/25 bg-[#070910] shadow-[0_32px_100px_-20px_rgba(124,58,237,0.65)]">
         {/* Top Ambient Rim */}
@@ -297,7 +297,7 @@ export function ChessModal({
             )}
             <div className="min-w-0">
               <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-violet-300">
-                NEXUS CHESS VOID · AI CHALLENGE INTERFACE
+                NEXORA CHESS VOID · AI CHALLENGE INTERFACE
               </div>
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-white truncate">
                 {section === 'infinit'

@@ -82,7 +82,7 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "1.404"
+    private var appVersionLabel: String = "1.404.01"
 
     companion object {
         const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
@@ -413,8 +413,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "1.404"
-        }.getOrDefault("1.404")
+            pkgInfo.versionName ?: "1.404.01"
+        }.getOrDefault("1.404.01")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {
@@ -480,7 +480,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // 100% full-screen exact NEXUS website (no native header clutter)
+        // 100% full-screen exact NEXORA website (no native header clutter)
         webContainer = buildWebContainer(dp)
         // Optional native Floating Orb & update settings (hidden unless opened on demand)
         orbScrollContainer = buildOrbControlContainer(dp, saved.serverUrl, saved.screenVisionConsentAccepted, bots.size)
@@ -504,7 +504,7 @@ class MainActivity : AppCompatActivity() {
                 if (::webView.isInitialized && isActiveMatchRoute(webView.url)) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Leave active match?")
-                        .setMessage("You are currently in a NEXUS match screen. Are you sure you want to exit the app?")
+                        .setMessage("You are currently in a NEXORA match screen. Are you sure you want to exit the app?")
                         .setPositiveButton("Exit") { _, _ -> finish() }
                         .setNegativeButton("Stay", null)
                         .show()
@@ -922,7 +922,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         isPageInErrorState = true
                         offlineReasonText.text =
-                            "Could not reach NEXUS (${error?.description ?: "offline"}). We'll reconnect automatically when you're back online."
+                            "Could not reach NEXORA (${error?.description ?: "offline"}). We'll reconnect automatically when you're back online."
                         offlineCard.visibility = View.VISIBLE
                     }
                 }
@@ -942,7 +942,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         isPageInErrorState = true
                         offlineReasonText.text =
-                            "NEXUS server returned HTTP $code. Tap Retry Connection to try again."
+                            "NEXORA server returned HTTP $code. Tap Retry Connection to try again."
                         offlineCard.visibility = View.VISIBLE
                     }
                 }
@@ -1020,7 +1020,7 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             addView(TextView(context).apply {
-                text = "NEXUS Offline"
+                text = "NEXORA Offline"
                 textSize = 20f
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 setTextColor(Color.WHITE)
@@ -1059,7 +1059,7 @@ class MainActivity : AppCompatActivity() {
             setPadding((18 * dp).toInt(), (18 * dp).toInt(), (18 * dp).toInt(), (28 * dp).toInt())
         }
 
-        col.addView(styledButton("← Back to NEXUS", Color.rgb(20, 24, 52)) {
+        col.addView(styledButton("← Back to NEXORA", Color.rgb(20, 24, 52)) {
             showOrbSettings(false)
         })
 
@@ -1071,7 +1071,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, (16 * dp).toInt(), 0, 0)
         })
         col.addView(TextView(this).apply {
-            text = "$botCount NEXUS Bots · Offline Stockfish 17.1 WASM · v$appVersionLabel"
+            text = "$botCount NEXORA Bots · Offline Stockfish 17.1 WASM · v$appVersionLabel"
             textSize = 12f
             setTextColor(Color.rgb(125, 211, 252))
             setPadding(0, (4 * dp).toInt(), 0, (14 * dp).toInt())
@@ -1105,7 +1105,7 @@ class MainActivity : AppCompatActivity() {
 
         col.addView(styledButton("1. Allow Display Over Other Apps", Color.rgb(30, 41, 59)) {
             if (!Settings.canDrawOverlays(this)) {
-                statusText.text = "Opening Android settings: enable 'Allow display over other apps' for NEXUS."
+                statusText.text = "Opening Android settings: enable 'Allow display over other apps' for NEXORA."
                 startActivityOrLaunchOverlay()
             } else {
                 updateStatusLabel()
@@ -1359,7 +1359,7 @@ class MainActivity : AppCompatActivity() {
             AlertDialog.Builder(this)
                 .setTitle("Allow Display Over Other Apps")
                 .setMessage(
-                    "To keep the NEXUS Floating Logo visible on your home screen and over other apps, please enable \"Allow display over other apps\" for NEXUS."
+                    "To keep the NEXORA Floating Logo visible on your home screen and over other apps, please enable \"Allow display over other apps\" for NEXORA."
                 )
                 .setPositiveButton("Open Settings") { _, _ -> startActivityOrLaunchOverlay() }
                 .setNegativeButton("Cancel", null)
@@ -1413,7 +1413,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { startService(stopIntent) }
         }
         if (::statusText.isInitialized) {
-            statusText.text = "NEXUS Floating Logo disabled and removed everywhere."
+            statusText.text = "NEXORA Floating Logo disabled and removed everywhere."
         }
         notifyWebNativeStatus()
     }

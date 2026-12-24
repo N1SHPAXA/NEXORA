@@ -59,7 +59,7 @@ export function NexusLandingView({
 
   return (
     <div className="animate-panel-enter space-y-12 pb-8">
-      {/* Primary NEXUS Multi-Gaming Universe Hero — Zero chess elements */}
+      {/* Primary NEXORA Multi-Gaming Universe Hero — Zero chess elements */}
       <section
         ref={heroRef}
         onPointerMove={handlePointerMove}
@@ -76,7 +76,7 @@ export function NexusLandingView({
         >
           <img
             src={nexusHeroImg}
-            alt="NEXUS Multi-Gaming Core"
+            alt="NEXORA Multi-Gaming Core"
             className="h-full w-full object-cover opacity-55"
           />
         </div>
@@ -104,13 +104,13 @@ export function NexusLandingView({
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-              NEXUS is a next-generation multi-gaming platform engineered for players who demand zero clutter, instant competition, persistent identity, and deep mastery across every arena we build.
+              NEXORA is a next-generation multi-gaming platform engineered for players who demand zero clutter, instant competition, persistent identity, and deep mastery across every arena we build.
             </p>
 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-300">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4 text-cyan-400" />
-                Unified NEXUS Identity
+                Unified NEXORA Identity
               </span>
               <span className="text-white/20">·</span>
               <span className="inline-flex items-center gap-1.5">
@@ -146,7 +146,7 @@ export function NexusLandingView({
                   className="inline-flex items-center gap-2 rounded-xl border border-violet-300/40 bg-[#101320]/90 hover:border-cyan-400/60 hover:bg-[#171C30] px-5 py-3.5 text-sm font-bold text-white whitespace-nowrap"
                 >
                   <Download className="h-4 w-4 text-violet-300" />
-                  <span>Download NEXUS for Android</span>
+                  <span>Download NEXORA for Android</span>
                 </button>
               )}
 
@@ -158,7 +158,7 @@ export function NexusLandingView({
                   className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-[#101320]/90 hover:border-cyan-400/50 hover:bg-[#171C30] px-5 py-3.5 text-sm font-bold text-white whitespace-nowrap"
                 >
                   <UserPlus className="h-4 w-4 text-cyan-300" />
-                  <span>Create NEXUS Account</span>
+                  <span>Create NEXORA Account</span>
                 </button>
               )}
             </div>
@@ -217,7 +217,7 @@ export function NexusLandingView({
               <>
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-widest text-cyan-300">
-                    NEXUS Passport
+                    NEXORA Passport
                   </div>
                   <h2 className="font-display text-xl font-bold text-white">
                     Join the Platform

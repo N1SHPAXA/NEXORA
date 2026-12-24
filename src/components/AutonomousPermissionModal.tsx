@@ -73,7 +73,7 @@ export function AutonomousPermissionModal() {
                 May I take over the board?
               </h2>
               <p className="text-[11px] text-slate-400">
-                {ctrl.pendingPromptBoardLabel || 'NEXUS Board'} · Autonomous System Control
+                {ctrl.pendingPromptBoardLabel || 'NEXORA Board'} · Autonomous System Control
               </p>
             </div>
           </div>

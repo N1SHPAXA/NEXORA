@@ -274,7 +274,7 @@ export function BrawlCompactPanel({
       ref={panelRef}
       data-brawl-panel="true"
       data-brawl-internal="true"
-      aria-label="NEXUS BRAWL"
+      aria-label="NEXORA BRAWL"
       style={
         embeddedOverlayMode
           ? { width: '100%' }
@@ -575,7 +575,7 @@ export function BrawlCompactPanel({
           </div>
         </section>
 
-        {/* PURPLE BOX 3: BOT SWITCHING (ALL 25 OFFICIAL NEXUS BOTS + ∞ INFINIT) */}
+        {/* PURPLE BOX 3: BOT SWITCHING (ALL 25 OFFICIAL NEXORA BOTS + ∞ INFINIT) */}
         <section className="rounded-xl border border-purple-400/28 bg-[linear-gradient(160deg,rgba(22,14,44,0.62)_0%,rgba(9,8,18,0.94)_100%)] p-2.5 shadow-[inset_0_1px_0_rgba(233,213,255,0.1)]">
           <div className="mb-1.5 flex items-center justify-between px-0.5">
             <span className="text-[11px] font-bold tracking-wide text-purple-100">Bot Engine</span>

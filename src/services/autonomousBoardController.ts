@@ -289,7 +289,7 @@ export function respondToControlPermission(
   selectedSide: ControlledSide | null = null
 ): AutonomousBoardSnapshot {
   const targetBoardId = state.pendingPromptBoardId || state.activeBoardId || 'nexus-chess';
-  const targetBoardLabel = state.pendingPromptBoardLabel || state.activeBoardLabel || 'NEXUS Board';
+  const targetBoardLabel = state.pendingPromptBoardLabel || state.activeBoardLabel || 'NEXORA Board';
 
   if (decision === 'grant') {
     if (selectedSide !== 'white' && selectedSide !== 'black' && selectedSide !== 'both') {
@@ -361,14 +361,14 @@ export function resumeAutonomousControl(boardId: string, boardLabel?: string): b
     state.controlledSide === null ||
     state.activeBoardId !== boardId
   ) {
-    requestBoardControl(boardId, boardLabel || 'NEXUS Board');
+    requestBoardControl(boardId, boardLabel || 'NEXORA Board');
     return false;
   }
   invokeCleanupForOtherBoards(boardId);
   setState({
     controlState: 'SYSTEM_CONTROL',
     activeBoardId: boardId,
-    activeBoardLabel: boardLabel || state.activeBoardLabel || 'NEXUS Board',
+    activeBoardLabel: boardLabel || state.activeBoardLabel || 'NEXORA Board',
     activityStatus: `Resumed ${formatControlledSideLabel(state.controlledSide)} on ${boardLabel || state.activeBoardLabel || 'board'}`,
     generation: state.generation + 1,
   });

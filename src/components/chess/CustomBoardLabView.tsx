@@ -717,7 +717,7 @@ export function CustomBoardLabView({ isAuthed, initialFen, onLaunchCustomMatch }
         if (res.position) {
           setSavedPositions((prev) => [res.position, ...prev]);
         }
-        pushToast('Custom board saved to your NEXUS profile.', 'success');
+        pushToast('Custom board saved to your NEXORA profile.', 'success');
       } else {
         const now = new Date().toISOString();
         const localRec: CustomPositionRecord = {

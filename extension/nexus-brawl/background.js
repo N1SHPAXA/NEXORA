@@ -23,7 +23,7 @@ const OFFICIAL_BOTS_FALLBACK = [
   { id: 'bot_grandmaster_2760', name: 'THE GRANDMASTER', rating: 2760, tier: 'Grandmaster', style: 'Solid' },
   { id: 'bot_chronos_2950', name: 'Chronos Engine', rating: 2950, tier: 'Grandmaster', style: 'Tactical' },
   { id: 'bot_aegis_3120', name: 'Aegis Sentinel', rating: 3120, tier: 'Elite', style: 'Solid' },
-  { id: 'bot_nexus_prime_3200', name: 'NEXUS PRIME', rating: 3200, tier: 'Elite', style: 'Hypermodern' },
+  { id: 'bot_nexus_prime_3200', name: 'NEXORA PRIME', rating: 3200, tier: 'Elite', style: 'Hypermodern' },
   { id: 'bot_void_king_3500', name: 'THE VOID KING', rating: 3500, tier: 'FINAL BOSS', style: 'Omniscient' },
   { id: 'bot_infinit', name: '∞ INFINIT', rating: 0, tier: 'ULTIMATE', style: 'Omniscient', isInfinit: true, isUnrated: true },
 ];
@@ -146,7 +146,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse({ ok: true, data });
       } catch (err) {
         clearTimeout(timeoutId);
-        sendResponse({ ok: false, error: err && err.message ? err.message : 'NEXUS server unreachable' });
+        sendResponse({ ok: false, error: err && err.message ? err.message : 'NEXORA server unreachable' });
       }
     });
     return true;
