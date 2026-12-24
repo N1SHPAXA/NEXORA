@@ -841,7 +841,8 @@ class BrawlOverlayService : Service() {
         fun evaluatePositionNative(fen: String, botId: String, personality: String): String {
             return runCatching {
                 val valRes = BrawlChessCore.validateFen(fen)
-                if (!valRes.valid || valRes.fen == null) {
+                val validatedFen = valRes.fen
+                if (!valRes.valid || validatedFen == null) {
                     val msg = "Invalid FEN passed to engine: ${valRes.reason}"
                     Log.w(TAG, msg)
                     BrawlScanDiagnostics.update {
@@ -860,9 +861,9 @@ class BrawlOverlayService : Service() {
                 val bot = bots.firstOrNull { it.id == botId }
                     ?: BrawlChessCore.DEFAULT_BOTS.firstOrNull { it.id == "bot_strategist_1800" }
                     ?: bots.first()
-                val raw = BrawlChessCore.evaluateLocally(valRes.fen, bot, personality.ifBlank { "balanced" })
+                val raw = BrawlChessCore.evaluateLocally(validatedFen, bot, personality.ifBlank { "balanced" })
                     ?: return@runCatching ""
-                val enriched = BrawlChessCore.enrichSuggestion(valRes.fen, raw, bot)
+                val enriched = BrawlChessCore.enrichSuggestion(validatedFen, raw, bot)
                 BrawlScanDiagnostics.update {
                     it.copy(
                         engineAnalysisStatus = "Completed (android-kotlin-local, depth=${enriched.depth})",

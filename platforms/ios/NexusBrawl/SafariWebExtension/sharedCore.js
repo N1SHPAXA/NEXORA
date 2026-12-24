@@ -613,8 +613,8 @@ var NexusBrawlSharedCore = (() => {
   function buildPgn(params) {
     const dateStr = (params.dateIso || (/* @__PURE__ */ new Date()).toISOString()).slice(0, 10).replace(/-/g, ".");
     const headers = [
-      `[Event "${params.event || "NEXUS \u2014 CHESS VOID"}"]`,
-      `[Site "NEXUS"]`,
+      `[Event "${params.event || "NEXORA \u2014 CHESS VOID"}"]`,
+      `[Site "NEXORA"]`,
       `[Date "${dateStr}"]`,
       `[White "${params.whiteName.replace(/"/g, "")}"]`,
       `[Black "${params.blackName.replace(/"/g, "")}"]`,
