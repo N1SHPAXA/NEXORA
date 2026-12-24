@@ -482,9 +482,10 @@ object BrawlBoardVision {
         // Assign piece silhouettes and disambiguate King vs Queen/Rook among real detected candidates
         // so themes where a Queen has larger pixel mass than a King still yield a valid legal FEN.
         val (wKingCandidates, bKingCandidates) = pickKingCandidates(occupied, orientation)
-        var chosenWKing = wKingCandidates.firstOrNull()
-        var chosenBKing = bKingCandidates.firstOrNull { bk ->
-            chosenWKing == null || abs(chosenWKing.r - bk.r) > 1 || abs(chosenWKing.c - bk.c) > 1
+        val initialWKing = wKingCandidates.firstOrNull()
+        var chosenWKing: OccupiedSquare? = initialWKing
+        var chosenBKing: OccupiedSquare? = bKingCandidates.firstOrNull { bk ->
+            initialWKing == null || abs(initialWKing.r - bk.r) > 1 || abs(initialWKing.c - bk.c) > 1
         } ?: bKingCandidates.firstOrNull()
 
         var bestGrid = Array(8) { CharArray(8) { '.' } }
