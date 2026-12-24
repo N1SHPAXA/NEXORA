@@ -21,9 +21,10 @@ const PROMO_NAMES: Record<PromoType, string> = {
   n: 'Knight',
 };
 
-export function formatBrawlPieceName(piece: PieceType | null | undefined): string {
+export function formatBrawlPieceName(piece: string | null | undefined): string {
   if (!piece) return 'Piece';
-  return PIECE_NAMES[piece] || 'Piece';
+  const key = piece.trim().toLowerCase() as PieceType;
+  return PIECE_NAMES[key] || 'Piece';
 }
 
 interface BrawlPurpleBoxProps {

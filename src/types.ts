@@ -252,5 +252,6 @@ export type AppView =
   | 'friends'
   | 'wallet'
   | 'profile'
-  | 'download';
+  | 'download'
+  | 'brawl-boom';
 

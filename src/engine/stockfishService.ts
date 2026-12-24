@@ -923,7 +923,7 @@ class StockfishService {
           throw new Error('Offline — using local Stockfish 17.1 WASM');
         }
         const isAndroidWebView =
-          typeof navigator !== 'undefined' && /NexusAndroidApp\/|NexusFloatingBrawl\//i.test(navigator.userAgent);
+          typeof navigator !== 'undefined' && /(Nexora|Nexus)(AndroidApp|FloatingBrawl)\//i.test(navigator.userAgent);
         const connectTimer = isAndroidWebView
           ? window.setTimeout(() => controller.abort(), 1800)
           : null;

@@ -456,8 +456,8 @@ export function FloatingBrawlShell() {
     }
   }, []);
 
-  const handleNativeHeaderDrag = useCallback((dragPhase: 'start' | 'move' | 'end', rawX: number, rawY: number) => {
-    getNexusFloatingBridge()?.onHeaderDrag?.(dragPhase, rawX, rawY);
+  const handleNativeHeaderDrag = useCallback((dragPhase: 'start' | 'move' | 'end', deltaX: number, deltaY: number) => {
+    getNexusFloatingBridge()?.onHeaderDrag?.(dragPhase, deltaX, deltaY);
   }, []);
 
   const lifecycleState = resolveBrawlLifecycleState({

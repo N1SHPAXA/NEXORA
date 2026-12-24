@@ -646,7 +646,7 @@ class BrawlAnalysisEngine {
     // Route ∞ INFINIT to multithreaded server Big-NNUE core when online (fallback to local WASM if unavailable)
     const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
     const isAndroidWebView =
-      typeof navigator !== 'undefined' && /NexusAndroidApp\/|NexusFloatingBrawl\//i.test(navigator.userAgent);
+      typeof navigator !== 'undefined' && /(Nexora|Nexus)(AndroidApp|FloatingBrawl)\//i.test(navigator.userAgent);
     if (isInfinitBot(bot) && !params.eloOverride && isOnline) {
       const ctrl = new AbortController();
       this.serverAbort = ctrl;

@@ -18,6 +18,7 @@ import {
   User as UserIcon,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, isFirebaseConfigured } from './firebase';
@@ -56,6 +57,7 @@ import { ProfileSettingsView } from './components/ProfileSettingsView';
 import { AuthModal, type AuthRewardInfo } from './components/AuthModal';
 import { ToastProvider, useToast } from './components/ToastContext';
 import { BrawlAssistantHost } from './components/brawl/BrawlAssistantHost';
+import { BrawlBoomView } from './components/brawl/BrawlBoomView';
 import { BrawlMark } from './components/brawl/BrawlLogo';
 import { FloatingBrawlShell } from './components/brawl/FloatingBrawlShell';
 import { AutonomousPermissionModal } from './components/AutonomousPermissionModal';
@@ -89,6 +91,7 @@ const PATH_TO_VIEW: Record<string, AppView> = {
   '/profile': 'profile',
   '/download': 'download',
   '/android': 'download',
+  '/brawl-boom': 'brawl-boom',
 };
 
 const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
@@ -109,6 +112,7 @@ const VIEW_TO_PATH: Record<Exclude<AppView, 'play'>, string> = {
   wallet: '/wallet',
   profile: '/profile',
   download: '/download',
+  'brawl-boom': '/brawl-boom',
 };
 
 const CHESS_WORLD_VIEWS = new Set<AppView>([
@@ -692,6 +696,7 @@ function NexusChessVoidApp() {
 
   const nexusNavItems: NavItem[] = [
     { id: 'home', label: 'NEXORA Home', icon: Home },
+    { id: 'brawl-boom', label: 'BRAWL BOOM', icon: Zap },
     { id: 'friends', label: 'Friends', icon: Users, count: incomingFriendCount },
   ];
 
@@ -1016,6 +1021,15 @@ function NexusChessVoidApp() {
           <AndroidDownloadView
             onBackHome={() => navigate('home')}
             onEnterChessWorld={() => navigate('chess-home')}
+          />
+        )}
+
+        {view === 'brawl-boom' && (
+          <BrawlBoomView
+            onBack={() => navigate(previousView === 'brawl-boom' ? 'home' : previousView)}
+            onOpenDownload={() => navigate('download')}
+            onOpenEngineBrawl={() => navigate('engine-brawl')}
+            onNotify={(message, tone) => pushToast(message, tone)}
           />
         )}
 

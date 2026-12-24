@@ -142,6 +142,28 @@ class BrawlOverlayService : Service() {
             return svc.mediaProjection != null && svc.virtualDisplay != null
         }
 
+        fun getLiveSnapshotJson(): JSONObject {
+            val svc = instance
+            return JSONObject().apply {
+                put("serviceRunning", isServiceRunning)
+                put("bubbleVisible", isBubbleVisible)
+                put("hasMediaProjection", svc?.let { it.mediaProjection != null && it.virtualDisplay != null } ?: false)
+                put("scanning", svc?.state?.scanning ?: false)
+                put("active", svc?.state?.active ?: false)
+                val board = svc?.activeBoard
+                put("boardDetected", board != null)
+                put("boardConfidence", board?.confidence ?: 0)
+                put("detectedTurn", board?.turn?.toString() ?: "")
+                put("suggestedMoveSan", svc?.activeOverlaySan ?: "")
+                put("suggestedPiece", svc?.activeOverlayPiece ?: "")
+                put("evalLabel", svc?.activeOverlayEval ?: "")
+                val reason = runCatching {
+                    svc?.lastBoardPayloadJson?.let { JSONObject(it).optString("reason", "") } ?: ""
+                }.getOrDefault("")
+                put("lastReason", reason)
+            }
+        }
+
         fun reportStageStatus(scanning: Boolean, hasPermission: Boolean, reason: String) {
             val svc = instance ?: return
             svc.mainHandler.post {
@@ -245,6 +267,7 @@ class BrawlOverlayService : Service() {
                         put("reason", "Screen capture permission ended. Tap Scan to resume.")
                     }
                 )
+                onStateSynced?.invoke()
             }
         }
     }
@@ -1278,6 +1301,7 @@ class BrawlOverlayService : Service() {
         lastStageReported = ""
         updateNotification()
         notifyFloatingWebStateSync()
+        onStateSynced?.invoke()
         if (!scanTimerRunning) {
             scanTimerRunning = true
             mainHandler.post(scanRunnable)
@@ -1324,6 +1348,7 @@ class BrawlOverlayService : Service() {
         }.toString()
         notifyFloatingWebStateSync()
         pushBoardResultToWeb(JSONObject(lastBoardPayloadJson))
+        onStateSynced?.invoke()
     }
 
     private fun setupMediaProjection(resultCode: Int, data: Intent): Boolean {
@@ -2026,7 +2051,7 @@ class BrawlOverlayService : Service() {
                 mediaPlaybackRequiresUserGesture = true
                 textZoom = 100
                 val baseUa = userAgentString ?: ""
-                if (!baseUa.contains("NexusFloatingBrawl/")) {
+                if (!baseUa.contains("NexoraFloatingBrawl/") && !baseUa.contains("NexusFloatingBrawl/")) {
                     userAgentString = "$baseUa NexoraFloatingBrawl/1.404.01".trim()
                 }
             }
@@ -2722,16 +2747,29 @@ class BrawlOverlayService : Service() {
             val toggleScanPi = PendingIntent.getService(
                 this, 5, toggleScanIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val hasProjection = mediaProjection != null && virtualDisplay != null
             builder
-                .setContentTitle("NEXORA BRAWL Active")
-                .setContentText(if (state.scanning) "Live scan active · Tap to open BRAWL" else "Floating BRAWL ready · Tap Scan to start")
+                .setContentTitle(
+                    when {
+                        state.scanning && hasProjection -> "NEXORA BRAWL · Screen Capture Active"
+                        hasProjection -> "NEXORA BRAWL · Capture Ready"
+                        else -> "NEXORA BRAWL Active"
+                    }
+                )
+                .setContentText(
+                    when {
+                        state.scanning && hasProjection -> "Analyzing visible board on-device · Tap Pause or Disable anytime"
+                        hasProjection -> "Floating BRAWL ready · Tap Scan Now to analyze"
+                        else -> "Floating BRAWL ready · Tap Scan Now to allow capture"
+                    }
+                )
                 .addAction(
                     if (state.scanning) android.R.drawable.ic_media_pause else android.R.drawable.ic_menu_search,
                     if (state.scanning) "Pause Scan" else "Scan Now",
                     toggleScanPi
                 )
                 .addAction(android.R.drawable.ic_menu_compass, "Open", openPanelPi)
-                .addAction(android.R.drawable.ic_delete, "Disable", disablePi)
+                .addAction(android.R.drawable.ic_delete, "Stop", disablePi)
         }
         return builder.build()
     }

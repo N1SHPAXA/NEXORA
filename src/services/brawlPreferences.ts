@@ -26,13 +26,39 @@ interface NativeBrawlSyncBridge {
   enableFloatingLogo?: () => void;
   disableFloatingLogo?: () => void;
   getFloatingLogoStatus?: () => string;
+  openOverlayPermissionSettings?: () => void;
+  openBatteryOptimizationSettings?: () => void;
+  requestNotificationPermission?: () => void;
+  openAppNotificationSettings?: () => void;
+  requestScreenCapturePermission?: () => void;
+  activateBrawlBoom?: () => void;
+  stopBrawlBoom?: () => void;
+  toggleBrawlBoomScan?: () => void;
+  minimizeToBackground?: () => void;
 }
 
 export interface NativeFloatingLogoStatus {
   enabled: boolean;
   tempHidden: boolean;
   hasOverlayPermission: boolean;
+  hasNotificationPermission?: boolean;
+  notificationRequired?: boolean;
+  notificationDeniedPermanently?: boolean;
+  batteryUnrestricted?: boolean;
+  androidSdkInt?: number;
   serviceRunning: boolean;
+  bubbleVisible?: boolean;
+  hasMediaProjection?: boolean;
+  scanning?: boolean;
+  active?: boolean;
+  boardDetected?: boolean;
+  boardConfidence?: number;
+  detectedTurn?: string;
+  suggestedMoveSan?: string;
+  suggestedPiece?: string;
+  evalLabel?: string;
+  lastReason?: string;
+  version?: string;
 }
 
 export function isFloatingOverlayRoute(): boolean {
@@ -46,6 +72,11 @@ function getNativeSyncBridge(): NativeBrawlSyncBridge | null {
   return bridge || null;
 }
 
+export function hasNativeAndroidBridge(): boolean {
+  const bridge = getNativeSyncBridge();
+  return Boolean(bridge && typeof bridge.getFloatingLogoStatus === 'function');
+}
+
 export function getNativeFloatingLogoStatus(): NativeFloatingLogoStatus | null {
   const bridge = getNativeSyncBridge();
   if (!bridge || typeof bridge.getFloatingLogoStatus !== 'function') return null;
@@ -57,7 +88,36 @@ export function getNativeFloatingLogoStatus(): NativeFloatingLogoStatus | null {
       enabled: Boolean(parsed.enabled),
       tempHidden: Boolean(parsed.tempHidden),
       hasOverlayPermission: Boolean(parsed.hasOverlayPermission),
+      hasNotificationPermission:
+        typeof parsed.hasNotificationPermission === 'boolean'
+          ? parsed.hasNotificationPermission
+          : undefined,
+      notificationRequired:
+        typeof parsed.notificationRequired === 'boolean' ? parsed.notificationRequired : undefined,
+      notificationDeniedPermanently:
+        typeof parsed.notificationDeniedPermanently === 'boolean'
+          ? parsed.notificationDeniedPermanently
+          : undefined,
+      batteryUnrestricted:
+        typeof parsed.batteryUnrestricted === 'boolean' ? parsed.batteryUnrestricted : undefined,
+      androidSdkInt:
+        typeof parsed.androidSdkInt === 'number' ? parsed.androidSdkInt : undefined,
       serviceRunning: Boolean(parsed.serviceRunning),
+      bubbleVisible: typeof parsed.bubbleVisible === 'boolean' ? parsed.bubbleVisible : undefined,
+      hasMediaProjection:
+        typeof parsed.hasMediaProjection === 'boolean' ? parsed.hasMediaProjection : undefined,
+      scanning: typeof parsed.scanning === 'boolean' ? parsed.scanning : undefined,
+      active: typeof parsed.active === 'boolean' ? parsed.active : undefined,
+      boardDetected: typeof parsed.boardDetected === 'boolean' ? parsed.boardDetected : undefined,
+      boardConfidence:
+        typeof parsed.boardConfidence === 'number' ? parsed.boardConfidence : undefined,
+      detectedTurn: typeof parsed.detectedTurn === 'string' ? parsed.detectedTurn : undefined,
+      suggestedMoveSan:
+        typeof parsed.suggestedMoveSan === 'string' ? parsed.suggestedMoveSan : undefined,
+      suggestedPiece: typeof parsed.suggestedPiece === 'string' ? parsed.suggestedPiece : undefined,
+      evalLabel: typeof parsed.evalLabel === 'string' ? parsed.evalLabel : undefined,
+      lastReason: typeof parsed.lastReason === 'string' ? parsed.lastReason : undefined,
+      version: typeof parsed.version === 'string' ? parsed.version : undefined,
     };
   } catch {
     return null;
@@ -86,6 +146,119 @@ export function disableNativeFloatingLogo(): boolean {
   if (!bridge || typeof bridge.disableFloatingLogo !== 'function') return false;
   try {
     bridge.disableFloatingLogo();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeOverlaySettings(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.openOverlayPermissionSettings !== 'function') return false;
+  try {
+    bridge.openOverlayPermissionSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeBatterySettings(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.openBatteryOptimizationSettings !== 'function') return false;
+  try {
+    bridge.openBatteryOptimizationSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function requestNativeNotificationPermission(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.requestNotificationPermission !== 'function') return false;
+  try {
+    bridge.requestNotificationPermission();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeNotificationSettings(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.openAppNotificationSettings !== 'function') return false;
+  try {
+    bridge.openAppNotificationSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function requestNativeScreenCapture(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.requestScreenCapturePermission !== 'function') return false;
+  try {
+    bridge.requestScreenCapturePermission();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function activateNativeBrawlBoom(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge) return false;
+  try {
+    if (typeof bridge.activateBrawlBoom === 'function') {
+      bridge.activateBrawlBoom();
+      return true;
+    }
+    if (typeof bridge.enableFloatingLogo === 'function') {
+      bridge.enableFloatingLogo();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function stopNativeBrawlBoom(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge) return false;
+  try {
+    if (typeof bridge.stopBrawlBoom === 'function') {
+      bridge.stopBrawlBoom();
+      return true;
+    }
+    if (typeof bridge.disableFloatingLogo === 'function') {
+      bridge.disableFloatingLogo();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function toggleNativeBrawlBoomScan(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.toggleBrawlBoomScan !== 'function') return false;
+  try {
+    bridge.toggleBrawlBoomScan();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function minimizeAndroidApp(): boolean {
+  const bridge = getNativeSyncBridge();
+  if (!bridge || typeof bridge.minimizeToBackground !== 'function') return false;
+  try {
+    bridge.minimizeToBackground();
     return true;
   } catch {
     return false;
@@ -472,6 +645,12 @@ export function pullNativeBrawlSync(): void {
       const clampedDelay = clampResponseTimeMs(data.responseDelayMs);
       if (clampedDelay !== cur.responseDelayMs) {
         patch.responseDelayMs = clampedDelay;
+      }
+    }
+    if (typeof data.timeLoopMs === 'number' && Number.isFinite(data.timeLoopMs)) {
+      const clampedLoop = clamp(Math.round(data.timeLoopMs / 50) * 50, 250, 15000, cur.timeLoopMs);
+      if (clampedLoop !== cur.timeLoopMs) {
+        patch.timeLoopMs = clampedLoop;
       }
     }
     const overlayPatch: Partial<BrawlSettings['overlay']> = {};

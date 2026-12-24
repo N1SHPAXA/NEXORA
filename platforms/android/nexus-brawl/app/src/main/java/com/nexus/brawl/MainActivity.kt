@@ -105,7 +105,8 @@ class MainActivity : AppCompatActivity() {
             "/download",
             "/analysis",
             "/openings",
-            "/custom-board"
+            "/custom-board",
+            "/brawl-boom"
         )
     }
 
@@ -240,7 +241,7 @@ class MainActivity : AppCompatActivity() {
                     return@runOnUiThread
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission()) {
-                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    requestNotificationPermissionOnce()
                 }
                 prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
                 val intent = Intent(this@MainActivity, BrawlOverlayService::class.java).apply {
@@ -248,6 +249,117 @@ class MainActivity : AppCompatActivity() {
                 }
                 runCatching { ContextCompat.startForegroundService(this@MainActivity, intent) }
                 notifyWebNativeStatus()
+            }
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                requestNotificationPermissionOnce()
+            }
+        }
+
+        @JavascriptInterface
+        fun openAppNotificationSettings() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                openNotificationSettingsNative()
+            }
+        }
+
+        @JavascriptInterface
+        fun requestScreenCapturePermission() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    startActivityOrLaunchOverlay()
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission()) {
+                    if (!isNotificationDeniedPermanently()) {
+                        pendingScreenCaptureAfterNotif = true
+                        requestNotificationPermissionOnce()
+                        return@runOnUiThread
+                    }
+                }
+                prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
+                val req = Intent(this@MainActivity, ScreenCaptureRequestActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                runCatching { startActivity(req) }
+            }
+        }
+
+        @JavascriptInterface
+        fun activateBrawlBoom() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    startActivityOrLaunchOverlay()
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !hasNotificationPermission() &&
+                    !isNotificationDeniedPermanently()
+                ) {
+                    markNotificationRequested()
+                    pendingScreenCaptureAfterNotif = !BrawlOverlayService.hasActiveProjection()
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
+                val startIntent = Intent(this@MainActivity, BrawlOverlayService::class.java).apply {
+                    action = BrawlOverlayService.ACTION_START
+                }
+                runCatching { ContextCompat.startForegroundService(this@MainActivity, startIntent) }
+                if (!BrawlOverlayService.hasActiveProjection() && !pendingScreenCaptureAfterNotif) {
+                    val req = Intent(this@MainActivity, ScreenCaptureRequestActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    runCatching { startActivity(req) }
+                }
+                notifyWebNativeStatus()
+            }
+        }
+
+        @JavascriptInterface
+        fun stopBrawlBoom() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                pendingScreenCaptureAfterNotif = false
+                disableFloatingLogoNative()
+            }
+        }
+
+        @JavascriptInterface
+        fun toggleBrawlBoomScan() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    startActivityOrLaunchOverlay()
+                    return@runOnUiThread
+                }
+                if (!BrawlOverlayService.hasActiveProjection()) {
+                    val req = Intent(this@MainActivity, ScreenCaptureRequestActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    runCatching { startActivity(req) }
+                    return@runOnUiThread
+                }
+                val intent = Intent(this@MainActivity, BrawlOverlayService::class.java).apply {
+                    action = BrawlOverlayService.ACTION_TOGGLE_SCAN
+                }
+                runCatching { ContextCompat.startForegroundService(this@MainActivity, intent) }
+                notifyWebNativeStatus()
+            }
+        }
+
+        @JavascriptInterface
+        fun minimizeToBackground() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    runCatching { moveTaskToBack(true) }
+                }
             }
         }
 
@@ -366,7 +478,9 @@ class MainActivity : AppCompatActivity() {
 
     private val overlayLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { updateStatusLabel() }
+    ) {
+        notifyWebNativeStatus()
+    }
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -395,11 +509,16 @@ class MainActivity : AppCompatActivity() {
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
-        updateStatusLabel()
+        notifyWebNativeStatus()
         if (pendingScreenCaptureAfterNotif) {
             pendingScreenCaptureAfterNotif = false
-            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+            val req = Intent(this, ScreenCaptureRequestActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            if (runCatching { startActivity(req) }.isFailure) {
+                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                projectionLauncher.launch(mgr.createScreenCaptureIntent())
+            }
         }
     }
 
@@ -1337,16 +1456,87 @@ class MainActivity : AppCompatActivity() {
         updateStatusLabel()
     }
 
+    private fun markNotificationRequested() {
+        getSharedPreferences("nexus_brawl_ui_flags", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("notif_requested_once", true)
+            .apply()
+    }
+
+    private fun wasNotificationRequestedOnce(): Boolean {
+        return getSharedPreferences("nexus_brawl_ui_flags", Context.MODE_PRIVATE)
+            .getBoolean("notif_requested_once", false)
+    }
+
+    private fun isNotificationDeniedPermanently(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        if (hasNotificationPermission()) return false
+        return wasNotificationRequestedOnce() &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (hasNotificationPermission()) {
+            notifyWebNativeStatus()
+            return
+        }
+        if (isNotificationDeniedPermanently()) {
+            openNotificationSettingsNative()
+            return
+        }
+        markNotificationRequested()
+        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun openNotificationSettingsNative() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")
+            )
+        }
+        if (runCatching { startActivity(intent) }.isFailure) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
+    }
+
     private fun buildFloatingLogoStatusJson(): String {
         val saved = prefs.load()
+        val live = BrawlOverlayService.getLiveSnapshotJson()
         return JSONObject().apply {
             put("enabled", saved.floatingLogoEnabled)
             put("tempHidden", saved.floatingLogoTempHidden)
             put("dualLaunchEnabled", saved.dualLaunchEnabled)
             put("hasOverlayPermission", Settings.canDrawOverlays(this@MainActivity))
             put("hasNotificationPermission", hasNotificationPermission())
+            put("notificationRequired", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            put("notificationDeniedPermanently", isNotificationDeniedPermanently())
             put("batteryUnrestricted", isBatteryUnrestricted())
-            put("serviceRunning", BrawlOverlayService.isServiceRunning)
+            put("androidSdkInt", Build.VERSION.SDK_INT)
+            put("serviceRunning", live.optBoolean("serviceRunning", BrawlOverlayService.isServiceRunning))
+            put("bubbleVisible", live.optBoolean("bubbleVisible", BrawlOverlayService.isBubbleVisible))
+            put("hasMediaProjection", live.optBoolean("hasMediaProjection", false))
+            put("scanning", live.optBoolean("scanning", false))
+            put("active", live.optBoolean("active", saved.active))
+            put("boardDetected", live.optBoolean("boardDetected", false))
+            put("boardConfidence", live.optInt("boardConfidence", 0))
+            put("detectedTurn", live.optString("detectedTurn", ""))
+            put("suggestedMoveSan", live.optString("suggestedMoveSan", ""))
+            put("suggestedPiece", live.optString("suggestedPiece", ""))
+            put("evalLabel", live.optString("evalLabel", ""))
+            put("lastReason", live.optString("lastReason", ""))
             put("sessionId", saved.sessionId)
             put("updatedAt", saved.updatedAtMs)
             put("responseDelayMs", BrawlPrefs.clampResponseDelayMs(saved.responseDelayMs))
