@@ -109,7 +109,8 @@ class BrawlOverlayService : Service() {
         private const val NOTIF_ID = 7071
         private const val HOLD_TO_DEACTIVATE_MS = 3000L
         private const val CLEAN_HIDE_SETTLE_MS = 48L
-        private const val CLEAN_RECHECK_MIN_MS = 1600L
+        private const val CLEAN_CAPTURE_RETRY_DELAY_MS = 64L
+        private const val CLEAN_RECHECK_MIN_MS = 950L
         private const val NATIVE_FALLBACK_DELAY_MS = 4500L
         private const val FRAME_WAIT_WARNING_MS = 1800L
         private const val MIN_BOARD_CONFIDENCE = 75
@@ -282,11 +283,16 @@ class BrawlOverlayService : Service() {
     private var lastCleanScanAtMs = 0L
     private var lastOverlayExcludedSquares: Set<Int> = emptySet()
     private var awaitingCleanCapture = false
+    private var cleanCaptureRetried = false
+    private var lastDisplayW = 0
+    private var lastDisplayH = 0
+    private var lastDisplayRot = -1
     private val cleanCaptureRunnable = Runnable {
         if (awaitingCleanCapture && state.scanning && state.active && mediaProjection != null) {
             captureBoardFrameOnce(forceClean = true)
         } else {
             awaitingCleanCapture = false
+            cleanCaptureRetried = false
             restoreMoveOverlayVisibilityIfActive()
         }
     }
@@ -515,6 +521,10 @@ class BrawlOverlayService : Service() {
         activeOverlayPiece = resolvedPiece
         activeOverlayEval = evalLabel
         lastOverlayExcludedSquares = computeExcludedVisualSquares(board, resolvedFrom, resolvedTo)
+        BrawlScanDiagnostics.logStage(
+            "ENGINE_RESPONSE_RECEIVED",
+            "${san.ifBlank { matchedMove.toUci() }} ($resolvedFrom->$resolvedTo) $evalLabel via $sourceLabel d=$depth"
+        )
         BrawlScanDiagnostics.update {
             it.copy(
                 engineAnalysisStatus = "Completed ($sourceLabel, bot=$botId, depth=$depth)",
@@ -527,6 +537,10 @@ class BrawlOverlayService : Service() {
             resolvedTo,
             state.overlayEnabled,
             state.overlayOpacity
+        )
+        BrawlScanDiagnostics.logStage(
+            "MOVE_VISUALIZED",
+            "$resolvedFrom->$resolvedTo on (${board.bounds.left.toInt()},${board.bounds.top.toInt()} ${board.bounds.width().toInt()}x${board.bounds.height().toInt()})"
         )
         if (!panelOpen && san.isNotBlank()) {
             val key = "$expectedFen|${matchedMove.toUci()}|$botId"
@@ -617,6 +631,16 @@ class BrawlOverlayService : Service() {
             }
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (pm.isInteractive) {
+                val curMetrics = getRealMetrics()
+                @Suppress("DEPRECATION")
+                val curRot = windowManager.defaultDisplay.rotation
+                if (lastDisplayW > 0 && lastDisplayH > 0 &&
+                    (curMetrics.widthPixels != lastDisplayW || curMetrics.heightPixels != lastDisplayH || curRot != lastDisplayRot)
+                ) {
+                    clearBoardAndOverlayNow("Display geometry changed. Re-scanning chessboard...")
+                    repositionOrbForCurrentScreen()
+                    recreateOrResizeVirtualDisplay()
+                }
                 if (!awaitingCleanCapture) {
                     captureBoardFrameOnce(forceClean = false)
                 }
@@ -1056,7 +1080,13 @@ class BrawlOverlayService : Service() {
             }
         }
 
-        state = state.copy(active = true, floatingLogoEnabled = true)
+        val persisted = prefs.load()
+        state = state.copy(
+            active = true,
+            floatingLogoEnabled = true,
+            screenVisionConsentAccepted = state.screenVisionConsentAccepted || persisted.screenVisionConsentAccepted,
+            serverUrl = persisted.serverUrl
+        )
         prefs.save(state)
         if (!state.floatingLogoTempHidden && orbView == null) {
             attachFloatingOrb()
@@ -1197,6 +1227,10 @@ class BrawlOverlayService : Service() {
     }
 
     private fun handleStartScanRequest() {
+        val persistedConsent = prefs.load().screenVisionConsentAccepted
+        if (persistedConsent && !state.screenVisionConsentAccepted) {
+            state = state.copy(screenVisionConsentAccepted = true)
+        }
         if (mediaProjection == null || !state.screenVisionConsentAccepted) {
             // Temporarily hide floating panel so it never covers Android's screen-capture permission dialog
             hideFloatingPanel(keepAlive = true)
@@ -1306,14 +1340,19 @@ class BrawlOverlayService : Service() {
         val projection = mediaProjection ?: return
         val metrics = getRealMetrics()
         @Suppress("DEPRECATION")
-        val rotationDeg = when (windowManager.defaultDisplay.rotation) {
+        val rawRot = windowManager.defaultDisplay.rotation
+        val rotationDeg = when (rawRot) {
             android.view.Surface.ROTATION_90 -> 90
             android.view.Surface.ROTATION_180 -> 180
             android.view.Surface.ROTATION_270 -> 270
             else -> 0
         }
+        lastDisplayW = metrics.widthPixels
+        lastDisplayH = metrics.heightPixels
+        lastDisplayRot = rawRot
         val maxDim = max(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
-        val scale = min(1f, 960f / maxDim.toFloat())
+        // 1280px ceiling gives ~70px/square on 1080×2400 phones for crisper piece interior recognition.
+        val scale = min(1f, 1280f / maxDim.toFloat())
         // Round capture dimensions down to even integers to avoid OEM GPU VirtualDisplay failures.
         val rawW = max(240, (metrics.widthPixels * scale).toInt())
         val rawH = max(240, (metrics.heightPixels * scale).toInt())
@@ -1550,11 +1589,18 @@ class BrawlOverlayService : Service() {
         }
 
         if (image == null) {
+            isFrameProcessing.set(false)
             if (wasAwaitingClean) {
+                if (!cleanCaptureRetried && state.scanning && mediaProjection != null) {
+                    cleanCaptureRetried = true
+                    mainHandler.removeCallbacks(cleanCaptureRunnable)
+                    mainHandler.postDelayed(cleanCaptureRunnable, CLEAN_CAPTURE_RETRY_DELAY_MS)
+                    return
+                }
                 awaitingCleanCapture = false
+                cleanCaptureRetried = false
                 restoreMoveOverlayVisibilityIfActive()
             }
-            isFrameProcessing.set(false)
             val waitedMs = SystemClock.elapsedRealtime() - scanStartedAtMs
             if (activeBoard == null && lastFrameReceivedAtMs == 0L && waitedMs > FRAME_WAIT_WARNING_MS) {
                 pushStageOnce(
@@ -1568,12 +1614,14 @@ class BrawlOverlayService : Service() {
         }
 
         lastFrameReceivedAtMs = SystemClock.elapsedRealtime()
+        BrawlScanDiagnostics.logStage("FRAME_RECEIVED", "${image.width}x${image.height} clean=$forceClean")
         val cropped: Bitmap?
         try {
             cropped = copyImageToBitmap(image)
         } catch (err: Exception) {
             if (wasAwaitingClean) {
                 awaitingCleanCapture = false
+                cleanCaptureRetried = false
                 restoreMoveOverlayVisibilityIfActive()
             }
             isFrameProcessing.set(false)
@@ -1592,6 +1640,7 @@ class BrawlOverlayService : Service() {
         // Restore overlay immediately after acquiring the clean frame so it's only hidden for ~1 frame.
         if (wasAwaitingClean) {
             awaitingCleanCapture = false
+            cleanCaptureRetried = false
             restoreMoveOverlayVisibilityIfActive()
         }
 
@@ -1736,6 +1785,28 @@ class BrawlOverlayService : Service() {
                     )
                 }
 
+                if (detected != null) {
+                    val logBounds = previewScreenBounds ?: mapFrameBoundsToScreen(detected.bounds, frameW, frameH, metrics)
+                    BrawlScanDiagnostics.logStage(
+                        "BOARD_DETECTED",
+                        "${d.method} conf=${res.confidence}% parity=${d.parityHits}/64"
+                    )
+                    BrawlScanDiagnostics.logStage(
+                        "CORNERS_IDENTIFIED",
+                        "TL(${logBounds.left.toInt()},${logBounds.top.toInt()}) TR(${logBounds.right.toInt()},${logBounds.top.toInt()}) BR(${logBounds.right.toInt()},${logBounds.bottom.toInt()}) BL(${logBounds.left.toInt()},${logBounds.bottom.toInt()})"
+                    )
+                    BrawlScanDiagnostics.logStage(
+                        "PIECES_RECOGNIZED",
+                        "total=${d.occupiedCount} W=${d.whitePieces} B=${d.blackPieces} orient=${detected.orientation}"
+                    )
+                    BrawlScanDiagnostics.logStage("FEN_GENERATED", detected.fen)
+                    if (detected.confidence >= MIN_BOARD_CONFIDENCE) {
+                        BrawlScanDiagnostics.logStage("POSITION_VALIDATED", "legalMoves=${detected.legalMovesCount} conf=${detected.confidence}%")
+                    }
+                } else if (res.found) {
+                    BrawlScanDiagnostics.logStage("BOARD_DETECTED", "${d.method} uncertain conf=${res.confidence}% ${res.reason ?: ""}")
+                }
+
                 mainHandler.post {
                     try {
                         if (!state.scanning) return@post
@@ -1848,6 +1919,10 @@ class BrawlOverlayService : Service() {
                             val normalizedBoard = scaledBoard.copy(
                                 fen = normalizedForSig,
                                 turn = sideCharForCurrentPlay()
+                            )
+                            BrawlScanDiagnostics.logStage(
+                                "ENGINE_REQUEST_SENT",
+                                "bot=${state.botId} side=${sideCharForCurrentPlay()} fen=${normalizedForSig.substringBefore(' ')}"
                             )
                             BrawlScanDiagnostics.update {
                                 it.copy(engineAnalysisStatus = "Started (sent FEN to BRAWL engine)")
@@ -2986,23 +3061,27 @@ private class PurpleMoveOverlayView(context: Context) : View(context) {
             boardStrokePaint.pathEffect = null
         }
 
-        // 2. Subtle connected path (L-shaped for knights, direct ray for sliding/pawn double-push)
+        // 2. Subtle connected path + directional arrowhead (L-shaped for knights, direct ray for sliding/pawn double-push)
         val fromSqRect = squareRect(b.bounds, fr, fc, b.orientation)
         val toSqRect = squareRect(b.bounds, tr, tc, b.orientation)
+        var arrowFromX = fromSqRect.centerX()
+        var arrowFromY = fromSqRect.centerY()
         if (isKnight) {
             val kneePair = if (absR == 2) Pair(tr, fc) else Pair(fr, tc)
             val kneeRect = squareRect(b.bounds, kneePair.first, kneePair.second, b.orientation)
+            arrowFromX = kneeRect.centerX()
+            arrowFromY = kneeRect.centerY()
             knightPath.reset()
             knightPath.moveTo(fromSqRect.centerX(), fromSqRect.centerY())
             knightPath.lineTo(kneeRect.centerX(), kneeRect.centerY())
             knightPath.lineTo(toSqRect.centerX(), toSqRect.centerY())
-            connectorPaint.color = Color.argb((a * 0.62f).toInt(), 233, 213, 255)
+            connectorPaint.color = Color.argb((a * 0.68f).toInt(), 233, 213, 255)
             connectorPaint.strokeWidth = 3.2f * dp
             connectorPaint.pathEffect = dashedEffect
             canvas.drawPath(knightPath, connectorPaint)
             connectorPaint.pathEffect = null
-        } else if (traversed.isNotEmpty()) {
-            connectorPaint.color = Color.argb((a * 0.54f).toInt(), 216, 180, 254)
+        } else {
+            connectorPaint.color = Color.argb((a * 0.60f).toInt(), 216, 180, 254)
             connectorPaint.strokeWidth = 2.8f * dp
             connectorPaint.pathEffect = null
             canvas.drawLine(
@@ -3011,6 +3090,26 @@ private class PurpleMoveOverlayView(context: Context) : View(context) {
                 connectorPaint
             )
         }
+        val angle = atan2((toSqRect.centerY() - arrowFromY).toDouble(), (toSqRect.centerX() - arrowFromX).toDouble())
+        val tipDist = min(toSqRect.width(), toSqRect.height()) * 0.22f
+        val tipX = toSqRect.centerX() - (cos(angle) * tipDist).toFloat()
+        val tipY = toSqRect.centerY() - (sin(angle) * tipDist).toFloat()
+        val headLen = min(toSqRect.width(), toSqRect.height()) * 0.26f
+        val spread = 0.52
+        knightPath.reset()
+        knightPath.moveTo(tipX, tipY)
+        knightPath.lineTo(
+            tipX - (cos(angle - spread) * headLen).toFloat(),
+            tipY - (sin(angle - spread) * headLen).toFloat()
+        )
+        knightPath.lineTo(
+            tipX - (cos(angle + spread) * headLen).toFloat(),
+            tipY - (sin(angle + spread) * headLen).toFloat()
+        )
+        knightPath.close()
+        boardFillPaint.shader = null
+        boardFillPaint.color = Color.argb((a * 0.90f).toInt(), 233, 213, 255)
+        canvas.drawPath(knightPath, boardFillPaint)
 
         // 3. Darker rich purple destination square
         val dst = RectF(toSqRect).apply { inset(inset, inset) }

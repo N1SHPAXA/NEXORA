@@ -311,6 +311,14 @@ class ScanDiagnosticsActivity : AppCompatActivity() {
             if (s.lastErrorStage.isNotBlank() || s.lastErrorDetail.isNotBlank()) {
                 appendLine("Last Error:  [${s.lastErrorStage}] ${s.lastErrorDetail}")
             }
+            val recent = BrawlScanDiagnostics.getRecentEvents()
+            if (recent.isNotEmpty()) {
+                appendLine()
+                appendLine("Pipeline log:")
+                for (ev in recent.takeLast(10)) {
+                    appendLine(ev)
+                }
+            }
         }
 
         previewMetaText.text = BrawlScanDiagnostics.getPreviewMeta()

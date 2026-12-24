@@ -52,7 +52,7 @@ class BrawlApiClient {
 
     fun fetchBots(baseUrl: String): List<BrawlBotInfo> {
         val clean = baseUrl.trim().trimEnd('/')
-        if (clean.isEmpty()) return BrawlChessCore.DEFAULT_BOTS
+        if (!clean.startsWith("https://")) return BrawlChessCore.DEFAULT_BOTS
         return try {
             val conn = (URL("$clean/api/chess/brawl/bots").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -89,10 +89,11 @@ class BrawlApiClient {
         fen: String,
         botId: String,
         personality: String,
-        sideHint: String
+        sideHint: String,
+        movetimeMs: Long = 1000L
     ): BrawlSuggestion? {
         val clean = baseUrl.trim().trimEnd('/')
-        if (clean.isEmpty()) return null
+        if (!clean.startsWith("https://")) return null
         return try {
             val conn = (URL("$clean/api/chess/brawl/suggest").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -106,6 +107,7 @@ class BrawlApiClient {
                 put("botId", botId)
                 put("personality", personality)
                 put("side", sideHint)
+                put("movetimeMs", movetimeMs.coerceIn(250L, 15000L))
                 put("source", "android-overlay")
             }
             OutputStreamWriter(conn.outputStream).use {

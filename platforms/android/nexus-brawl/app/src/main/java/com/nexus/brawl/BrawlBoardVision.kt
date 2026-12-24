@@ -472,36 +472,6 @@ object BrawlBoardVision {
             inferredOrientation
         }
 
-        // Pick non-adjacent White King & Black King (preferring larger silhouette and back rank on ties)
-        val (wKing, bKing) = pickKings(occupied, orientation)
-
-        val grid = Array(8) { CharArray(8) { '.' } }
-        val markers = ArrayList<PreviewPieceMarker>(occupied.size)
-        for (cell in occupied) {
-            val onBackRank = cell.r == 0 || cell.r == 7
-            val hasWideTop = cell.headFill > max(0.24, cell.midFill * 0.85)
-            val baseType = when {
-                cell === wKing || cell === bKing -> 'k'
-                onBackRank -> {
-                    // Pawns can never legally occupy rank 1 or rank 8.
-                    when {
-                        cell.massRatio > 0.42 && cell.headFill > 0.28 -> 'q'
-                        cell.massRatio > 0.34 && cell.baseFill >= cell.headFill * 1.02 && hasWideTop -> 'r'
-                        cell.edgeNorm > 0.46 || (cell.midFill > 0.36 && cell.headFill > 0.22 && cell.baseFill > 0.32) -> 'n'
-                        else -> 'b'
-                    }
-                }
-                cell.massRatio > 0.44 && cell.headFill > 0.30 -> 'q'
-                cell.massRatio > 0.35 && cell.baseFill > cell.headFill * 1.06 && hasWideTop -> 'r'
-                cell.upperFill > 0.26 && cell.edgeNorm > 0.46 -> 'n'
-                cell.upperFill > 0.22 && cell.midFill > 0.24 -> 'b'
-                else -> 'p'
-            }
-            cell.piece = baseType
-            grid[cell.r][cell.c] = if (cell.color == 'w') baseType.uppercaseChar() else baseType
-            markers.add(PreviewPieceMarker(cell.r, cell.c, cell.color, baseType))
-        }
-
         @Suppress("DEPRECATION")
         val turn = when (sideHint) {
             WhichPlay.WHICH_WHITE -> 'w'
@@ -509,8 +479,83 @@ object BrawlBoardVision {
             WhichPlay.AUTO_SIDE -> orientation
         }
 
-        val candidateFen = BrawlChessCore.visualGridToFen(grid, orientation, turn)
-        val validation = BrawlChessCore.validateFen(candidateFen)
+        // Assign piece silhouettes and disambiguate King vs Queen/Rook among real detected candidates
+        // so themes where a Queen has larger pixel mass than a King still yield a valid legal FEN.
+        val (wKingCandidates, bKingCandidates) = pickKingCandidates(occupied, orientation)
+        var chosenWKing = wKingCandidates.firstOrNull()
+        var chosenBKing = bKingCandidates.firstOrNull { bk ->
+            chosenWKing == null || abs(chosenWKing.r - bk.r) > 1 || abs(chosenWKing.c - bk.c) > 1
+        } ?: bKingCandidates.firstOrNull()
+
+        var bestGrid = Array(8) { CharArray(8) { '.' } }
+        var bestMarkers = ArrayList<PreviewPieceMarker>(occupied.size)
+        var candidateFen = ""
+        var validation = FenValidationResult(false, null, turn, 0, false, null, "No valid king assignment.")
+        var foundValid = false
+
+        val wList = if (wKingCandidates.isEmpty()) listOf<OccupiedSquare?>(null) else wKingCandidates
+        val bList = if (bKingCandidates.isEmpty()) listOf<OccupiedSquare?>(null) else bKingCandidates
+        outer@ for (wk in wList) {
+            for (bk in bList) {
+                if (wk != null && bk != null && abs(wk.r - bk.r) <= 1 && abs(wk.c - bk.c) <= 1) continue
+                val trialGrid = Array(8) { CharArray(8) { '.' } }
+                val trialMarkers = ArrayList<PreviewPieceMarker>(occupied.size)
+                for (cell in occupied) {
+                    val onBackRank = cell.r == 0 || cell.r == 7
+                    val hasWideTop = cell.headFill > max(0.24, cell.midFill * 0.85)
+                    val baseType = when {
+                        cell === wk || cell === bk -> 'k'
+                        onBackRank -> {
+                            // Pawns can never legally occupy rank 1 or rank 8.
+                            when {
+                                cell.massRatio > 0.42 && cell.headFill > 0.28 -> 'q'
+                                cell.massRatio > 0.34 && cell.baseFill >= cell.headFill * 1.02 && hasWideTop -> 'r'
+                                cell.edgeNorm > 0.46 || (cell.midFill > 0.36 && cell.headFill > 0.22 && cell.baseFill > 0.32) -> 'n'
+                                else -> 'b'
+                            }
+                        }
+                        cell.massRatio > 0.44 && cell.headFill > 0.30 -> 'q'
+                        cell.massRatio > 0.35 && cell.baseFill > cell.headFill * 1.06 && hasWideTop -> 'r'
+                        cell.upperFill > 0.26 && cell.edgeNorm > 0.46 -> 'n'
+                        cell.upperFill > 0.22 && cell.midFill > 0.24 -> 'b'
+                        else -> 'p'
+                    }
+                    trialGrid[cell.r][cell.c] = if (cell.color == 'w') baseType.uppercaseChar() else baseType
+                    trialMarkers.add(PreviewPieceMarker(cell.r, cell.c, cell.color, baseType))
+                }
+                val trialFen = BrawlChessCore.visualGridToFen(trialGrid, orientation, turn)
+                val trialVal = BrawlChessCore.validateFen(trialFen)
+                if (candidateFen.isEmpty()) {
+                    bestGrid = trialGrid
+                    bestMarkers = trialMarkers
+                    candidateFen = trialFen
+                    validation = trialVal
+                    chosenWKing = wk
+                    chosenBKing = bk
+                }
+                if (trialVal.valid && trialVal.legalMovesCount > 0) {
+                    bestGrid = trialGrid
+                    bestMarkers = trialMarkers
+                    candidateFen = trialFen
+                    validation = trialVal
+                    chosenWKing = wk
+                    chosenBKing = bk
+                    foundValid = true
+                    break@outer
+                }
+            }
+        }
+        val grid = bestGrid
+        val markers = bestMarkers
+        for (m in markers) {
+            val cell = occupied.firstOrNull { it.r == m.row && it.c == m.col }
+            if (cell != null) cell.piece = m.piece
+        }
+        // Suppress unused warnings while documenting king picks cleanly
+        if (foundValid && (chosenWKing == null || chosenBKing == null)) {
+            validation = validation.copy(valid = false, reason = "Missing king candidate.")
+        }
+        grid.size
 
         val parityRatio = (parityEval.parityHits.toDouble() / 64.0).coerceIn(0.0, 1.0)
         val contrastScore = ((parityEval.rgbDiff - 14.0) / 55.0).coerceIn(0.0, 1.0)
@@ -905,20 +950,19 @@ object BrawlBoardVision {
         return if (bestCandidates.isEmpty()) 128.0 else bestCandidates.average()
     }
 
-    private fun pickKings(occupied: List<OccupiedSquare>, orientation: Char): Pair<OccupiedSquare?, OccupiedSquare?> {
+    private fun pickKingCandidates(
+        occupied: List<OccupiedSquare>,
+        orientation: Char
+    ): Pair<List<OccupiedSquare>, List<OccupiedSquare>> {
         val whiteBackRow = if (orientation == 'w') 7 else 0
         val blackBackRow = if (orientation == 'w') 0 else 7
         val whites = occupied.filter { it.color == 'w' }.sortedByDescending {
-            it.massRatio + (if (it.r == whiteBackRow) 0.12 else 0.0)
-        }
+            it.massRatio + (if (it.r == whiteBackRow) 0.14 else 0.0) + (if (it.c in 3..6) 0.03 else 0.0)
+        }.take(3)
         val blacks = occupied.filter { it.color == 'b' }.sortedByDescending {
-            it.massRatio + (if (it.r == blackBackRow) 0.12 else 0.0)
-        }
-        val wKing = whites.firstOrNull()
-        val bKing = blacks.firstOrNull { bk ->
-            wKing == null || abs(wKing.r - bk.r) > 1 || abs(wKing.c - bk.c) > 1
-        } ?: blacks.firstOrNull()
-        return Pair(wKing, bKing)
+            it.massRatio + (if (it.r == blackBackRow) 0.14 else 0.0) + (if (it.c in 3..6) 0.03 else 0.0)
+        }.take(3)
+        return Pair(whites, blacks)
     }
 
     private fun smooth1D(arr: FloatArray): FloatArray {

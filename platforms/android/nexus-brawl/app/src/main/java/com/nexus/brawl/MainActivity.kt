@@ -1462,17 +1462,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun startOverlayService(resultCode: Int, data: Intent?) {
         prefs.setFloatingLogoPrefs(enabled = true, tempHidden = false)
+        val hasProjectionGrant = resultCode == Activity.RESULT_OK && data != null
         val intent = Intent(this, BrawlOverlayService::class.java).apply {
             action = BrawlOverlayService.ACTION_START
-            if (resultCode == Activity.RESULT_OK && data != null) {
+            if (hasProjectionGrant) {
                 putExtra(BrawlOverlayService.EXTRA_RESULT_CODE, resultCode)
                 putExtra(BrawlOverlayService.EXTRA_RESULT_DATA, data)
                 putExtra(BrawlOverlayService.EXTRA_AUTO_SCAN_ONCE, true)
             }
         }
-        ContextCompat.startForegroundService(this, intent)
-        notifyWebNativeStatus()
-        moveTaskToBack(true)
+        if (hasProjectionGrant) {
+            if (::statusText.isInitialized) {
+                statusText.text = "Starting foreground screen capture service..."
+            }
+            var ackHandled = false
+            val fallbackRunnable = Runnable {
+                if (!ackHandled && !isFinishing && !isDestroyed) {
+                    ackHandled = true
+                    BrawlOverlayService.clearProjectionAckCallback()
+                    notifyWebNativeStatus()
+                    moveTaskToBack(true)
+                }
+            }
+            BrawlOverlayService.setProjectionAckCallback { success, errorReason ->
+                runOnUiThread {
+                    if (ackHandled) return@runOnUiThread
+                    ackHandled = true
+                    window.decorView.removeCallbacks(fallbackRunnable)
+                    BrawlOverlayService.clearProjectionAckCallback()
+                    notifyWebNativeStatus()
+                    if (success) {
+                        moveTaskToBack(true)
+                    } else if (::statusText.isInitialized) {
+                        statusText.text = errorReason ?: "Screen capture could not start. Please try again."
+                    }
+                }
+            }
+            val started = runCatching { ContextCompat.startForegroundService(this, intent) }
+            if (started.isFailure) {
+                ackHandled = true
+                BrawlOverlayService.clearProjectionAckCallback()
+                if (::statusText.isInitialized) {
+                    statusText.text = "Failed to start BRAWL service: ${started.exceptionOrNull()?.localizedMessage ?: "OS blocked startup"}"
+                }
+                return
+            }
+            window.decorView.postDelayed(fallbackRunnable, 2800L)
+        } else {
+            runCatching { ContextCompat.startForegroundService(this, intent) }
+            notifyWebNativeStatus()
+            moveTaskToBack(true)
+        }
     }
 
     private fun updateStatusLabel() {

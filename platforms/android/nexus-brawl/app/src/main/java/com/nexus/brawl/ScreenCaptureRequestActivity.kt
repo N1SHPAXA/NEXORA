@@ -209,7 +209,7 @@ class ScreenCaptureRequestActivity : AppCompatActivity() {
         if (dialogShown) return
         dialogShown = true
         BrawlOverlayService.reportStageStatus(
-            scanning = false,
+            scanning = true,
             hasPermission = false,
             reason = "Requesting screen permission..."
         )

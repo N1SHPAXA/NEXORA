@@ -28,6 +28,7 @@ const MIN_BOARD_CONFIDENCE = 75;
 const MIN_SCAN_INTERVAL_MS = 250;
 const MAX_SCAN_INTERVAL_MS = 15000;
 const SCAN_INTERVAL_STEP_MS = 50;
+const SCAN_INTERVAL_PRESETS_MS = [250, 500, 1000, 2000, 3000, 5000, 10000, 15000] as const;
 
 function clampScanIntervalMs(raw: number): number {
   if (!Number.isFinite(raw)) return 650;
@@ -392,16 +393,15 @@ export function FloatingBrawlShell() {
     };
   }, [applyNativeBoardPayload]);
 
-  // Re-analyze immediately when Which Piece?, Bot, or Response Time changes
+  // Re-analyze immediately when Which Piece?, Bot, Personality, or Response Time changes
   useEffect(() => {
-    if (phase !== 'ready' || !detectedBoardRef.current) return;
+    if (phaseRef.current !== 'ready' || !detectedBoardRef.current) return;
     void runAnalysisIfNeeded(detectedBoardRef.current, true);
   }, [
     settings.whichPlay,
     settings.selectedBotId,
     settings.personality,
     settings.responseDelayMs,
-    phase,
     runAnalysisIfNeeded,
   ]);
 
@@ -505,11 +505,24 @@ export function FloatingBrawlShell() {
           aria-label="Scan interval seconds"
           className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-purple-950/90 accent-purple-500"
         />
-        <div className="mt-0.5 flex justify-between text-[9px] font-mono text-purple-300/60">
-          <span>0.25s</span>
-          <span>5s</span>
-          <span>10s</span>
-          <span>15s</span>
+        <div className="mt-1.5 grid grid-cols-4 gap-1">
+          {SCAN_INTERVAL_PRESETS_MS.map((presetMs) => {
+            const active = clampScanIntervalMs(settings.timeLoopMs) === presetMs;
+            return (
+              <button
+                key={presetMs}
+                type="button"
+                onClick={() => handleChangeScanInterval(presetMs)}
+                className={`rounded-md border px-1 py-0.5 text-[9.5px] font-mono transition-colors ${
+                  active
+                    ? 'border-purple-400 bg-purple-600/45 text-white'
+                    : 'border-purple-500/25 bg-purple-950/40 text-purple-200/75 hover:border-purple-400/60 hover:text-white'
+                }`}
+              >
+                {formatScanIntervalLabel(presetMs)}
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

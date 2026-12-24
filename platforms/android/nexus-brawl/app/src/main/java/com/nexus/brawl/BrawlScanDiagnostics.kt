@@ -6,6 +6,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.util.Log
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
@@ -84,8 +89,12 @@ data class ScanDiagnosticSnapshot(
  * the actual latest captured frame (annotated with detected board box & 8x8 grid).
  */
 object BrawlScanDiagnostics {
+    private const val TAG = "NexusBrawlPipeline"
     private const val MAX_PREVIEW_DIM = 720
+    private const val MAX_EVENTS = 28
     private val lock = Any()
+    private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val eventLog = ArrayDeque<String>(MAX_EVENTS)
 
     @Volatile
     private var snapshot = ScanDiagnosticSnapshot()
@@ -97,6 +106,20 @@ object BrawlScanDiagnostics {
 
     fun getPreviewMeta(): String = synchronized(lock) { previewMeta }
 
+    fun logStage(stage: String, detail: String = "") {
+        val line = if (detail.isNotBlank()) "$stage: $detail" else stage
+        Log.i(TAG, line)
+        synchronized(lock) {
+            val stamp = timeFmt.format(Date())
+            if (eventLog.size >= MAX_EVENTS) {
+                eventLog.removeFirst()
+            }
+            eventLog.addLast("$stamp $line")
+        }
+    }
+
+    fun getRecentEvents(): List<String> = synchronized(lock) { eventLog.toList() }
+
     fun update(transform: (ScanDiagnosticSnapshot) -> ScanDiagnosticSnapshot) {
         synchronized(lock) {
             snapshot = transform(snapshot).copy(updatedAtMs = System.currentTimeMillis())
@@ -104,6 +127,7 @@ object BrawlScanDiagnostics {
     }
 
     fun recordError(stage: String, detail: String) {
+        logStage("ERROR[$stage]", detail)
         update { cur ->
             cur.copy(
                 lastErrorStage = stage,
@@ -250,6 +274,14 @@ object BrawlScanDiagnostics {
             appendLine("Recommended move:  ${s.recommendedMoveStatus}")
             if (s.lastErrorStage.isNotBlank() || s.lastErrorDetail.isNotBlank()) {
                 appendLine("Last error:        [${s.lastErrorStage}] ${s.lastErrorDetail}")
+            }
+            val events = getRecentEvents()
+            if (events.isNotEmpty()) {
+                appendLine()
+                appendLine("Recent pipeline events:")
+                for (ev in events.takeLast(14)) {
+                    appendLine("  $ev")
+                }
             }
         }
     }
