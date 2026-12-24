@@ -278,7 +278,7 @@ jobs:
             --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Dkotlin.compiler.execution.strategy=in-process \
-            assembleRelease 2>&1 | tee "$GRADLE_LOG"
+            :app:clean :app:compileReleaseKotlin :app:assembleRelease 2>&1 | tee "$GRADLE_LOG"
           GRADLE_EXIT="${PIPESTATUS[0]}"
           set -e
           if [ "$GRADLE_EXIT" -ne 0 ]; then
@@ -371,7 +371,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
-          name: NEXORA Android v${{ steps.version.outputs.version }}
+          name: NEXORA Android ${{ steps.version.outputs.version }}
           body: |
             Official signed Android release APK for **NEXORA** (`com.nexus.brawl`).
 

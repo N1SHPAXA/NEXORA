@@ -50,7 +50,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
 
     companion object {
         private const val GITHUB_RELEASES_API =
-            "https://api.github.com/repos/N1SHPAXA/NEXUS/releases?per_page=10"
+            "https://api.github.com/repos/N1SHPAXA/NEXORA/releases?per_page=10"
         private const val CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000L
         private const val MAX_REDIRECTS = 8
         private const val MAX_RESUME_ATTEMPTS = 3
@@ -214,7 +214,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                         title = "Update Check Failed",
                         message = "Could not locate the latest signed NEXORA APK right now. Check your internet connection and tap Retry.",
                         onRetry = { downloadLatestNow(serverUrl, overrideRelease) },
-                        fallbackBrowserUrl = "https://github.com/N1SHPAXA/NEXUS/releases"
+                        fallbackBrowserUrl = "https://github.com/N1SHPAXA/NEXORA/releases"
                     )
                     return@post
                 }
@@ -841,7 +841,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 title = "Installer Could Not Open",
                 message = "The verified APK was downloaded, but Android blocked the installer (${e.message ?: "unknown error"}). You can retry or open the release link in your browser.",
                 onRetry = { promptInstallApk(apkFile) },
-                fallbackBrowserUrl = "https://github.com/N1SHPAXA/NEXUS/releases"
+                fallbackBrowserUrl = "https://github.com/N1SHPAXA/NEXORA/releases"
             )
         }
     }

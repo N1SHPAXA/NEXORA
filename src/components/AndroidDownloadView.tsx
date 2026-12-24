@@ -21,9 +21,9 @@ import { resolveApiUrl } from '../services/api';
 import { NexusLogo } from './NexusLogo';
 import { useToast } from './ToastContext';
 
-const GITHUB_RELEASES_API = 'https://api.github.com/repos/N1SHPAXA/NEXUS/releases?per_page=10';
-const GITHUB_RELEASES_PAGE = 'https://github.com/N1SHPAXA/NEXUS/releases';
-const GITHUB_WORKFLOW_URL = 'https://github.com/N1SHPAXA/NEXUS/actions/workflows/android-release.yml';
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/N1SHPAXA/NEXORA/releases?per_page=10';
+const GITHUB_RELEASES_PAGE = 'https://github.com/N1SHPAXA/NEXORA/releases';
+const GITHUB_WORKFLOW_URL = 'https://github.com/N1SHPAXA/NEXORA/actions/workflows/android-release.yml';
 
 interface NexusNativeDownloadBridge {
   downloadAndInstallUpdate?: (payloadJson: string) => void;
@@ -107,7 +107,7 @@ async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
       directAssetUrl: apk.browser_download_url,
       releaseUrl: rel.html_url || GITHUB_RELEASES_PAGE,
       workflowUrl: GITHUB_WORKFLOW_URL,
-      githubRepo: 'N1SHPAXA/NEXUS',
+      githubRepo: 'N1SHPAXA/NEXORA',
       reason: null,
     };
 
@@ -372,7 +372,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
-  const repoUrl = `https://github.com/${release?.githubRepo || 'N1SHPAXA/NEXUS'}`;
+  const repoUrl = `https://github.com/${release?.githubRepo || 'N1SHPAXA/NEXORA'}`;
   const releasesUrl = release?.releaseUrl || `${repoUrl}/releases`;
   const directApkHref =
     release?.directAssetUrl && release.directAssetUrl.startsWith('https://')
