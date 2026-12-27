@@ -82,7 +82,7 @@ async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
     );
     if (!apk || !apk.browser_download_url || !apk.name) continue;
 
-    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404.02';
+    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404.03';
     let versionCode = 0;
     let sha256 =
       typeof apk.digest === 'string' && apk.digest.startsWith('sha256:') ? apk.digest.slice(7) : null;
@@ -278,7 +278,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
           const blobUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = blobUrl;
-          a.download = activeRelease.filename || 'NEXORA-1.404.02.apk';
+          a.download = activeRelease.filename || 'NEXORA-1.404.03.apk';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -321,7 +321,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = activeRelease.filename || 'NEXORA-1.404.02.apk';
+        a.download = activeRelease.filename || 'NEXORA-1.404.03.apk';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -339,7 +339,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
 
       const anchor = document.createElement('a');
       anchor.href = directUrl;
-      anchor.download = activeRelease.filename || 'NEXORA-1.404.02.apk';
+      anchor.download = activeRelease.filename || 'NEXORA-1.404.03.apk';
       anchor.rel = 'noopener';
       document.body.appendChild(anchor);
       anchor.click();
@@ -371,7 +371,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
     ? release.versionCode > 0
       ? `v${release.version} (build ${release.versionCode})`
       : `v${release.version}`
-    : 'v1.404.02 (build 278)';
+    : 'v1.404.03 (build 279)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
@@ -636,7 +636,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">02</span>
-              <span>Wait for the <code className="font-mono text-xs text-white">NEXORA-{release?.version || '1.404.02'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
+              <span>Wait for the <code className="font-mono text-xs text-white">NEXORA-{release?.version || '1.404.03'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">03</span>

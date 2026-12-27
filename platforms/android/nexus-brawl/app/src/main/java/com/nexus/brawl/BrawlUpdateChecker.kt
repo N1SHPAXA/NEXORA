@@ -57,7 +57,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         private const val MAX_RESUME_ATTEMPTS = 3
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
-        private const val USER_AGENT = "NEXORA-Android-Updater/1.404.02"
+        private const val USER_AGENT = "NEXORA-Android-Updater/1.404.03"
     }
 
     private val executor = Executors.newSingleThreadExecutor()

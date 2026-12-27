@@ -1643,6 +1643,43 @@ class BrawlOverlayService : Service() {
         )
     }
 
+    private fun getOrbFrameRect(frameW: Int, frameH: Int, metrics: DisplayMetrics): RectF? {
+        val orb = orbView ?: return null
+        val lp = orbParams ?: return null
+        if (!isBubbleVisible || orb.visibility != View.VISIBLE) return null
+        val pad = (4f * metrics.density.coerceAtLeast(1f))
+        val sizeW = if (orb.width > 0) orb.width.toFloat() else (56f * metrics.density.coerceAtLeast(1f))
+        val sizeH = if (orb.height > 0) orb.height.toFloat() else sizeW
+        val sx0 = lp.x.toFloat() - pad
+        val sy0 = lp.y.toFloat() - pad
+        val sx1 = lp.x.toFloat() + sizeW + pad
+        val sy1 = lp.y.toFloat() + sizeH + pad
+
+        val screenW = metrics.widthPixels.toFloat().coerceAtLeast(1f)
+        val screenH = metrics.heightPixels.toFloat().coerceAtLeast(1f)
+        val fw = frameW.toFloat().coerceAtLeast(1f)
+        val fh = frameH.toFloat().coerceAtLeast(1f)
+        val aspectDelta = abs((fw / fh) - (screenW / screenH))
+        return if (aspectDelta < 0.08f) {
+            RectF(
+                (sx0 * fw / screenW).coerceIn(0f, fw),
+                (sy0 * fh / screenH).coerceIn(0f, fh),
+                (sx1 * fw / screenW).coerceIn(0f, fw),
+                (sy1 * fh / screenH).coerceIn(0f, fh)
+            )
+        } else {
+            val scale = min(screenW / fw, screenH / fh).coerceAtLeast(0.0001f)
+            val offsetX = (screenW - fw * scale) / 2f
+            val offsetY = (screenH - fh * scale) / 2f
+            RectF(
+                ((sx0 - offsetX) / scale).coerceIn(0f, fw),
+                ((sy0 - offsetY) / scale).coerceIn(0f, fh),
+                ((sx1 - offsetX) / scale).coerceIn(0f, fw),
+                ((sy1 - offsetY) / scale).coerceIn(0f, fh)
+            )
+        }
+    }
+
     private fun requestCleanCaptureWithoutOverlay() {
         if (!state.scanning || !state.active || mediaProjection == null) return
         if (moveOverlayView?.visibility == View.VISIBLE && activeOverlayFrom != null) {
@@ -1794,6 +1831,7 @@ class BrawlOverlayService : Service() {
         val sideHint = state.whichPlay
         val prevCleanBounds = lastCleanFrameSig?.bounds
         val prevOrientation = activeBoard?.orientation
+        val orbFrameRect = getOrbFrameRect(frameW, frameH, metrics)
 
         try {
             worker.execute {
@@ -1802,7 +1840,8 @@ class BrawlOverlayService : Service() {
                         cropped,
                         sideHint,
                         hintBounds = prevCleanBounds,
-                        hintOrientation = prevOrientation
+                        hintOrientation = prevOrientation,
+                        occluderRect = orbFrameRect
                     )
                 } catch (err: Throwable) {
                     Log.w(TAG, "BrawlBoardVision.detectBoard crashed", err)
@@ -1884,7 +1923,9 @@ class BrawlOverlayService : Service() {
                         legalMovesCount = detected?.legalMovesCount ?: 0,
                         confidence = res.confidence,
                         lastErrorStage = if (detected != null) it.lastErrorStage else "board-vision",
-                        lastErrorDetail = if (detected != null) it.lastErrorDetail else (res.reason ?: d.validationError)
+                        lastErrorDetail = if (detected != null) it.lastErrorDetail else (res.reason ?: d.validationError),
+                        adjacentRatio = d.adjacentRatio,
+                        colorMargin = d.colorMargin
                     )
                 }
 
@@ -2134,7 +2175,7 @@ class BrawlOverlayService : Service() {
                 textZoom = 100
                 val baseUa = userAgentString ?: ""
                 if (!baseUa.contains("NexoraFloatingBrawl/") && !baseUa.contains("NexusFloatingBrawl/")) {
-                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.02".trim()
+                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.03".trim()
                 }
             }
 

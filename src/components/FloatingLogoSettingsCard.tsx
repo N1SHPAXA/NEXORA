@@ -102,7 +102,7 @@ export function FloatingLogoSettingsCard() {
             <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <span>NEXORA Floating Logo</span>
               <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300">
-                v{status?.version || '1.404.02'}
+                v{status?.version || '1.404.03'}
               </span>
             </h2>
             <p className="text-xs text-slate-400">

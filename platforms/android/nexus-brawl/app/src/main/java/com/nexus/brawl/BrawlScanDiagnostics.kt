@@ -40,7 +40,11 @@ data class VisionDiagnostics(
     val candidateFen: String = "",
     val validationError: String = "",
     val rawBounds: RectF? = null,
-    val pieces: List<PreviewPieceMarker> = emptyList()
+    val pieces: List<PreviewPieceMarker> = emptyList(),
+    val adjacentRatio: Double = 0.0,
+    val colorMargin: Double = 0.0,
+    val aspectRatio: Double = 1.0,
+    val orientationConfidence: Int = 0
 )
 
 data class ScanDiagnosticSnapshot(
@@ -80,7 +84,9 @@ data class ScanDiagnosticSnapshot(
     val recommendedMoveStatus: String = "None",
     val lastErrorStage: String = "",
     val lastErrorDetail: String = "",
-    val hasPreview: Boolean = false
+    val hasPreview: Boolean = false,
+    val adjacentRatio: Double = 0.0,
+    val colorMargin: Double = 0.0
 )
 
 /**
@@ -262,7 +268,7 @@ object BrawlScanDiagnostics {
             appendLine("Frame details:     ${s.frameWidth}x${s.frameHeight}, pixelStride=${s.pixelStride}, rowStride=${s.rowStride}, remaining=${s.bufferRemaining}")
             appendLine("Image conversion:  ${s.imageConversionStatus}")
             appendLine("Board detection:   ${s.boardDetectionStatus}")
-            appendLine("Method:            ${s.detectionMethod} (edgeX=${"%.1f".format(s.edgeScoreX)}, edgeY=${"%.1f".format(s.edgeScoreY)}, rgbDiff=${"%.1f".format(s.rgbDiff)}, parity=${s.parityHits}/64)")
+            appendLine("Method:            ${s.detectionMethod} (edgeX=${"%.1f".format(s.edgeScoreX)}, edgeY=${"%.1f".format(s.edgeScoreY)}, rgbDiff=${"%.1f".format(s.rgbDiff)}, parity=${s.parityHits}/64, alt=${(s.adjacentRatio * 100).toInt()}%, colorGap=${"%.1f".format(s.colorMargin)})")
             appendLine("Board coordinates: ${s.boardCoordsText}")
             appendLine("Square detection:  ${s.squareDetectionStatus}")
             appendLine("Piece recognition: ${s.pieceRecognitionStatus}")
