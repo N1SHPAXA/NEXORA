@@ -13,6 +13,8 @@
  * Run with: npx tsx scripts/test-brawl-themes.ts
  */
 
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import { detectBoardFromImageData, type ScreenVisionResult } from '../src/engine/universalBoardVision';
 
 type PieceChar = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
@@ -431,6 +433,46 @@ const CASES: ThemeCase[] = [
       style: 'fantasy', grain: 6, coords: true, orientation: 'b', fenPlacement: START_POS,
     },
   },
+  {
+    id: 'UNSEEN-7', group: 'unseen', name: 'Rose / Espresso Shaded3D (Marbled)', width: 720, height: 1280,
+    board: {
+      x: 24, y: 310, w: 672, h: 672,
+      light: { r: 232, g: 208, b: 200 }, dark: { r: 108, g: 64, b: 62 },
+      whiteFill: { r: 248, g: 240, b: 230 }, blackFill: { r: 38, g: 22, b: 24 },
+      whiteStroke: { r: 30, g: 18, b: 18 }, blackStroke: { r: 224, g: 202, b: 196 },
+      style: 'shaded3d', checkerTex: 8, coords: true, orientation: 'w', fenPlacement: TACTIC_POS,
+    },
+  },
+  {
+    id: 'UNSEEN-8', group: 'unseen', name: 'Emerald / Gold Textured Fantasy', width: 960, height: 540,
+    board: {
+      x: 260, y: 50, w: 440, h: 440,
+      light: { r: 208, g: 226, b: 198 }, dark: { r: 58, g: 112, b: 84 },
+      whiteFill: { r: 246, g: 230, b: 164 }, blackFill: { r: 24, g: 48, b: 36 },
+      whiteStroke: { r: 24, g: 38, b: 28 }, blackStroke: { r: 208, g: 218, b: 184 },
+      style: 'fantasy', grain: 7, border: { r: 224, g: 232, b: 220 }, borderPx: 3, coords: true, orientation: 'w', fenPlacement: MIDDLE_POS,
+    },
+  },
+  {
+    id: 'UNSEEN-9', group: 'unseen', name: 'Ocean / Coral Cartoon (Noisy)', width: 540, height: 960,
+    board: {
+      x: 22, y: 212, w: 496, h: 496,
+      light: { r: 174, g: 218, b: 232 }, dark: { r: 44, g: 108, b: 148 },
+      whiteFill: { r: 240, g: 250, b: 244 }, blackFill: { r: 206, g: 98, b: 64 },
+      whiteStroke: { r: 22, g: 42, b: 54 }, blackStroke: { r: 52, g: 20, b: 14 },
+      style: 'cartoon', checkerTex: 9, coords: true, orientation: 'b', fenPlacement: START_POS,
+    },
+  },
+  {
+    id: 'UNSEEN-10', group: 'unseen', name: 'Obsidian / Silver Outlined', width: 960, height: 540,
+    board: {
+      x: 260, y: 50, w: 440, h: 440,
+      light: { r: 204, g: 208, b: 216 }, dark: { r: 66, g: 72, b: 86 },
+      whiteFill: { r: 246, g: 248, b: 252 }, blackFill: { r: 22, g: 24, b: 30 },
+      whiteStroke: { r: 24, g: 26, b: 32 }, blackStroke: { r: 222, g: 226, b: 234 },
+      style: 'outlined', coords: true, orientation: 'w', fenPlacement: TACTIC_POS,
+    },
+  },
 
   // Stage A — Piece-independent empty board test
   {
@@ -556,7 +598,158 @@ for (const tc of CASES) {
 }
 
 console.log('\n=== THEME-SPLIT SUMMARY ===');
-console.log(`Reference Designs (A-D):    ${refPassed}/${refTot} PASS | Exact FEN: ${refExact}/${refTot} | Piece-type: ${refTypOk}/${refTypAll} (${((refTypOk / Math.max(1, refTypAll)) * 100).toFixed(1)}%)`);
-console.log(`Unseen Holdout Themes (6):  ${unseenPassed}/${unTot} PASS | Exact FEN: ${unExact}/${unTot} | Piece-type: ${unTypOk}/${unTypAll} (${((unTypOk / Math.max(1, unTypAll)) * 100).toFixed(1)}%)`);
-printCM('CONFUSION MATRIX — REFERENCE DESIGNS (A-D):', refCM);
-printCM('CONFUSION MATRIX — UNSEEN HOLDOUT THEMES (6):', unseenCM);
+console.log(`Synthetic Ref (A-D):        ${refPassed}/${refTot} PASS | Exact FEN: ${refExact}/${refTot} | Piece-type: ${refTypOk}/${refTypAll} (${((refTypOk / Math.max(1, refTypAll)) * 100).toFixed(1)}%)`);
+console.log(`Unseen Holdout Themes (${unTot}): ${unseenPassed}/${unTot} PASS | Exact FEN: ${unExact}/${unTot} | Piece-type: ${unTypOk}/${unTypAll} (${((unTypOk / Math.max(1, unTypAll)) * 100).toFixed(1)}%)`);
+printCM('CONFUSION MATRIX — SYNTHETIC REFERENCE (A-D):', refCM);
+printCM(`CONFUSION MATRIX — UNSEEN HOLDOUT THEMES (${unTot}):`, unseenCM);
+
+// ---------------------------------------------------------------------------
+// REAL SUPPLIED ANDROID SCREENSHOTS (strict pixel-level regression verification)
+// ---------------------------------------------------------------------------
+interface RealCase {
+  id: string;
+  name: string;
+  path: string;
+  width: number;
+  height: number;
+  expectedRect: { left: number; top: number; width: number; height: number };
+  orientation: 'w' | 'b';
+  fenPlacement: string;
+}
+
+const REAL_CASES: RealCase[] = [
+  {
+    id: 'REAL-PURPLE',
+    name: 'REAL: NEXORA Purple',
+    path: 'public/assets/aistudio/purple_af7e0e96.jpeg',
+    width: 738,
+    height: 1599,
+    expectedRect: { left: 80, top: 788, width: 577, height: 576 },
+    orientation: 'w',
+    fenPlacement: START_POS,
+  },
+  {
+    id: 'REAL-MONO',
+    name: 'REAL: Chess.com Monochrome Textured',
+    path: 'public/assets/aistudio/WhatsApp_Image_2026-12-27_at_10.05.39_51107b16.jpeg',
+    width: 738,
+    height: 1599,
+    expectedRect: { left: 0, top: 504, width: 738, height: 735 },
+    orientation: 'w',
+    fenPlacement: START_POS,
+  },
+  {
+    id: 'REAL-GREEN',
+    name: 'REAL: Chess.com Green Fantasy',
+    path: 'public/assets/aistudio/WhatsApp_Image_2026-12-27_at_10.05.39__1__3ec0c927.jpeg',
+    width: 738,
+    height: 1599,
+    expectedRect: { left: 0, top: 503, width: 737, height: 737 },
+    orientation: 'w',
+    fenPlacement: START_POS,
+  },
+  {
+    id: 'REAL-BLUE',
+    name: 'REAL: Chess.com Blue Cartoon (Ice)',
+    path: 'public/assets/aistudio/WhatsApp_Image_2026-12-27_at_10.05.39__2__39e833df.jpeg',
+    width: 738,
+    height: 1599,
+    expectedRect: { left: 0, top: 503, width: 737, height: 737 },
+    orientation: 'w',
+    fenPlacement: START_POS,
+  },
+];
+
+function iouRect(
+  a: { left: number; top: number; width: number; height: number },
+  b: { left: number; top: number; width: number; height: number }
+): number {
+  const ix0 = Math.max(a.left, b.left);
+  const iy0 = Math.max(a.top, b.top);
+  const ix1 = Math.min(a.left + a.width, b.left + b.width);
+  const iy1 = Math.min(a.top + a.height, b.top + b.height);
+  if (ix1 <= ix0 || iy1 <= iy0) return 0;
+  const inter = (ix1 - ix0) * (iy1 - iy0);
+  return inter / (a.width * a.height + b.width * b.height - inter);
+}
+
+console.log('\n=== REAL SUPPLIED ANDROID SCREENSHOTS (STRICT CHECK) ===');
+const realCM = makeCM();
+let realPassed = 0; let realTot = 0;
+let realLocOk = 0; let realOccOk = 0; let realOccAll = 0;
+let realColOk = 0; let realColAll = 0; let realTypOk = 0; let realTypAll = 0;
+let realExact = 0; let realFP = 0; let realFN = 0;
+
+for (const rc of REAL_CASES) {
+  if (!fs.existsSync(rc.path)) {
+    console.log(`[SKIP] ${rc.name} — file missing: ${rc.path}`);
+    continue;
+  }
+  const raw = execFileSync('convert', [rc.path, '-alpha', 'on', '-depth', '8', 'rgba:-'], {
+    maxBuffer: 24 * 1024 * 1024,
+  });
+  const rgba = new Uint8ClampedArray(raw.buffer, raw.byteOffset, raw.byteLength);
+  const t0 = performance.now();
+  const res = detectBoardFromImageData(rgba, rc.width, rc.height, rc.width, rc.height);
+  const ms = Math.round(performance.now() - t0);
+
+  realTot++;
+  const iou = res.rect ? iouRect(res.rect, rc.expectedRect) : 0;
+  const locOk = res.found && iou >= 0.92;
+  if (locOk) realLocOk++;
+
+  const logical = parsePlacement(rc.fenPlacement);
+  const detMap = new Map<string, { color: 'w' | 'b'; type: PieceChar }>();
+  for (const p of res.detectedPieces || []) detMap.set(`${p.r},${p.c}`, { color: p.color, type: p.type });
+
+  let occOk = 0; let colOk = 0; let colTot = 0; let typOk = 0; let typTot = 0;
+  let fp = 0; let fn = 0;
+  const errs: string[] = [];
+  for (let lr = 0; lr < 8; lr++) {
+    for (let lc = 0; lc < 8; lc++) {
+      const vr = rc.orientation === 'b' ? 7 - lr : lr;
+      const vc = rc.orientation === 'b' ? 7 - lc : lc;
+      const gt = logical[lr][lc];
+      const dt = detMap.get(`${vr},${vc}`) || null;
+      realOccAll++;
+      if ((gt !== null) === (dt !== null)) { occOk++; realOccOk++; }
+      else if (!gt && dt) { fp++; realFP++; errs.push(`FP(${vr},${vc}:${dt.color}${dt.type})`); }
+      else if (gt && !dt) { fn++; realFN++; errs.push(`FN(${vr},${vc}:${gt.color}${gt.type})`); }
+      if (gt && dt) {
+        colTot++; realColAll++;
+        if (gt.color === dt.color) { colOk++; realColOk++; }
+        else errs.push(`COL(${vr},${vc}:${gt.color}${gt.type}->${dt.color})`);
+        typTot++; realTypAll++;
+        realCM[gt.type][dt.type]++;
+        if (gt.type === dt.type) { typOk++; realTypOk++; }
+        else errs.push(`TYP(${vr},${vc}:${gt.color}${gt.type}->${dt.color}${dt.type})`);
+      }
+    }
+  }
+  const exactFen = Boolean(res.fen && !res.uncertain && res.fen.split(' ')[0] === rc.fenPlacement);
+  if (exactFen) realExact++;
+  const sqCount = res.squareCoords?.length || 0;
+  const pass = locOk && sqCount === 64 && occOk === 64 && colOk === 32 && typOk === 32 && exactFen && res.orientation === rc.orientation && res.confidence >= 80;
+  if (pass) realPassed++;
+
+  console.log(
+    `[${pass ? 'PASS' : 'FAIL'}] ${rc.name.padEnd(36)} IoU=${iou.toFixed(3)} sq=${sqCount} occ=${occOk}/64 col=${colOk}/${colTot} typ=${typOk}/${typTot} ori=${res.orientation}/${rc.orientation} conf=${res.confidence}% unc=${res.uncertain} exactFEN=${exactFen} ${ms}ms`
+  );
+  console.log(`       rect=${JSON.stringify(res.rect)} FEN=${res.fen}`);
+  if (res.reason) console.log(`       reason=${res.reason}`);
+  if (errs.length) console.log(`       errs(${errs.length}): ${errs.join(' ')}`);
+}
+
+if (realTot > 0) {
+  console.log('\n=== REAL SCREENSHOT SUMMARY ===');
+  console.log(`Real Pass Rate:          ${realPassed}/${realTot}`);
+  console.log(`Board Localization:      ${realLocOk}/${realTot}`);
+  console.log(`Square Occupancy:        ${realOccOk}/${realOccAll} (${((realOccOk / Math.max(1, realOccAll)) * 100).toFixed(1)}%) | FP=${realFP} FN=${realFN}`);
+  console.log(`Side Color Accuracy:     ${realColOk}/${realColAll} (${((realColOk / Math.max(1, realColAll)) * 100).toFixed(1)}%)`);
+  console.log(`Piece Type Accuracy:     ${realTypOk}/${realTypAll} (${((realTypOk / Math.max(1, realTypAll)) * 100).toFixed(1)}%)`);
+  console.log(`Exact FEN Match:         ${realExact}/${realTot}`);
+  printCM('CONFUSION MATRIX — REAL ANDROID SCREENSHOTS (4):', realCM);
+  if (realPassed < realTot) {
+    process.exitCode = 1;
+  }
+}

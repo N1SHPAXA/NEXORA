@@ -2217,7 +2217,7 @@ class BrawlOverlayService : Service() {
                 textZoom = 100
                 val baseUa = userAgentString ?: ""
                 if (!baseUa.contains("NexoraFloatingBrawl/") && !baseUa.contains("NexusFloatingBrawl/")) {
-                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.04".trim()
+                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.05".trim()
                 }
             }
 

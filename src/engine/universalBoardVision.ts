@@ -428,6 +428,11 @@ interface VisionOccupiedSquare {
   c: number;
   coreLum: number;
   interiorLum: number;
+  fgP10: number;
+  fgP50: number;
+  fgP90: number;
+  fgMidRange: number;
+  localBgLum: number;
   fgR: number;
   fgG: number;
   fgB: number;
@@ -1135,6 +1140,52 @@ function vComputeOtsuThreshold(values: number[]): number {
   return bestCount > 0 ? bestSum / bestCount : 128;
 }
 
+function vOtsuStats(values: number[]): { threshold: number; gap: number; eta2: number; lowCnt: number; highCnt: number } {
+  const n = values.length;
+  if (n < 2) return { threshold: 128, gap: 0, eta2: 0, lowCnt: 0, highCnt: 0 };
+  let meanAll = 0;
+  for (let i = 0; i < n; i++) meanAll += values[i];
+  meanAll /= n;
+  let totalVar = 0;
+  for (let i = 0; i < n; i++) {
+    const d = values[i] - meanAll;
+    totalVar += d * d;
+  }
+  totalVar /= n;
+  if (totalVar < 1e-3) return { threshold: meanAll, gap: 0, eta2: 0, lowCnt: 0, highCnt: n };
+
+  const minV = Math.floor(Math.min(...values));
+  const maxV = Math.ceil(Math.max(...values));
+  let bestVar = -1;
+  let bestSum = 0;
+  let bestCount = 0;
+  let bestLow = 0;
+  let bestHigh = 0;
+  let bestGap = 0;
+  for (let th = minV + 1; th <= maxV; th += 2) {
+    let w1 = 0; let s1 = 0;
+    let w2 = 0; let s2 = 0;
+    for (let i = 0; i < n; i++) {
+      const v = values[i];
+      if (v < th) { w1++; s1 += v; } else { w2++; s2 += v; }
+    }
+    if (w1 > 0 && w2 > 0) {
+      const m1 = s1 / w1;
+      const m2 = s2 / w2;
+      const between = (w1 / n) * (w2 / n) * (m1 - m2) * (m1 - m2);
+      if (between > bestVar + 1e-4) {
+        bestVar = between; bestSum = th; bestCount = 1;
+        bestLow = w1; bestHigh = w2; bestGap = m2 - m1;
+      } else if (Math.abs(between - bestVar) <= 1e-4) {
+        bestSum += th; bestCount++;
+      }
+    }
+  }
+  const threshold = bestCount > 0 ? bestSum / bestCount : meanAll;
+  const eta2 = bestVar > 0 ? Math.min(1, bestVar / totalVar) : 0;
+  return { threshold, gap: bestGap, eta2, lowCnt: bestLow, highCnt: bestHigh };
+}
+
 function vClassifyPieceSides(occupied: VisionOccupiedSquare[]): {
   whiteCount: number;
   blackCount: number;
@@ -1142,24 +1193,94 @@ function vClassifyPieceSides(occupied: VisionOccupiedSquare[]): {
   method: string;
   ambiguous: boolean;
 } {
-  const th = vComputeOtsuThreshold(occupied.map((c) => c.coreLum));
-  let lowSum = 0; let lowCnt = 0;
-  let highSum = 0; let highCnt = 0;
-  for (const c of occupied) {
-    if (c.coreLum >= th) {
-      c.color = 'w'; highSum += c.coreLum; highCnt++;
-    } else {
-      c.color = 'b'; lowSum += c.coreLum; lowCnt++;
+  // Compare 1D Otsu Fisher separability (eta^2 = between-class / total variance) across:
+  //   - coreLum: best for solid flat/3D/synthetic outlined pieces
+  //   - fgMidRange = (fgP10 + fgP90) / 2: immune to semi-transparent/double-outlined gradient skirts
+  //   - fgP90: best for highlight-separated glossy/outlined sets on contrasting squares
+  const coreVals = occupied.map((c) => c.coreLum);
+  const midVals = occupied.map((c) => c.fgMidRange);
+  const p90Vals = occupied.map((c) => c.fgP90);
+
+  const coreStats = vOtsuStats(coreVals);
+  const midStats = vOtsuStats(midVals);
+  const p90Stats = vOtsuStats(p90Vals);
+
+  // Measure square-background bleed correlation on coreLum:
+  // If coreLum correlates strongly with localBgLum inside a putative side cluster,
+  // double-outlined/translucent pieces are being shifted by the square color.
+  const sqBgLeak = (vals: number[], th: number): number => {
+    const lowX: number[] = []; const lowY: number[] = [];
+    const hiX: number[] = []; const hiY: number[] = [];
+    for (let i = 0; i < occupied.length; i++) {
+      if (vals[i] < th) { lowX.push(occupied[i].localBgLum); lowY.push(vals[i]); }
+      else { hiX.push(occupied[i].localBgLum); hiY.push(vals[i]); }
     }
-  }
-  const lumGap = lowCnt > 0 && highCnt > 0 ? highSum / highCnt - lowSum / lowCnt : 0;
-  if (lowCnt > 0 && highCnt > 0 && lumGap >= 22) {
-    return { whiteCount: highCnt, blackCount: lowCnt, margin: lumGap, method: 'otsu-lum', ambiguous: false };
+    const maxAbsCorr = (xs: number[], ys: number[]) => {
+      if (xs.length < 4) return 0;
+      const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+      const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+      let num = 0; let dx = 0; let dy = 0;
+      for (let i = 0; i < xs.length; i++) {
+        const a = xs[i] - mx; const b = ys[i] - my;
+        num += a * b; dx += a * a; dy += b * b;
+      }
+      const den = Math.sqrt(dx * dy);
+      return den < 1 ? 0 : Math.abs(num / den);
+    };
+    return Math.max(maxAbsCorr(lowX, lowY), maxAbsCorr(hiX, hiY));
+  };
+
+  // Fisher criterion adjusted slightly for balance and square-background independence.
+  // When coreLum suffers hollow/double-outlined outlier flips (low eta^2 < 0.91) while
+  // fgMidRange or fgP90 achieves clean bimodal separation (eta^2 >= 0.95, boundaryGap >= 20),
+  // prefer the cleaner feature rather than letting outline halo correlation override it.
+  const scoreFeature = (
+    vals: number[],
+    st: ReturnType<typeof vOtsuStats>,
+    minGap: number,
+    prefer: number,
+    isCore: boolean
+  ): number => {
+    if (st.lowCnt === 0 || st.highCnt === 0 || st.gap < minGap) return -1;
+    const leak = sqBgLeak(vals, st.threshold);
+    // Compute exact normalized margin between closest pair across the threshold
+    let maxLow = -Infinity; let minHigh = Infinity;
+    for (const v of vals) {
+      if (v < st.threshold) { if (v > maxLow) maxLow = v; }
+      else { if (v < minHigh) minHigh = v; }
+    }
+    const boundaryGap = Math.max(0, minHigh - maxLow);
+    const cleanSepBonus = boundaryGap >= 16 ? 0.16 : boundaryGap >= 8 ? 0.12 : boundaryGap >= 3 ? 0.05 : -0.10;
+    const outlierPenalty = isCore && st.eta2 < 0.91 ? -0.14 : 0;
+    const effectiveLeak = !isCore && st.eta2 >= 0.95 && boundaryGap >= 20 ? Math.min(leak, 0.25) : leak;
+    return st.eta2 + cleanSepBonus + prefer + outlierPenalty - effectiveLeak * 0.18;
+  };
+
+  const candidates = [
+    { name: 'otsu-core', vals: coreVals, st: coreStats, score: scoreFeature(coreVals, coreStats, 22, 0.04, true) },
+    { name: 'otsu-midrange', vals: midVals, st: midStats, score: scoreFeature(midVals, midStats, 18, 0.0, false) },
+    { name: 'otsu-p90', vals: p90Vals, st: p90Stats, score: scoreFeature(p90Vals, p90Stats, 24, -0.02, false) },
+  ].sort((a, b) => b.score - a.score);
+
+  const best = candidates[0];
+  if (best && best.score > 0.35) {
+    let lowSum = 0; let lowCnt = 0;
+    let highSum = 0; let highCnt = 0;
+    for (let i = 0; i < occupied.length; i++) {
+      const v = best.vals[i];
+      if (v >= best.st.threshold) {
+        occupied[i].color = 'w'; highSum += v; highCnt++;
+      } else {
+        occupied[i].color = 'b'; lowSum += v; lowCnt++;
+      }
+    }
+    const gap = lowCnt > 0 && highCnt > 0 ? highSum / highCnt - lowSum / lowCnt : 0;
+    if (lowCnt > 0 && highCnt > 0 && gap >= 18) {
+      return { whiteCount: highCnt, blackCount: lowCnt, margin: gap, method: best.name, ambiguous: false };
+    }
   }
 
   // Chroma 2-means fallback for equal-luminance stylized/colored piece themes.
-  // Use interior body RGB (excluding outer stroke/outline) so dark colored pieces
-  // with bright outlines do not get clustered with white pieces.
   const feats = occupied.map((p) => {
     const r = p.hasInteriorRgb ? p.intR : p.fgR;
     const g = p.hasInteriorRgb ? p.intG : p.fgG;
@@ -1197,8 +1318,8 @@ function vClassifyPieceSides(occupied: VisionOccupiedSquare[]): {
     else { occupied[i].color = 'b'; bc++; }
   }
   const sepDist = Math.sqrt(dSq(c0, c1));
-  const ambiguous = wc === 0 || bc === 0 || (lumGap < 16 && sepDist < 36);
-  return { whiteCount: wc, blackCount: bc, margin: Math.max(lumGap, sepDist * 0.55), method: 'chroma-kmeans', ambiguous };
+  const ambiguous = wc === 0 || bc === 0 || (coreStats.gap < 16 && sepDist < 36);
+  return { whiteCount: wc, blackCount: bc, margin: Math.max(coreStats.gap, sepDist * 0.55), method: 'chroma-kmeans', ambiguous };
 }
 
 function vClassifyPieceType(
@@ -1211,6 +1332,8 @@ function vClassifyPieceType(
   const relHeight = Math.max(0.45, Math.min(1.20, cell.bboxH / refHeight));
   const headNeckRatio = cell.headW / Math.max(0.08, cell.neckW);
   const crownHeadRatio = cell.crownW / Math.max(0.08, cell.headW);
+  const crownBodyRatio = cell.crownW / Math.max(0.08, cell.bodyW);
+  const neckBodyRatio = cell.neckW / Math.max(0.08, cell.bodyW);
 
   let bestType: PieceType = allowPawn ? 'p' : 'b';
   let secondType: PieceType = bestType === 'p' ? 'b' : 'r';
@@ -1222,45 +1345,125 @@ function vClassifyPieceType(
     if (arch.type === 'p' && !allowPawn) continue;
 
     let score = -(
-      Math.abs(relMass - arch.relMass) * 1.45 +
-      Math.abs(relHeight - arch.relHeight) * 1.85 +
-      Math.abs(cell.crownW - arch.crownW) * 1.25 +
+      Math.abs(relMass - arch.relMass) * 1.90 +
+      Math.abs(relHeight - arch.relHeight) * 1.40 +
+      Math.abs(cell.crownW - arch.crownW) * 1.35 +
       Math.abs(cell.headW - arch.headW) * 1.35 +
       Math.abs(cell.neckW - arch.neckW) * 1.15 +
-      Math.abs(cell.bodyW - arch.bodyW) * 0.85 +
-      Math.abs(cell.baseW - arch.baseW) * 0.65 +
-      Math.abs(cell.crownPeaks - arch.crownPeaks) * 0.95 +
-      Math.abs(cell.symmetry - arch.symmetry) * (arch.type === 'n' ? 2.6 : 1.6) +
-      Math.abs(cell.vCentroid - arch.vCentroid) * 0.95
+      Math.abs(cell.bodyW - arch.bodyW) * 0.90 +
+      Math.abs(cell.baseW - arch.baseW) * 0.55 +
+      Math.abs(cell.crownPeaks - arch.crownPeaks) * 0.50 +
+      Math.abs(cell.symmetry - arch.symmetry) * (arch.type === 'n' ? 2.5 : 1.5) +
+      Math.abs(cell.vCentroid - arch.vCentroid) * 0.90
     );
 
-    // Discriminative structural priors preventing pawn<->bishop, knight<->bishop, and rook<->queen confusions
+    // Smooth, scale-invariant structural priors valid for both slim synthetic silhouettes
+    // and real-world Staunton / cartoon / fantasy / double-outlined piece sets:
     if (arch.type === 'p') {
-      if (relHeight <= 0.84) score += 0.42;
-      if (headNeckRatio <= 1.08 && cell.headW <= 0.39) score += 0.28;
-      if (cell.crownPeaks <= 1.18) score += 0.14;
-      if (relHeight >= 0.89) score -= 0.45;
+      // Pawns are compact in mass (never heavy back-rank pieces) and have rounded ball heads
+      // (higher crownW/headW ratio than pointed bishops).
+      if (relMass <= 0.64) score += 0.54;
+      else if (relMass <= 0.68) score += 0.16;
+      else score -= (relMass - 0.68) * 2.8;
+      if (relHeight <= 0.86) score += 0.42;
+      else if (relHeight >= 0.96) score -= (relHeight - 0.96) * 3.0;
+      if (cell.headW <= 0.46 && cell.crownW <= 0.36) score += 0.24;
+      if (cell.bodyW <= 0.66 && cell.symmetry >= 0.86 && relHeight <= 0.87 && relMass <= 0.66) score += 0.18;
+      if (cell.crownPeaks <= 1.35) score += 0.12;
+      if (cell.crownW >= 0.48 && cell.headW <= 0.46 && relMass <= 0.84) score += 0.24;
+      // Rounded pawn head vs pointed bishop mitre: pawns keep wide top relative to head width.
+      if (allowPawn && relMass <= 0.75 && cell.headW <= 0.48 && cell.crownW >= 0.28 && crownHeadRatio >= 0.64 && relHeight <= 0.945) score += 0.72;
+      if (allowPawn && relMass <= 0.65 && relHeight <= 0.94 && cell.headW <= 0.46 && cell.crownPeaks <= 1.35) score += 0.46;
+      if (allowPawn && relMass <= 0.58 && cell.headW <= 0.42 && cell.neckW <= 0.48) score += 0.70;
+      // Small compact pawn with noisy shadow still has small height & low symmetry compared to a knight/rook.
+      if (allowPawn && relHeight <= 0.86 && relMass <= 0.68 && cell.symmetry < 0.82 && cell.bodyW <= 0.52) score += 0.64;
     }
     if (arch.type === 'b') {
-      if (relHeight >= 0.86 && headNeckRatio >= 1.14 && cell.symmetry >= 0.9) score += 0.38;
-      if (cell.crownPeaks <= 1.2 && crownHeadRatio <= 0.86) score += 0.20;
-      if (relHeight <= 0.83) score -= 0.48;
-      if (cell.symmetry < 0.86) score -= 0.35;
+      // Bishops are tall, symmetric, with a narrow pointed mitre tip (low crownW/headW) & sloped head.
+      if (cell.crownW <= 0.28 && crownHeadRatio <= 0.72) score += 0.34;
+      if (relHeight >= 0.88 && cell.symmetry >= 0.84) score += 0.28;
+      if (relMass >= 0.58 && relMass <= 0.82) score += 0.18;
+      if (cell.vCentroid >= 0.56) score += 0.14;
+      if (allowPawn && relMass <= 0.64 && relHeight <= 0.86) score -= 0.52;
+      if (allowPawn && relHeight <= 0.84) score -= 0.42;
+      if (allowPawn && relMass <= 0.58 && cell.headW <= 0.42 && cell.neckW <= 0.48) score -= 0.62;
+      if (allowPawn && relMass <= 0.75 && cell.headW <= 0.48 && cell.crownW >= 0.28 && crownHeadRatio >= 0.64 && relHeight <= 0.945) score -= 0.62;
+      if (allowPawn && relMass <= 0.65 && relHeight <= 0.94 && cell.headW <= 0.46 && cell.crownPeaks <= 1.35) score -= 0.42;
+      if (cell.headW >= 0.62 && cell.neckW >= 0.72) score -= 0.36;
+      // Narrow pointed mitre profile still indicates a bishop even if a base shadow or crack lowers symmetry/adds a tip notch.
+      if (
+        !allowPawn &&
+        cell.crownW <= 0.25 &&
+        cell.headW <= 0.51 &&
+        cell.neckW <= 0.67 &&
+        relHeight >= 0.90 &&
+        cell.vCentroid >= 0.52 &&
+        (cell.crownPeaks <= 1.25 || (cell.crownW <= 0.22 && cell.headW <= 0.46 && cell.crownPeaks <= 2.15))
+      ) {
+        score += 0.58;
+      }
     }
     if (arch.type === 'n') {
-      if (cell.symmetry < 0.86) score += 0.56;
-      if (cell.symmetry < 0.86 && cell.neckW >= 0.50 && cell.headW >= 0.48) score += 0.22;
-      if (cell.symmetry >= 0.92) score -= 0.55;
+      // Knights are wide through the neck/head AND asymmetric (horse profile).
+      // Guard against bishops whose side shadow/stone crack lowers symmetry, and compact shadowed pawns.
+      const looksPointedBishop =
+        cell.crownW <= 0.25 &&
+        cell.headW <= 0.51 &&
+        cell.neckW <= 0.67 &&
+        cell.vCentroid >= 0.52 &&
+        (cell.crownPeaks <= 1.25 || (cell.crownW <= 0.22 && cell.headW <= 0.46 && cell.crownPeaks <= 2.15));
+      const narrowPawnLike = allowPawn && ((cell.headW <= 0.47 && relMass <= 0.76 && relHeight <= 0.94) || (relHeight <= 0.86 && relMass <= 0.68 && cell.bodyW <= 0.52));
+      const flatBoxyRook = !allowPawn && cell.crownW >= 0.50 && crownHeadRatio >= 0.74 && cell.neckW <= 0.62 && cell.vCentroid <= 0.54;
+      if (cell.symmetry < 0.86 && !looksPointedBishop && !narrowPawnLike && !flatBoxyRook) score += 0.60;
+      if (cell.headW >= 0.55 && cell.neckW >= 0.55) score += 0.34;
+      if (cell.symmetry < 0.86 && cell.neckW >= 0.50 && cell.headW >= 0.48 && !looksPointedBishop && !flatBoxyRook) score += 0.18;
+      if (cell.crownW <= 0.42 && cell.crownPeaks <= 1.85 && cell.headW >= 0.48) score += 0.10;
+      if (cell.symmetry >= 0.91 && cell.headW < 0.58) score -= 0.55;
+      if (looksPointedBishop) score -= 0.58;
+      if (narrowPawnLike) score -= 0.56;
+      if (flatBoxyRook) score -= 0.52;
+      if (relMass <= 0.54 && allowPawn) score -= 0.35;
     }
     if (arch.type === 'r') {
-      if (cell.crownW >= 0.48 && crownHeadRatio >= 0.90 && cell.symmetry >= 0.86) score += 0.46;
-      if (cell.crownPeaks >= 1.3 && cell.crownPeaks <= 2.25) score += 0.34;
-      if (relHeight <= 0.94 && cell.vCentroid <= 0.55) score += 0.18;
+      // Both real (3-crenellation) and thick cartoon/synthetic rooks are compact in HEIGHT
+      // (relHeight <= 0.955) with flat boxy tops (crownW/headW >= 0.74), solid headW >= 0.47,
+      // and straight vertical walls (neckW <= 0.66). Very flat boxy towers remain rooks even
+      // if a corner coordinate shadow lowers mirror symmetry slightly (e.g. a1/h1/h8).
+      const flaredQueen = cell.headW >= 0.80 && cell.neckW >= 0.75 && crownHeadRatio <= 0.78;
+      const flatBoxyTop = !allowPawn && cell.crownW >= 0.50 && crownHeadRatio >= 0.74 && cell.neckW <= 0.62 && cell.vCentroid <= 0.54;
+      const compactHeight = relHeight <= 0.955 && !flaredQueen && (cell.symmetry >= 0.82 || flatBoxyTop);
+      if (compactHeight && cell.crownW >= 0.44 && cell.headW >= 0.47 && crownHeadRatio >= 0.74) score += 0.64;
+      if (compactHeight && crownBodyRatio >= 0.78 && cell.headW >= 0.47) score += 0.28;
+      if (compactHeight && cell.crownPeaks >= 1.45 && cell.crownPeaks <= 3.35 && cell.crownW >= 0.44 && cell.headW >= 0.47) score += 0.34;
+      if (compactHeight && cell.vCentroid <= 0.56 && cell.headW >= 0.47) score += 0.26;
+      if (compactHeight && cell.neckW <= 0.66 && cell.headW >= 0.47 && cell.headW <= 0.70) score += 0.20;
+      if (compactHeight && cell.symmetry >= 0.86) score += 0.08;
+      if (flatBoxyTop && relHeight <= 0.955) score += 0.32;
+      // Tall pieces, flared-collar queens, asymmetric blobs, and low-res pawns with pin-thin heads are NOT rooks.
+      if (relHeight >= 0.96) score -= 0.62;
+      if (flaredQueen) score -= 0.62;
+      if (cell.crownW - cell.headW > 0.16 && cell.headW < 0.47) score -= 0.55;
+      if (crownHeadRatio < 0.68 && cell.headW >= 0.60) score -= 0.34;
+      if (allowPawn && relMass <= 0.68 && cell.symmetry < 0.82) score -= 0.45;
+      if (allowPawn && relMass <= 0.76 && cell.headW <= 0.48 && cell.symmetry < 0.82 && cell.vCentroid >= 0.54) score -= 0.45;
     }
     if (arch.type === 'q') {
-      if (cell.crownPeaks >= 2.1) score += 0.68;
-      if (relMass >= 0.92 && relHeight >= 0.94 && cell.symmetry >= 0.86) score += 0.28;
-      if (cell.crownPeaks < 1.25) score -= 0.35;
+      // Queens are taller than rooks (relHeight >= 0.955) OR have wide flared crowns/shoulders
+      // (headW >= 0.80, neckW >= 0.75, crownW/headW <= 0.78) or 4-point crowns.
+      const flaredQueen = cell.headW >= 0.80 && cell.neckW >= 0.75 && crownHeadRatio <= 0.78;
+      if (relHeight >= 0.955 && relMass >= 0.82) score += 0.58;
+      if (cell.crownPeaks >= 1.95 && (relHeight >= 0.95 || cell.headW >= 0.68 || cell.neckW >= 0.70)) score += 0.54;
+      if (cell.crownPeaks >= 3.0 && relHeight >= 0.94) score += 0.50;
+      if (cell.crownW >= 0.36 && cell.headW >= 0.62 && crownHeadRatio <= 0.86) score += 0.30;
+      if (flaredQueen && relMass >= 0.90) score += 0.62;
+      if (cell.neckW >= 0.68 && cell.bodyW >= 0.60 && relHeight >= 0.95) score += 0.28;
+      if (cell.crownPeaks < 1.25 && !flaredQueen) score -= 0.42;
+      // Penalize compact flat-topped cylindrical/cartoon towers (rooks!).
+      if (relHeight <= 0.945 && crownHeadRatio >= 0.80 && cell.crownW >= 0.48 && !flaredQueen) score -= 0.66;
+      if (neckBodyRatio <= 0.95 && relHeight <= 0.93 && cell.headW <= 0.64 && !flaredQueen) score -= 0.24;
+      if (relMass <= 0.64 && allowPawn) score -= 0.45;
+      // Asymmetric narrow-bodied noise-merged pawns are not queens.
+      if (allowPawn && cell.symmetry < 0.72 && cell.bodyW <= 0.56) score -= 0.48;
     }
 
     if (score > bestScore) {
@@ -1588,12 +1791,35 @@ export function detectBoardFromImageData(
   let occludedSquares = 0;
 
   // Board-wide inner-corner parity background (0.14 / 0.86 inside square bevel frames)
-  // prevents beveled borders (e.g. textured green/marble themes) from corrupting localBg.
+  // and per-square inner-ring samples prevent BOTH beveled outer frames (Green Fantasy)
+  // AND marbled square-to-square shading drift (Blue Ice / Stone) from corrupting localBg.
   const icLR: number[] = []; const icLG: number[] = []; const icLB: number[] = [];
   const icDR: number[] = []; const icDG: number[] = []; const icDB: number[] = [];
   const innerCorners: Array<[number, number]> = [[0.14, 0.14], [0.86, 0.14], [0.14, 0.86], [0.86, 0.86]];
+  const innerRingPts: Array<[number, number]> = [
+    [0.14, 0.14], [0.86, 0.14], [0.14, 0.86], [0.86, 0.86],
+    [0.12, 0.36], [0.12, 0.64], [0.88, 0.36], [0.88, 0.64],
+  ];
+  const sqInnerBg: Array<Array<[number, number, number]>> = Array.from({ length: 8 }, () =>
+    Array.from({ length: 8 }, () => [0, 0, 0] as [number, number, number])
+  );
+  const sqInnerSpread: number[][] = Array.from({ length: 8 }, () => Array(8).fill(0));
   for (let nr = 0; nr < 8; nr++) {
     for (let nc = 0; nc < 8; nc++) {
+      const sR: number[] = []; const sG: number[] = []; const sB: number[] = [];
+      for (const [ox, oy] of innerRingPts) {
+        const px = Math.max(0, Math.min(w - 1, Math.floor(refined.x + (nc + ox) * sqW)));
+        const py = Math.max(0, Math.min(h - 1, Math.floor(refined.y + (nr + oy) * sqH)));
+        const p = (py * w + px) * 4;
+        sR.push(img[p]); sG.push(img[p + 1]); sB.push(img[p + 2]);
+      }
+      const mr = vTrimmedMedian(sR);
+      const mg = vTrimmedMedian(sG);
+      const mb = vTrimmedMedian(sB);
+      sqInnerBg[nr][nc] = [mr, mg, mb];
+      const dists = sR.map((rv, i) => vPerceptualRgbDist(rv, sG[i], sB[i], mr, mg, mb));
+      sqInnerSpread[nr][nc] = vTrimmedMedian(dists);
+
       for (const [ox, oy] of innerCorners) {
         const px = Math.max(0, Math.min(w - 1, Math.floor(refined.x + (nc + ox) * sqW)));
         const py = Math.max(0, Math.min(h - 1, Math.floor(refined.y + (nr + oy) * sqH)));
@@ -1611,6 +1837,9 @@ export function detectBoardFromImageData(
     parityInnerBg[0][0], parityInnerBg[0][1], parityInnerBg[0][2],
     parityInnerBg[1][0], parityInnerBg[1][1], parityInnerBg[1][2]
   );
+  const allInnerSpreads: number[] = [];
+  for (let nr = 0; nr < 8; nr++) for (let nc = 0; nc < 8; nc++) allInnerSpreads.push(sqInnerSpread[nr][nc]);
+  const medianInnerSpread = vTrimmedMedian(allInnerSpreads);
 
   // Build normalized 0..1 coordinates for all 64 squares (Stage A output)
   const squareCoords: SquareCoordNormalized[] = [];
@@ -1640,12 +1869,23 @@ export function detectBoardFromImageData(
         continue;
       }
       const ringBg = parityEval.squareBg[row][col];
+      const ownInner = sqInnerBg[row][col];
       const pInner = parityInnerBg[(row + col) % 2];
-      // Use inner-corner parity bg when the outer edge ring sits on a contrasting square bevel/border.
+      // For marbled/textured boards, keep the square's OWN inner-ring background (avoids both
+      // outer bevel frames AND global-average drift across icy/wood/stone squares).
+      // Only fall back to board-wide parityInnerBg when a square's ring was hit by a highlight/bevel.
+      const ownVsParity = innerParityDiff >= 12
+        ? vPerceptualRgbDist(ownInner[0], ownInner[1], ownInner[2], pInner[0], pInner[1], pInner[2])
+        : 0;
       const ringVsInner = innerParityDiff >= 12
         ? vPerceptualRgbDist(ringBg[0], ringBg[1], ringBg[2], pInner[0], pInner[1], pInner[2])
         : 0;
-      const localBg: [number, number, number] = ringVsInner > 9 ? pInner : ringBg;
+      const localBg: [number, number, number] =
+        boardMedianRingSpread >= 14 && ownVsParity <= 42
+          ? ownInner
+          : ringVsInner > 9
+            ? pInner
+            : [ringBg[0], ringBg[1], ringBg[2]];
       const localBgLum = 0.299 * localBg[0] + 0.587 * localBg[1] + 0.114 * localBg[2];
       const x0 = Math.max(1, Math.min(w - 2, Math.floor(refined.x + (col + 0.11) * sqW)));
       const x1 = Math.max(x0 + 2, Math.min(w - 1, Math.floor(refined.x + (col + 0.89) * sqW)));
@@ -1657,7 +1897,13 @@ export function detectBoardFromImageData(
       const mask = new Uint8Array(totalCount);
 
       const sqNoise = parityEval.squareNoise[row][col];
-      const sqThresh = Math.max(fgDistThreshold, Math.min(isTexturedBoard ? 36 : 21.5, sqNoise * 1.15 + 7.5));
+      const sqSpread = Math.max(sqInnerSpread[row][col], medianInnerSpread * 0.85);
+      // On marbled/textured boards, scale threshold with local inner-ring marbling spread so
+      // natural stone/ice blotches never merge into empty squares or real pieces.
+      const marblingFloor = boardMedianRingSpread >= 14
+        ? Math.max(24, Math.min(52, sqSpread * 2.15 + 10))
+        : 0;
+      const sqThresh = Math.max(fgDistThreshold, marblingFloor, Math.min(isTexturedBoard ? 40 : 21.5, sqNoise * 1.15 + 7.5));
       const sqThreshSq = sqThresh * sqThresh;
 
       let fgCount = 0;
@@ -1709,8 +1955,9 @@ export function detectBoardFromImageData(
         }
       }
 
-      // 3x3 despeckle pass removes isolated wood-grain/noise pixels before bounding box & crown extraction
-      const doDespeckle = sqNoise >= 3.0;
+      // 3x3 despeckle pass removes isolated wood-grain/marble/ice noise pixels before bounding box & crown extraction
+      const doDespeckle = sqNoise >= 3.0 || boardMedianRingSpread >= 12;
+      const minNeighbors = sqNoise >= 8.0 || boardMedianRingSpread >= 20 ? 3 : 2;
       const cleanMask = doDespeckle ? new Uint8Array(totalCount) : mask;
       if (doDespeckle) {
         for (let ly = 0; ly < boxH; ly++) {
@@ -1729,13 +1976,85 @@ export function detectBoardFromImageData(
                 if (nx >= 0 && nx < boxW && mask[nrow + nx]) nb++;
               }
             }
-            if (nb >= 2) cleanMask[mi] = 1;
+            if (nb >= minNeighbors) cleanMask[mi] = 1;
           }
         }
       }
 
-      // Suppress disconnected corner coordinate glyphs (e.g. rank '1'-'8' top-left, file 'a'-'h' bottom-right)
-      // so rooks/pawns on edge files and ranks keep exact symmetric silhouettes.
+      // Suppress corner coordinate glyphs (e.g. rank '1'-'8' top-left, file 'a'-'h' bottom-right)
+      // even when a soft drop shadow weakly bridges them to the piece silhouette.
+      // Top-left corner is cleared whenever the upper-center band is empty (no centered piece head there),
+      // or when the inner corner edge only has a thin shadow bridge.
+      if (boxW >= 36 && boxH >= 36) {
+        const tlX = Math.floor(boxW * 0.25);
+        const tlY = Math.floor(boxH * 0.26);
+        let tlBridge = 0;
+        for (let ly = 0; ly < tlY; ly++) {
+          if (cleanMask[ly * boxW + tlX]) tlBridge++;
+        }
+        let topCenterFg = 0;
+        const tcX0 = Math.floor(boxW * 0.30);
+        const tcX1 = Math.ceil(boxW * 0.70);
+        const tcY1 = Math.floor(boxH * 0.16);
+        for (let ly = 0; ly < tcY1; ly++) {
+          const mr = ly * boxW;
+          for (let lx = tcX0; lx < tcX1; lx++) {
+            if (cleanMask[mr + lx]) topCenterFg++;
+          }
+        }
+        const topCenterEmpty = topCenterFg <= Math.max(2, Math.floor((tcX1 - tcX0) * tcY1 * 0.08));
+        if (topCenterEmpty || tlBridge <= Math.max(3, Math.floor(tlY * 0.28))) {
+          for (let ly = 0; ly < tlY; ly++) {
+            const mr = ly * boxW;
+            for (let lx = 0; lx < tlX; lx++) cleanMask[mr + lx] = 0;
+          }
+        }
+        // Symmetric check for upper-right outer corner marble blotches / border shadows separated by a vertical gap.
+        // Restricted to textured boards so clean outlined/minimalist queens/rooks keep full corner spikes.
+        if (isTexturedBoard) {
+          const trX = Math.floor(boxW * 0.79);
+          const trY = Math.floor(boxH * 0.26);
+          let trSepGapRows = 0;
+          for (let ly = 0; ly < trY; ly++) {
+            const mr = ly * boxW;
+            let hasGap = false;
+            for (let lx = trX - 3; lx <= trX + 1; lx++) {
+              if (lx >= 0 && lx < boxW && !cleanMask[mr + lx]) { hasGap = true; break; }
+            }
+            if (hasGap) trSepGapRows++;
+          }
+          let trRightFg = 0;
+          for (let ly = 0; ly < trY; ly++) {
+            const mr = ly * boxW;
+            for (let lx = trX + 2; lx < boxW; lx++) {
+              if (cleanMask[mr + lx]) trRightFg++;
+            }
+          }
+          if (trRightFg > 0 && trSepGapRows >= Math.floor(trY * 0.82)) {
+            for (let ly = 0; ly < trY; ly++) {
+              const mr = ly * boxW;
+              for (let lx = trX + 1; lx < boxW; lx++) cleanMask[mr + lx] = 0;
+            }
+          }
+        }
+        const brX = Math.floor(boxW * 0.78);
+        const brY = Math.floor(boxH * 0.78);
+        let brAnyTop = 0;
+        for (let lx = brX; lx < boxW; lx++) {
+          if (cleanMask[brY * boxW + lx]) brAnyTop++;
+        }
+        let brLeftBridge = 0;
+        for (let ly = brY; ly < boxH; ly++) {
+          if (cleanMask[ly * boxW + brX]) brLeftBridge++;
+        }
+        if (brAnyTop <= Math.max(2, Math.floor((boxW - brX) * 0.25)) && brLeftBridge <= Math.max(3, Math.floor((boxH - brY) * 0.55))) {
+          for (let ly = brY; ly < boxH; ly++) {
+            const mr = ly * boxW;
+            for (let lx = brX; lx < boxW; lx++) cleanMask[mr + lx] = 0;
+          }
+        }
+      }
+
       const keepComp = new Uint8Array(totalCount);
       const queue = new Int32Array(totalCount);
       let qHead = 0; let qTail = 0;
@@ -1765,7 +2084,8 @@ export function detectBoardFromImageData(
       const mainMask = qTail >= 12 ? keepComp : cleanMask;
 
       // Exterior-border flood-fill hole filler: restores solid silhouettes for hollow thick-outlined
-      // pieces on matching squares. Guarded against closed beveled square frames filling an entire empty square.
+      // pieces on matching squares and dark-on-dark textured pieces whose inner shading matches the square.
+      // Guarded against closed beveled square frames filling an entire empty square.
       let rawMainCount = 0;
       for (let mi = 0; mi < totalCount; mi++) if (mainMask[mi]) rawMainCount++;
       let borderFg = 0;
@@ -1778,36 +2098,77 @@ export function detectBoardFromImageData(
         borderFg += mainMask[li] + mainMask[li + boxW - 1];
       }
       const borderTouchRatio = borderFg / borderTotal;
+      const preEdgeSharpness = edgeSum / Math.max(1, totalCount);
+
+      // On high-threshold textured boards (e.g. dark piece on dark stone where sqThresh >= 32),
+      // 1px gaps in the outer outline can break the flood barrier. Temporarily dilate by 1px
+      // ONLY to build the flood barrier (and only when the square has a strong, reasonably centered
+      // piece outline), then keep the true un-dilated silhouette + filled interior holes.
+      const sealMask =
+        isTexturedBoard &&
+        sqThresh >= 32 &&
+        preEdgeSharpness >= 26 &&
+        boxW >= 40 &&
+        rawMainCount >= totalCount * 0.16 &&
+        rawMainCount <= totalCount * 0.55
+          ? (() => {
+              const sm = new Uint8Array(totalCount);
+              for (let ly = 0; ly < boxH; ly++) {
+                const mr = ly * boxW;
+                for (let lx = 0; lx < boxW; lx++) {
+                  if (mainMask[mr + lx]) {
+                    for (let dy = -1; dy <= 1; dy++) {
+                      const ny = ly + dy;
+                      if (ny < 0 || ny >= boxH) continue;
+                      const nr = ny * boxW;
+                      for (let dx = -1; dx <= 1; dx++) {
+                        const nx = lx + dx;
+                        if (nx >= 0 && nx < boxW) sm[nr + nx] = 1;
+                      }
+                    }
+                  }
+                }
+              }
+              return sm;
+            })()
+          : mainMask;
 
       const extBg = new Uint8Array(totalCount);
       qHead = 0; qTail = 0;
       for (let lx = 0; lx < boxW; lx++) {
-        if (!mainMask[lx] && !extBg[lx]) { extBg[lx] = 1; queue[qTail++] = lx; }
+        if (!sealMask[lx] && !extBg[lx]) { extBg[lx] = 1; queue[qTail++] = lx; }
         const bot = (boxH - 1) * boxW + lx;
-        if (!mainMask[bot] && !extBg[bot]) { extBg[bot] = 1; queue[qTail++] = bot; }
+        if (!sealMask[bot] && !extBg[bot]) { extBg[bot] = 1; queue[qTail++] = bot; }
       }
       for (let ly = 1; ly < boxH - 1; ly++) {
         const leftIdx = ly * boxW;
-        if (!mainMask[leftIdx] && !extBg[leftIdx]) { extBg[leftIdx] = 1; queue[qTail++] = leftIdx; }
+        if (!sealMask[leftIdx] && !extBg[leftIdx]) { extBg[leftIdx] = 1; queue[qTail++] = leftIdx; }
         const rightIdx = leftIdx + boxW - 1;
-        if (!mainMask[rightIdx] && !extBg[rightIdx]) { extBg[rightIdx] = 1; queue[qTail++] = rightIdx; }
+        if (!sealMask[rightIdx] && !extBg[rightIdx]) { extBg[rightIdx] = 1; queue[qTail++] = rightIdx; }
       }
       while (qHead < qTail) {
         const cur = queue[qHead++];
         const cx = cur % boxW;
         const cy = (cur - cx) / boxW;
-        if (cx > 0 && !mainMask[cur - 1] && !extBg[cur - 1]) { extBg[cur - 1] = 1; queue[qTail++] = cur - 1; }
-        if (cx + 1 < boxW && !mainMask[cur + 1] && !extBg[cur + 1]) { extBg[cur + 1] = 1; queue[qTail++] = cur + 1; }
-        if (cy > 0 && !mainMask[cur - boxW] && !extBg[cur - boxW]) { extBg[cur - boxW] = 1; queue[qTail++] = cur - boxW; }
-        if (cy + 1 < boxH && !mainMask[cur + boxW] && !extBg[cur + boxW]) { extBg[cur + boxW] = 1; queue[qTail++] = cur + boxW; }
+        if (cx > 0 && !sealMask[cur - 1] && !extBg[cur - 1]) { extBg[cur - 1] = 1; queue[qTail++] = cur - 1; }
+        if (cx + 1 < boxW && !sealMask[cur + 1] && !extBg[cur + 1]) { extBg[cur + 1] = 1; queue[qTail++] = cur + 1; }
+        if (cy > 0 && !sealMask[cur - boxW] && !extBg[cur - boxW]) { extBg[cur - boxW] = 1; queue[qTail++] = cur - boxW; }
+        if (cy + 1 < boxH && !sealMask[cur + boxW] && !extBg[cur + boxW]) { extBg[cur + boxW] = 1; queue[qTail++] = cur + boxW; }
       }
       let holeCount = 0;
       for (let mi = 0; mi < totalCount; mi++) {
         if (!mainMask[mi] && !extBg[mi]) holeCount++;
       }
       let filledHoles = 0;
-      // Never fill a closed square-border frame masquerading as a giant hollow piece.
-      if (borderTouchRatio < 0.58 && holeCount <= totalCount * 0.55 && (rawMainCount + holeCount) <= totalCount * 0.84) {
+      const minRawForFill = isTexturedBoard ? totalCount * 0.06 : totalCount * 0.035;
+      // Never fill a closed square-border frame or faint ice/marble veins masquerading as a piece.
+      if (
+        borderTouchRatio < 0.50 &&
+        rawMainCount >= minRawForFill &&
+        holeCount <= Math.min(totalCount * 0.52, rawMainCount * 3.5) &&
+        (rawMainCount + holeCount) <= totalCount * 0.84 &&
+        (!isTexturedBoard || preEdgeSharpness >= 12.5)
+      ) {
         for (let mi = 0; mi < totalCount; mi++) {
           if (!mainMask[mi] && !extBg[mi]) {
             mainMask[mi] = 1;
@@ -1816,17 +2177,25 @@ export function detectBoardFromImageData(
         }
       }
 
+      // Compute tight foreground bounding box ignoring 1-2px noise whiskers/stone cracks.
+      const minRowFg = boxW >= 40 ? 3 : 2;
       let minFgX = boxW; let maxFgX = -1;
       let minFgY = boxH; let maxFgY = -1;
+      let rawMinX = boxW; let rawMaxX = -1;
+      let rawMinY = boxH; let rawMaxY = -1;
       let yMassSum = 0;
       let fgDistMax = 0;
+      const colCounts = new Int32Array(boxW);
       for (let ly = 0; ly < boxH; ly++) {
         const maskRow = ly * boxW;
         const py = y0 + ly;
         const rowOff = py * w;
+        let rowCnt = 0;
         for (let lx = 0; lx < boxW; lx++) {
           const mi = maskRow + lx;
           if (!mainMask[mi]) continue;
+          rowCnt++;
+          colCounts[lx]++;
           const idx = rowOff + x0 + lx;
           const p = idx * 4;
           const rv = img[p]; const gv = img[p + 1]; const bv = img[p + 2];
@@ -1839,20 +2208,32 @@ export function detectBoardFromImageData(
           fgSats.push(mx <= 1 ? 0 : (mx - mn) / mx);
           fgCount++;
           yMassSum += ly;
-          if (lx < minFgX) minFgX = lx;
-          if (lx > maxFgX) maxFgX = lx;
+          if (lx < rawMinX) rawMinX = lx;
+          if (lx > rawMaxX) rawMaxX = lx;
+          if (ly < rawMinY) rawMinY = ly;
+          if (ly > rawMaxY) rawMaxY = ly;
+        }
+        if (rowCnt >= minRowFg) {
           if (ly < minFgY) minFgY = ly;
           if (ly > maxFgY) maxFgY = ly;
         }
       }
+      for (let lx = 0; lx < boxW; lx++) {
+        if (colCounts[lx] >= minRowFg) {
+          if (lx < minFgX) minFgX = lx;
+          if (lx > maxFgX) maxFgX = lx;
+        }
+      }
+      if (maxFgY < minFgY) { minFgY = rawMinY; maxFgY = rawMaxY; }
+      if (maxFgX < minFgX) { minFgX = rawMinX; maxFgX = rawMaxX; }
 
-      // Reject pure texture/grain wave false positives on empty squares: real pieces either sit on clean
-      // flat squares or exhibit clear peak contrast against the local square background.
-      if (isTexturedBoard && fgDistMax < 36 && filledHoles < 20) continue;
+      // Reject pure texture/grain/vein false positives on empty squares.
+      if (isTexturedBoard && fgDistMax < 42 && filledHoles < 20) continue;
+      if (isTexturedBoard && boardMedianRingSpread >= 14 && preEdgeSharpness < 14.5 && fgDistMax < 60) continue;
 
       const massRatio = fgCount / Math.max(1, totalCount);
       if (massRatio > 0.84) continue;
-      const edgeSharpness = edgeSum / Math.max(1, totalCount);
+      const edgeSharpness = preEdgeSharpness;
       const edgeNorm = edgeSharpness / contrastNorm;
       const smoothFlatPiece = sqNoise < 2.8 && massRatio >= 0.11 && edgeSharpness >= 0.65;
       if (fgCount < 10 || massRatio < (isTexturedBoard ? 0.135 : 0.085) || (!smoothFlatPiece && (edgeSharpness < 3.2 || edgeNorm < 0.065))) continue;
@@ -1896,6 +2277,8 @@ export function detectBoardFromImageData(
       const bandTotals = [0, 0, 0, 0, 0];
       let topRunsSum = 0;
       let topRunsRows = 0;
+      const minRunW = Math.max(2, Math.floor(fgBoxW * 0.055));
+      const minGapW = Math.max(2, Math.floor(fgBoxW * 0.045));
       for (let ly = minFgY; ly <= maxFgY; ly++) {
         const relY = (ly - minFgY) / Math.max(1, fgBoxH);
         const band = relY < 0.2 ? 0 : relY < 0.4 ? 1 : relY < 0.55 ? 2 : relY < 0.78 ? 3 : 4;
@@ -1904,13 +2287,28 @@ export function detectBoardFromImageData(
           bandTotals[band]++;
           if (mainMask[maskRow + lx]) bandCounts[band]++;
         }
-        if (relY >= 0.02 && relY <= 0.14) {
-          let runs = 0; let prev = 0;
+        // Run-length-filtered peak counter rejects 1px crack/speck notches on rounded heads
+        // while preserving true rook crenellations (2-3) and queen crown points (3-5).
+        if (relY >= 0.03 && relY <= 0.16) {
+          let runs = 0;
+          let runLen = 0;
+          let gapLen = minGapW;
           for (let lx = minFgX; lx <= maxFgX; lx++) {
-            const v = mainMask[maskRow + lx];
-            if (v && !prev) runs++;
-            prev = v;
+            if (mainMask[maskRow + lx]) {
+              if (runLen === 0 && gapLen < minGapW && runs > 0) {
+                // Bridge tiny 1px notch inside a solid crown/head
+                runLen = 1;
+              } else {
+                runLen++;
+              }
+              gapLen = 0;
+            } else {
+              if (runLen >= minRunW) runs++;
+              runLen = 0;
+              gapLen++;
+            }
           }
+          if (runLen >= minRunW) runs++;
           if (runs > 0) { topRunsSum += runs; topRunsRows++; }
         }
       }
@@ -1954,7 +2352,12 @@ export function detectBoardFromImageData(
       if (isTexturedBoard && boxW >= 44 && eLums.length < 18 && massRatio < 0.22) continue;
 
       fgLums.sort((a, b) => a - b);
-      const fgCoreLum = fgLums[Math.min(fgLums.length - 1, Math.floor(fgLums.length * 0.55))];
+      const qLum = (f: number) => fgLums[Math.min(fgLums.length - 1, Math.floor(fgLums.length * f))];
+      const fgP10 = qLum(0.10);
+      const fgP50 = qLum(0.50);
+      const fgP90 = qLum(0.90);
+      const fgMidRange = (fgP10 + fgP90) * 0.5;
+      const fgCoreLum = qLum(0.55);
       let coreLum = fgCoreLum;
       let interiorMed = fgCoreLum;
       const hasErodedCore = eLums.length >= 16;
@@ -1969,13 +2372,7 @@ export function detectBoardFromImageData(
       } else if (interiorLums.length >= 8) {
         interiorLums.sort((a, b) => a - b);
         interiorMed = interiorLums[Math.min(interiorLums.length - 1, Math.floor(interiorLums.length * 0.55))];
-        if (localBgLum >= 120 && interiorMed > 142 && interiorMed - fgCoreLum > 30) {
-          coreLum = interiorMed;
-        } else if (localBgLum <= 125 && interiorMed < 105 && fgCoreLum - interiorMed > 30) {
-          coreLum = interiorMed;
-        } else {
-          coreLum = interiorMed;
-        }
+        coreLum = interiorMed;
       }
       fgR.sort((a, b) => a - b);
       fgG.sort((a, b) => a - b);
@@ -1992,6 +2389,11 @@ export function detectBoardFromImageData(
         c: col,
         coreLum,
         interiorLum: interiorMed,
+        fgP10,
+        fgP50,
+        fgP90,
+        fgMidRange,
+        localBgLum,
         fgR: fgR[Math.floor(fgR.length / 2)],
         fgG: fgG[Math.floor(fgG.length / 2)],
         fgB: fgB[Math.floor(fgB.length / 2)],
@@ -2117,16 +2519,22 @@ export function detectBoardFromImageData(
   const whiteBackRow = orientation === 'w' ? 7 : 0;
   const blackBackRow = orientation === 'w' ? 0 : 7;
   const scoreKing = (cell: VisionOccupiedSquare, backRow: number) => {
-    const crownNarrowBonus = cell.crownW <= 0.40 && cell.headW >= 0.52 ? 0.34 : 0;
-    const multiPeakPenalty = cell.crownPeaks >= 1.55 ? -0.45 : 0;
+    const relM = cell.massRatio / refMass;
+    // Only full-sized heads (bishops have headW <= 0.55 and relMass <= 0.74) get the narrow-crown cross bonus.
+    const crownNarrowBonus = cell.crownW <= 0.40 && cell.headW >= 0.60 && relM >= 0.78 && cell.symmetry >= 0.85 ? 0.38 : 0;
+    const wideCrownPenalty = cell.crownW >= 0.55 ? -0.28 : 0;
+    const multiPeakPenalty = cell.crownPeaks >= 1.35 ? -0.45 : 0;
+    const asymPenalty = cell.symmetry < 0.82 ? -0.45 : 0;
     return (
       (cell.bboxH / refHeight) * 0.48 +
-      (cell.massRatio / refMass) * 0.22 +
-      cell.symmetry * 0.20 +
+      relM * 0.28 +
+      cell.symmetry * 0.26 +
       (cell.r === backRow ? 0.14 : 0) +
       (cell.c >= 2 && cell.c <= 6 ? 0.04 : 0) +
       crownNarrowBonus +
-      multiPeakPenalty
+      wideCrownPenalty +
+      multiPeakPenalty +
+      asymPenalty
     );
   };
 
