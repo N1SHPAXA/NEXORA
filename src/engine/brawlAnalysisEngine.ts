@@ -606,6 +606,8 @@ class BrawlAnalysisEngine {
   public async suggestMove(params: {
     fen: string;
     botId: string;
+    brawlActive: boolean;
+    boardContext?: string;
     personality?: BrawlPersonality;
     timeControlClass?: BrawlTimeControlClass;
     requestedBudgetMs?: number;
@@ -614,6 +616,9 @@ class BrawlAnalysisEngine {
     bypassCache?: boolean;
     onProvisional?: (suggestion: BrawlSuggestion) => void;
   }): Promise<BrawlSuggestion | null> {
+    if (params.brawlActive !== true) return null;
+    if (params.boardContext === 'pvp_live') return null;
+
     const state = fenToState(params.fen);
     if (!state) return null;
     const legal = generateLegalMoves(state);
@@ -664,6 +669,8 @@ class BrawlAnalysisEngine {
             personality,
             movetimeMs: Math.max(250, Math.min(15000, budget.targetBudgetMs)),
             speed: budget.targetBudgetMs >= 900 ? 'deep' : 'fast',
+            brawlActive: true,
+            boardContext: params.boardContext || 'analysis',
           }),
         });
         window.clearTimeout(abortTimer);

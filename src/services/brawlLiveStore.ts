@@ -50,6 +50,18 @@ export function resetBrawlLiveSnapshot(): void {
   snapshotListeners.forEach((fn) => fn(currentSnapshot));
 }
 
+export function clearBrawlSuggestion(statusMessage?: string | null): void {
+  const next: BrawlLiveSnapshot = {
+    ...currentSnapshot,
+    suggestion: null,
+    analyzing: false,
+    justConfirmed: false,
+    ...(statusMessage !== undefined ? { statusMessage } : {}),
+  };
+  currentSnapshot = next;
+  snapshotListeners.forEach((fn) => fn(next));
+}
+
 export function registerBrawlLiveActions(actions: BrawlLiveActions | null): void {
   registeredActions = actions;
 }

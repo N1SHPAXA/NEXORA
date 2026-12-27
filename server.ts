@@ -2614,6 +2614,22 @@ app.get('/api/chess/brawl/bots', (_req, res) => {
 
 app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), async (req, res) => {
   const body = isPlainObject(req.body) ? req.body : {};
+  if (body.brawlActive !== true) {
+    res.status(403).json({
+      error: 'BRAWL is inactive. Activate BRAWL explicitly to request move suggestions.',
+      code: 'BRAWL_INACTIVE',
+    });
+    return;
+  }
+  const boardContext = typeof body.boardContext === 'string' ? sanitizeString(body.boardContext, 32) : 'analysis';
+  if (boardContext === 'pvp_live') {
+    res.status(403).json({
+      error: 'BRAWL move suggestions are disabled during live PvP matches for Fair Play.',
+      code: 'FAIR_PLAY_LOCKED',
+    });
+    return;
+  }
+
   const fen = sanitizeString(body.fen, 140);
   const parsed = fen ? fenToState(fen) : null;
   if (!parsed) {
@@ -2778,8 +2794,8 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '1.404.03';
-const ANDROID_DEFAULT_VERSION_CODE = 279;
+const ANDROID_DEFAULT_VERSION = '1.404.04';
+const ANDROID_DEFAULT_VERSION_CODE = 280;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXORA';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 

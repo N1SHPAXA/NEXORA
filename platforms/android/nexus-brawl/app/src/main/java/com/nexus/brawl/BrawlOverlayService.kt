@@ -318,6 +318,8 @@ class BrawlOverlayService : Service() {
         }
     }
     private var activeBoard: DetectedBoard? = null
+    private var pendingStableFen: String = ""
+    private var pendingStableCount: Int = 0
     private var activeOverlayFen: String? = null
     private var activeOverlayFrom: String? = null
     private var activeOverlayTo: String? = null
@@ -480,7 +482,7 @@ class BrawlOverlayService : Service() {
 
         val runnable = Runnable {
             val curBoard = activeBoard ?: return@Runnable
-            if (!state.scanning) return@Runnable
+            if (!state.active || !state.scanning) return@Runnable
             val curKey = fenKey(normalizedFenForCurrentSide(curBoard.fen))
             if (curKey != expectedKey || lastWebEngineFenKey == expectedKey) return@Runnable
 
@@ -497,7 +499,7 @@ class BrawlOverlayService : Service() {
 
                 mainHandler.post {
                     val latestBoard = activeBoard ?: return@post
-                    if (!state.scanning) return@post
+                    if (!state.active || !state.scanning) return@post
                     val latestKey = fenKey(normalizedFenForCurrentSide(latestBoard.fen))
                     if (latestKey != expectedKey || lastWebEngineFenKey == expectedKey) return@post
                     val (enriched, bot) = res
@@ -634,6 +636,8 @@ class BrawlOverlayService : Service() {
         mainHandler.removeCallbacks(cleanCaptureRunnable)
         awaitingCleanCapture = false
         activeBoard = null
+        pendingStableFen = ""
+        pendingStableCount = 0
         clearOverlayStateOnly()
         lastCleanFrameSig = null
         lastCleanScanAtMs = 0L
@@ -979,9 +983,9 @@ class BrawlOverlayService : Service() {
                     state = cur.copy(
                         sessionId = nextSessionId,
                         updatedAtMs = if (incomingUpdatedAt > 0L) incomingUpdatedAt else System.currentTimeMillis(),
-                        active = true,
-                        floatingLogoEnabled = true,
-                        scanning = state.scanning,
+                        active = cur.active,
+                        floatingLogoEnabled = cur.floatingLogoEnabled,
+                        scanning = if (cur.active) state.scanning else false,
                         botId = nextBotId,
                         personality = nextPersonality,
                         whichPlay = nextWhich,
@@ -1397,6 +1401,8 @@ class BrawlOverlayService : Service() {
             teardownMediaProjection()
         }
         activeBoard = null
+        pendingStableFen = ""
+        pendingStableCount = 0
         clearOverlayStateOnly()
         lastCleanFrameSig = null
         lastCleanScanAtMs = 0L
@@ -1953,8 +1959,10 @@ class BrawlOverlayService : Service() {
 
                 mainHandler.post {
                     try {
-                        if (!state.scanning) return@post
+                        if (!state.active || !state.scanning) return@post
                         if (!res.found || detected == null) {
+                            pendingStableFen = ""
+                            pendingStableCount = 0
                             val uncertain = res.found
                             val reasonText = res.reason ?: if (uncertain) {
                                 "Recognizing pieces failed. Align the full 8×8 board clearly and scan again."
@@ -1992,6 +2000,7 @@ class BrawlOverlayService : Service() {
                         val scaledBoard = detected.copy(bounds = screenBounds)
                         val isUncertain = scaledBoard.confidence < MIN_BOARD_CONFIDENCE
                         val normalizedForSig = normalizedFenForCurrentSide(scaledBoard.fen) ?: scaledBoard.fen
+                        val placementOnly = normalizedForSig.substringBefore(' ').ifBlank { normalizedForSig }
                         val boardSig = buildString {
                             append(normalizedForSig).append('|')
                             append(scaledBoard.orientation).append('|')
@@ -2004,6 +2013,8 @@ class BrawlOverlayService : Service() {
                         }
 
                         if (isUncertain) {
+                            pendingStableFen = ""
+                            pendingStableCount = 0
                             if (boardSig == lastSentBoardSig) {
                                 revealPanelIfPending()
                                 return@post
@@ -2013,6 +2024,37 @@ class BrawlOverlayService : Service() {
                             )
                             revealPanelIfPending()
                         } else {
+                            val isHighConfidence = scaledBoard.confidence >= 88
+                            if (!isHighConfidence) {
+                                if (pendingStableFen == placementOnly) {
+                                    pendingStableCount += 1
+                                } else {
+                                    pendingStableFen = placementOnly
+                                    pendingStableCount = 1
+                                }
+                                if (pendingStableCount < 2) {
+                                    val verifyingMsg = "Board detected — verifying pieces across frames..."
+                                    val verifyingSig = "verifying|$placementOnly|${scaledBoard.confidence}"
+                                    if (verifyingSig != lastSentBoardSig) {
+                                        lastSentBoardSig = verifyingSig
+                                        pushBoardResultToWeb(
+                                            JSONObject().apply {
+                                                put("found", true)
+                                                put("uncertain", true)
+                                                put("confidence", scaledBoard.confidence)
+                                                put("scanning", true)
+                                                put("hasPermission", true)
+                                                put("reason", verifyingMsg)
+                                            }
+                                        )
+                                    }
+                                    revealPanelIfPending()
+                                    return@post
+                                }
+                            } else {
+                                pendingStableFen = placementOnly
+                                pendingStableCount = 2
+                            }
                             val prevBoard = activeBoard
                             val normalizedBoard = scaledBoard.copy(fen = normalizedForSig, turn = sideCharForCurrentPlay())
                             val positionChanged = prevBoard != null &&
@@ -2175,7 +2217,7 @@ class BrawlOverlayService : Service() {
                 textZoom = 100
                 val baseUa = userAgentString ?: ""
                 if (!baseUa.contains("NexoraFloatingBrawl/") && !baseUa.contains("NexusFloatingBrawl/")) {
-                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.03".trim()
+                    userAgentString = "$baseUa NexoraFloatingBrawl/1.404.04".trim()
                 }
             }
 

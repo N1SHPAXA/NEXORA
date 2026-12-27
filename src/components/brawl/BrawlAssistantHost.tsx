@@ -97,6 +97,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   const lastBoardStateKeyRef = useRef<string>('');
   const lastBoardGeoKeyRef = useRef<string>('');
   const lastNotifiedMoveKeyRef = useRef<string>('');
+  const pendingStableFenRef = useRef<string>('');
+  const pendingStableCountRef = useRef<number>(0);
   const analysisTokenRef = useRef(0);
   const prevActiveRef = useRef(false);
   const prevScanningRef = useRef(false);
@@ -168,6 +170,8 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
     lastBoardStateKeyRef.current = '';
     lastBoardGeoKeyRef.current = '';
     lastNotifiedMoveKeyRef.current = '';
+    pendingStableFenRef.current = '';
+    pendingStableCountRef.current = 0;
     brawlAnalysisEngine.cancelCurrent();
     setAnalyzing(false);
     setJustConfirmed(false);
@@ -176,6 +180,7 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   const teardownAllResources = useCallback(() => {
     clearTimersAndEngine();
     screenCaptureModule.stopScreenCapture();
+    brawlAnalysisEngine.clearCache();
     brawlAnalysisEngine.terminate();
     getLiveNexusBoard()?.stopAutoPlay();
     setDetectedBoard(null);
@@ -212,6 +217,26 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           window.innerHeight
         );
         if (vision.found && !vision.uncertain && vision.fen && vision.confidence >= MIN_BOARD_CONFIDENCE) {
+          const placement = vision.fen.split(/\s+/)[0] || vision.fen;
+          const isHighConfidence = vision.confidence >= 88;
+          if (!isHighConfidence) {
+            if (pendingStableFenRef.current === placement) {
+              pendingStableCountRef.current += 1;
+            } else {
+              pendingStableFenRef.current = placement;
+              pendingStableCountRef.current = 1;
+            }
+            if (pendingStableCountRef.current < 2) {
+              return {
+                board: null,
+                uncertain: true,
+                notFoundReason: 'Board detected — verifying pieces across frames...',
+              };
+            }
+          } else {
+            pendingStableFenRef.current = placement;
+            pendingStableCountRef.current = 2;
+          }
           return {
             board: {
               id: 'screen-capture-board',
@@ -233,12 +258,14 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
             notFoundReason: null,
           };
         }
+        pendingStableFenRef.current = '';
+        pendingStableCountRef.current = 0;
         return {
           board: null,
           uncertain: Boolean(vision.uncertain || (vision.found && vision.confidence < MIN_BOARD_CONFIDENCE)),
           notFoundReason:
             vision.reason ||
-            'Board recognition confidence is low. Keep the full 8×8 board visible and scan again.',
+            'Some pieces are uncertain — recalibrating. Keep the full 8×8 board clearly visible.',
         };
       }
     }
@@ -260,7 +287,9 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
   const runAnalysisIfNeeded = useCallback(
     async (board: DetectedBoardInfo | null, force = false) => {
       const cfg = settingsRef.current;
-      if (!cfg.active || !cfg.scanningEnabled) return;
+      if (!cfg.active || !cfg.scanningEnabled || board?.isLivePvpLocked || board?.context === 'pvp_live') {
+        return;
+      }
 
       const effectiveFen = resolveEffectiveFen(board, cfg.whichPlay);
       if (!effectiveFen || (board && board.confidence < MIN_BOARD_CONFIDENCE)) {
@@ -291,17 +320,27 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
         const res = await brawlAnalysisEngine.suggestMove({
           fen: effectiveFen,
           botId: bot.id,
+          brawlActive: true,
+          boardContext: board?.context || 'analysis',
           personality: mapBotStyleToPersonality(bot.style),
           timeControlClass: cfg.timeControlClass,
           requestedBudgetMs: budgetMs,
           remainingClockSec: board?.clockRemainingSec ?? null,
           onProvisional: (prov) => {
-            if (analysisTokenRef.current === myToken) {
+            if (
+              analysisTokenRef.current === myToken &&
+              settingsRef.current.active &&
+              settingsRef.current.scanningEnabled
+            ) {
               setSuggestion(prov);
             }
           },
         });
-        if (analysisTokenRef.current === myToken) {
+        if (
+          analysisTokenRef.current === myToken &&
+          settingsRef.current.active &&
+          settingsRef.current.scanningEnabled
+        ) {
           if (res) {
             setSuggestion(res);
             setEngineUnavailable(false);
@@ -315,7 +354,11 @@ export function BrawlAssistantHost(_props: BrawlAssistantHostProps = {}) {
           }
         }
       } catch {
-        if (analysisTokenRef.current === myToken) {
+        if (
+          analysisTokenRef.current === myToken &&
+          settingsRef.current.active &&
+          settingsRef.current.scanningEnabled
+        ) {
           setSuggestion(null);
           setEngineUnavailable(true);
           setUnavailableReason('Chess engine unavailable. Retry when ready.');

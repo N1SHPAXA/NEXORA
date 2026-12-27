@@ -97,8 +97,11 @@ class BrawlApiClient {
         botId: String,
         personality: String,
         sideHint: String,
-        movetimeMs: Long = 1000L
+        movetimeMs: Long = 1000L,
+        brawlActive: Boolean = false,
+        boardContext: String = "analysis"
     ): BrawlSuggestion? {
+        if (!brawlActive || boardContext.equals("pvp_live", ignoreCase = true)) return null
         val clean = baseUrl.trim().trimEnd('/')
         if (!clean.startsWith("https://")) return null
         var conn: HttpURLConnection? = null
@@ -118,6 +121,8 @@ class BrawlApiClient {
                 put("side", sideHint)
                 put("movetimeMs", movetimeMs.coerceIn(250L, 15000L))
                 put("source", "android-overlay")
+                put("brawlActive", true)
+                put("boardContext", boardContext)
             }
             OutputStreamWriter(conn.outputStream).use {
                 it.write(payload.toString())

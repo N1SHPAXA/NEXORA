@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -87,6 +88,7 @@ object BrawlBoardVision {
         val adjacentRatio: Double,
         val squareBg: Array<Array<DoubleArray>>,
         val squareNoise: Array<DoubleArray>,
+        val squareRingSpread: Array<DoubleArray>,
         val squareValid: Array<BooleanArray>,
         val evenProto: DoubleArray,
         val oddProto: DoubleArray,
@@ -104,6 +106,10 @@ object BrawlBoardVision {
         val fgR: Double,
         val fgG: Double,
         val fgB: Double,
+        val intR: Double,
+        val intG: Double,
+        val intB: Double,
+        val hasInteriorRgb: Boolean,
         val fgSat: Double,
         val massRatio: Double,
         val bboxH: Double,
@@ -114,6 +120,7 @@ object BrawlBoardVision {
         val neckW: Double,
         val bodyW: Double,
         val baseW: Double,
+        val crownPeaks: Double,
         val upperFill: Double,
         val lowerFill: Double,
         val headFill: Double,
@@ -146,20 +153,20 @@ object BrawlBoardVision {
         val neckW: Double,
         val bodyW: Double,
         val baseW: Double,
+        val crownPeaks: Double,
         val symmetry: Double,
-        val vCentroid: Double,
-        val relEdge: Double
+        val vCentroid: Double
     )
 
-    // Generalized silhouette prototypes tuned across Staunton, neo-classical, flat/minimalist,
-    // outlined, and 3D chess sets using board-relative normalized proportions.
+    // Generalized silhouette prototypes calibrated across Staunton, cartoon, fantasy, flat/minimalist,
+    // outlined, monochrome textured, and 3D chess sets using board-relative normalized proportions.
     private val ARCHETYPES = arrayOf(
-        PieceArchetype('p', relMass = 0.56, relHeight = 0.72, crownW = 0.14, headW = 0.34, neckW = 0.28, bodyW = 0.44, baseW = 0.60, symmetry = 0.88, vCentroid = 0.62, relEdge = 0.76),
-        PieceArchetype('n', relMass = 0.86, relHeight = 0.90, crownW = 0.36, headW = 0.64, neckW = 0.54, bodyW = 0.60, baseW = 0.70, symmetry = 0.58, vCentroid = 0.52, relEdge = 1.18),
-        PieceArchetype('b', relMass = 0.78, relHeight = 0.92, crownW = 0.20, headW = 0.44, neckW = 0.32, bodyW = 0.50, baseW = 0.70, symmetry = 0.86, vCentroid = 0.54, relEdge = 0.98),
-        PieceArchetype('r', relMass = 0.94, relHeight = 0.88, crownW = 0.62, headW = 0.58, neckW = 0.46, bodyW = 0.54, baseW = 0.76, symmetry = 0.90, vCentroid = 0.53, relEdge = 0.92),
-        PieceArchetype('q', relMass = 1.00, relHeight = 0.98, crownW = 0.68, headW = 0.62, neckW = 0.48, bodyW = 0.62, baseW = 0.78, symmetry = 0.86, vCentroid = 0.50, relEdge = 1.16),
-        PieceArchetype('k', relMass = 1.02, relHeight = 1.02, crownW = 0.38, headW = 0.60, neckW = 0.46, bodyW = 0.60, baseW = 0.80, symmetry = 0.88, vCentroid = 0.50, relEdge = 1.10)
+        PieceArchetype('p', relMass = 0.52, relHeight = 0.77, crownW = 0.29, headW = 0.28, neckW = 0.30, bodyW = 0.51, baseW = 0.69, crownPeaks = 1.00, symmetry = 0.96, vCentroid = 0.59),
+        PieceArchetype('n', relMass = 0.85, relHeight = 0.93, crownW = 0.32, headW = 0.61, neckW = 0.63, bodyW = 0.53, baseW = 0.78, crownPeaks = 1.05, symmetry = 0.76, vCentroid = 0.56),
+        PieceArchetype('b', relMass = 0.72, relHeight = 0.93, crownW = 0.30, headW = 0.46, neckW = 0.35, bodyW = 0.50, baseW = 0.74, crownPeaks = 1.00, symmetry = 0.96, vCentroid = 0.58),
+        PieceArchetype('r', relMass = 0.92, relHeight = 0.89, crownW = 0.60, headW = 0.55, neckW = 0.56, bodyW = 0.64, baseW = 0.85, crownPeaks = 1.80, symmetry = 0.96, vCentroid = 0.53),
+        PieceArchetype('q', relMass = 1.02, relHeight = 0.98, crownW = 0.51, headW = 0.61, neckW = 0.56, bodyW = 0.68, baseW = 0.89, crownPeaks = 2.65, symmetry = 0.95, vCentroid = 0.54),
+        PieceArchetype('k', relMass = 0.98, relHeight = 1.00, crownW = 0.29, headW = 0.67, neckW = 0.48, bodyW = 0.63, baseW = 0.88, crownPeaks = 1.05, symmetry = 0.96, vCentroid = 0.57)
     )
 
     // 8 perimeter-ring sample points per square: avoids centered pieces, corner coordinate text
@@ -208,6 +215,63 @@ object BrawlBoardVision {
             lum[i] = 0.299f * ((px shr 16) and 0xFF) +
                 0.587f * ((px shr 8) and 0xFF) +
                 0.114f * (px and 0xFF)
+        }
+
+        // --- Stage -1: FLAG_SECURE / all-black & smooth-gradient early exits ---
+        val sampleStepX = max(1, w / 40)
+        val sampleStepY = max(1, h / 40)
+        var blackHits = 0
+        var totalProbed = 0
+        var maxLumProbe = 0f
+        var maxEdgeProbe = 0f
+        var syProbe = sampleStepY
+        while (syProbe < h - sampleStepY) {
+            val off = syProbe * w
+            var sxProbe = sampleStepX
+            while (sxProbe < w - sampleStepX) {
+                val idx = off + sxProbe
+                val l = lum[idx]
+                totalProbed++
+                if (l < 6f) blackHits++
+                if (l > maxLumProbe) maxLumProbe = l
+                val g = max(
+                    abs(l - lum[idx - sampleStepX]),
+                    abs(l - lum[idx - sampleStepY * w])
+                )
+                if (g > maxEdgeProbe) maxEdgeProbe = g
+                sxProbe += sampleStepX
+            }
+            syProbe += sampleStepY
+        }
+        if (totalProbed > 0 && blackHits.toDouble() / totalProbed >= 0.98 && maxLumProbe < 12f) {
+            val msg = "Captured frame is completely black (screen protection / FLAG_SECURE may be active). Switch to an unprotected board view."
+            return VisionResult(
+                found = false,
+                board = null,
+                confidence = 0,
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = "flag-secure-black",
+                    frameWidth = w,
+                    frameHeight = h,
+                    validationError = msg
+                )
+            )
+        }
+        if (maxEdgeProbe < 10.5f && hintBounds == null) {
+            val msg = "No unobstructed 8×8 chessboard grid found in ${w}×${h} frame."
+            return VisionResult(
+                found = false,
+                board = null,
+                confidence = 0,
+                reason = msg,
+                diagnostics = VisionDiagnostics(
+                    method = "low-edge-energy",
+                    frameWidth = w,
+                    frameHeight = h,
+                    validationError = msg
+                )
+            )
         }
 
         var usedTrackedLock = false
@@ -301,27 +365,81 @@ object BrawlBoardVision {
                 )
             }
 
-            val minDim = min(roiW, roiH)
-            val minSide = max(112, (minDim * 0.20f).toInt())
-            val maxSide = (minDim * 0.995f).toInt()
+            val fullMinDim = min(roiW, roiH)
+            val fullMinSide = max(112, (fullMinDim * 0.20f).toInt())
+            val fullMaxSide = min(max(roiW, roiH), (fullMinDim * 1.16f).toInt())
 
-            // Strategy 1: Banded X-first AND Y-first RGB gradient-comb search
+            // Adaptive 2x2 box-averaged pyramid for high-res Android captures (e.g. 1080x2400, 1440x3120)
+            var locPixels = pixels
+            var locLum = lum
+            var locW = w
+            var locH = h
+            var lLeft = roiLeft
+            var lTop = roiTop
+            var lRight = roiRight
+            var lBottom = roiBottom
+            var locOcc = occluderRect
+            var pyrScale = 1.0
+            val maxDim = max(w, h)
+            if (maxDim > 1200) {
+                pyrScale = maxDim / 1024.0
+                locW = max(200, (w / pyrScale).roundToInt())
+                locH = max(200, (h / pyrScale).roundToInt())
+                locPixels = IntArray(locW * locH)
+                locLum = FloatArray(locW * locH)
+                val halfStep = max(1, (pyrScale * 0.5).toInt())
+                for (dy in 0 until locH) {
+                    val sy0 = ((dy.toLong() * h) / locH).toInt().coerceIn(0, h - 1)
+                    val sy1 = (sy0 + halfStep).coerceIn(0, h - 1)
+                    for (dx in 0 until locW) {
+                        val sx0 = ((dx.toLong() * w) / locW).toInt().coerceIn(0, w - 1)
+                        val sx1 = (sx0 + halfStep).coerceIn(0, w - 1)
+                        val p00 = pixels[sy0 * w + sx0]
+                        val p10 = pixels[sy0 * w + sx1]
+                        val p01 = pixels[sy1 * w + sx0]
+                        val p11 = pixels[sy1 * w + sx1]
+                        val rv = (((p00 shr 16) and 0xFF) + ((p10 shr 16) and 0xFF) + ((p01 shr 16) and 0xFF) + ((p11 shr 16) and 0xFF)) shr 2
+                        val gv = (((p00 shr 8) and 0xFF) + ((p10 shr 8) and 0xFF) + ((p01 shr 8) and 0xFF) + ((p11 shr 8) and 0xFF)) shr 2
+                        val bv = ((p00 and 0xFF) + (p10 and 0xFF) + (p01 and 0xFF) + (p11 and 0xFF)) shr 2
+                        locPixels[dy * locW + dx] = (0xFF shl 24) or (rv shl 16) or (gv shl 8) or bv
+                        locLum[dy * locW + dx] = 0.299f * rv + 0.587f * gv + 0.114f * bv
+                    }
+                }
+                lLeft = (roiLeft / pyrScale).toInt().coerceIn(0, locW - 1)
+                lTop = (roiTop / pyrScale).toInt().coerceIn(0, locH - 1)
+                lRight = ceil(roiRight / pyrScale).toInt().coerceIn(0, locW - 1)
+                lBottom = ceil(roiBottom / pyrScale).toInt().coerceIn(0, locH - 1)
+                if (occluderRect != null) {
+                    val ps = pyrScale.toFloat()
+                    locOcc = RectF(occluderRect.left / ps, occluderRect.top / ps, occluderRect.right / ps, occluderRect.bottom / ps)
+                }
+            }
+
+            val lRoiW = lRight - lLeft + 1
+            val lRoiH = lBottom - lTop + 1
+            val lMinDim = min(lRoiW, lRoiH)
+            val minSide = max((112.0 / pyrScale).roundToInt(), (lMinDim * 0.20f).toInt())
+            val maxSideSq = (lMinDim * 0.995f).toInt()
+            val maxSideX = min(lRoiW, (lMinDim * 1.16f).toInt())
+            val maxSideY = min(lRoiH, (lMinDim * 1.16f).toInt())
+
+            // Strategy 1: Banded X-first AND Y-first RGB gradient-comb search (per-axis maxSide for responsive aspect ratios)
             val combWinner = findBoardByBandedEdgeComb(
-                pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide, occluderRect
+                locPixels, locLum, locW, locH, lLeft, lTop, lRight, lBottom, minSide, maxSideX, maxSideY, locOcc
             )
 
             // Strategy 2: Multi-scale 2D checkerboard alternation search (wood/gradient/soft/rounded themes)
             val parityWinner = if (combWinner == null || combWinner.adjacentRatio < 0.78 || combWinner.parityHits < 52) {
                 findBoardBy2DAlternation(
-                    pixels, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide, occluderRect
+                    locPixels, locLum, locW, locH, lLeft, lTop, lRight, lBottom, minSide, maxSideSq, locOcc
                 )
             } else {
                 null
             }
 
-            val winner = when {
+            var winner = when {
                 combWinner != null && parityWinner != null ->
-                    if (combWinner.parityHits >= 54 && combWinner.adjacentRatio >= 0.80) combWinner
+                    if (combWinner.parityHits >= 52 && combWinner.adjacentRatio >= 0.78) combWinner
                     else if (parityWinner.totalScore > combWinner.totalScore + 8.0) parityWinner
                     else combWinner
                 combWinner != null -> combWinner
@@ -348,8 +466,22 @@ object BrawlBoardVision {
                 )
             }
 
-            val refineRange = if (winner.method.startsWith("2D")) max(8, min(winner.w, winner.h) / 14) else 7
-            val candidateRefined = refineBoundsIndependently(pixels, lum, w, h, winner, minSide, maxSide, refineRange)
+            if (pyrScale > 1.0) {
+                val scaleX = w.toDouble() / locW
+                val scaleY = h.toDouble() / locH
+                val sx = (winner.x * scaleX).roundToInt().coerceIn(0, w - 1)
+                val sy = (winner.y * scaleY).roundToInt().coerceIn(0, h - 1)
+                val sw = (winner.w * scaleX).roundToInt().coerceIn(fullMinSide, w - sx)
+                val sh = (winner.h * scaleY).roundToInt().coerceIn(fullMinSide, h - sy)
+                winner = winner.copy(x = sx, y = sy, w = sw, h = sh)
+            }
+
+            val refineRange = when {
+                winner.method.startsWith("2D") -> max(10, min(winner.w, winner.h) / 14)
+                pyrScale > 1.0 -> max(10, (7.0 * pyrScale).roundToInt())
+                else -> 10
+            }
+            val candidateRefined = refineBoundsIndependently(pixels, lum, w, h, winner, fullMinSide, fullMaxSide, refineRange)
             val candidateParity = evaluateGridParity(pixels, w, h, candidateRefined.x, candidateRefined.y, candidateRefined.w, candidateRefined.h, occluderRect)
             if (candidateParity.parityHits >= winner.parityHits - 2 && candidateParity.adjacentRatio >= winner.adjacentRatio - 0.04) {
                 refined = candidateRefined.copy(
@@ -431,9 +563,25 @@ object BrawlBoardVision {
         val sqW = refined.w / 8f
         val sqH = refined.h / 8f
         val themeSpread = max(parityEval.evenStd, parityEval.oddStd)
-        // Noise-gate by theme texture spread (NOT rgbDiff!) so white flat pieces on light squares
-        // and dark pieces on dark squares remain visible even on high-contrast themes.
-        val fgDistThreshold = max(10.5, min(20.0, 10.5 + themeSpread * 0.45))
+        val allNoises = ArrayList<Double>(64)
+        val allRingSpreads = ArrayList<Double>(64)
+        for (nr in 0 until 8) {
+            for (nc in 0 until 8) {
+                if (parityEval.squareValid[nr][nc]) {
+                    allNoises.add(parityEval.squareNoise[nr][nc])
+                    allRingSpreads.add(parityEval.squareRingSpread[nr][nc])
+                }
+            }
+        }
+        val boardMedianNoise = medianDoubleList(allNoises)
+        val boardMedianRingSpread = medianDoubleList(allRingSpreads)
+        val isTexturedBoard = boardMedianNoise >= 3.5 || boardMedianRingSpread >= 6.0
+        val texturedFloor = if (isTexturedBoard) {
+            max(16.0, min(34.0, max(boardMedianNoise * 2.1 + 8.0, boardMedianRingSpread * 1.15 + 6.5)))
+        } else {
+            10.5
+        }
+        val fgDistThreshold = max(texturedFloor, min(if (isTexturedBoard) 34.0 else 21.0, 10.5 + themeSpread * 0.45))
         val contrastNorm = max(10.0, parityEval.rgbDiff)
 
         val occupied = mutableListOf<OccupiedSquare>()
@@ -465,7 +613,8 @@ object BrawlBoardVision {
                     localBg = parityEval.squareBg[row][col],
                     fgDistThreshold = fgDistThreshold,
                     contrastNorm = contrastNorm,
-                    localBgNoise = parityEval.squareNoise[row][col]
+                    localBgNoise = parityEval.squareNoise[row][col],
+                    isTexturedBoard = isTexturedBoard
                 )
                 if (cell != null) occupied.add(cell)
             }
@@ -557,13 +706,13 @@ object BrawlBoardVision {
             WhichPlay.AUTO_SIDE -> orientation
         }
 
-        // Compute per-board normalization references (resists different piece sizes / styles)
-        val sortedMass = occupied.map { it.massRatio }.sorted()
-        val sortedHeight = occupied.map { it.bboxH }.sorted()
-        val sortedEdge = occupied.map { it.edgeNorm }.sorted()
-        val refMass = max(0.18, sortedMass[(sortedMass.size * 0.78f).toInt().coerceIn(0, sortedMass.lastIndex)])
-        val refHeight = max(0.45, sortedHeight[(sortedHeight.size * 0.80f).toInt().coerceIn(0, sortedHeight.lastIndex)])
-        val refEdge = max(0.18, sortedEdge[(sortedEdge.size * 0.55f).toInt().coerceIn(0, sortedEdge.lastIndex)])
+        // Anchor refHeight & refMass to the tallest piece cluster (NOT p80) so pawn-majority
+        // positions never compress pawn relHeight into Bishop/Queen territory.
+        val descMass = occupied.map { it.massRatio }.sortedDescending()
+        val descHeight = occupied.map { it.bboxH }.sortedDescending()
+        val topK = min(4, max(1, (occupied.size * 0.12).roundToInt()))
+        val refMass = max(0.24, descMass.take(min(topK, 3)).average())
+        val refHeight = max(0.58, descHeight.take(topK).average())
 
         val (wKingCandidates, bKingCandidates) = pickKingCandidates(occupied, orientation, refMass, refHeight)
         val wList = if (wKingCandidates.isEmpty()) listOf<OccupiedSquare?>(null) else wKingCandidates
@@ -585,10 +734,11 @@ object BrawlBoardVision {
                 var marginSum = 0.0
                 for (cell in occupied) {
                     val baseType = if (cell === wk || cell === bk) {
+                        cell.pieceScoreMargin = 0.5
                         'k'
                     } else {
                         val onBackRank = cell.r == 0 || cell.r == 7
-                        val (bestType, bestMargin) = classifyPieceType(cell, refMass, refHeight, refEdge, allowPawn = !onBackRank)
+                        val (bestType, bestMargin) = classifyPieceType(cell, refMass, refHeight, allowPawn = !onBackRank)
                         cell.pieceScoreMargin = bestMargin
                         marginSum += bestMargin
                         bestType
@@ -728,7 +878,8 @@ object BrawlBoardVision {
         roiRight: Int,
         roiBottom: Int,
         minSide: Int,
-        maxSide: Int,
+        maxSideX: Int,
+        maxSideY: Int,
         occluderRect: RectF?
     ): BoardBox? {
         val roiW = roiRight - roiLeft + 1
@@ -770,7 +921,6 @@ object BrawlBoardVision {
             val a = colStrips[0][x]
             val b = colStrips[1][x]
             val c = colStrips[2][x]
-            // Blend median strip with mean so a board sitting purely inside 1–2 strips is still strong!
             colGrad[x] = 0.55f * median3(a, b, c) + 0.45f * ((a + b + c) / 3f)
         }
         for (y in yStart until yEnd) {
@@ -783,41 +933,45 @@ object BrawlBoardVision {
         val cg = smooth1D(colGrad)
         val rg = smooth1D(rowGrad)
 
-        val sizeStep = max(4, (maxSide - minSide) / 48)
+        val sizeStep = max(4, (max(maxSideX, maxSideY) - minSide) / 48)
         val posStep = max(2, minSide / 60)
 
         val topX = ArrayList<RangeCandidate>(5)
         val topY = ArrayList<RangeCandidate>(5)
-        var size = minSide
-        while (size <= maxSide) {
-            val minSep = max(14, size / 12)
+        var sizeX = minSide
+        while (sizeX <= maxSideX) {
+            val minSep = max(14, sizeX / 12)
             var x0 = roiLeft
-            while (x0 + size <= roiRight + 1) {
-                val sc = combScore(cg, x0, size)
-                if (sc > 0.0) insertTopDistinct(topX, RangeCandidate(x0, size, sc), limit = 5, minSep = minSep)
+            while (x0 + sizeX <= roiRight + 1) {
+                val sc = combScore(cg, x0, sizeX)
+                if (sc > 0.0) insertTopDistinct(topX, RangeCandidate(x0, sizeX, sc), limit = 5, minSep = minSep)
                 x0 += posStep
             }
+            sizeX += sizeStep
+        }
+        var sizeY = minSide
+        while (sizeY <= maxSideY) {
+            val minSep = max(14, sizeY / 12)
             var y0 = roiTop
-            while (y0 + size <= roiBottom + 1) {
-                val sc = combScore(rg, y0, size)
-                if (sc > 0.0) insertTopDistinct(topY, RangeCandidate(y0, size, sc), limit = 5, minSep = minSep)
+            while (y0 + sizeY <= roiBottom + 1) {
+                val sc = combScore(rg, y0, sizeY)
+                if (sc > 0.0) insertTopDistinct(topY, RangeCandidate(y0, sizeY, sc), limit = 5, minSep = minSep)
                 y0 += posStep
             }
-            size += sizeStep
+            sizeY += sizeStep
         }
 
         var best: BoardBox? = null
 
-        // X-first pairing (handles horizontal toolbars/ads cleanly)
         for (xc in topX) {
             var bestY = roiTop
             var bestH = xc.size
             var bestYScore = -1.0
-            val dsRange = max(8, (xc.size * 0.09f).toInt())
-            val dsStep = max(2, dsRange / 4)
+            val dsRange = max(12, (xc.size * 0.14f).toInt())
+            val dsStep = max(2, dsRange / 8)
             var ds = -dsRange
             while (ds <= dsRange) {
-                val bh = (xc.size + ds).coerceIn(minSide, maxSide)
+                val bh = (xc.size + ds).coerceIn(minSide, maxSideY)
                 if (roiTop + bh <= roiBottom + 1) {
                     var y0 = roiTop
                     while (y0 + bh <= roiBottom + 1) {
@@ -837,16 +991,15 @@ object BrawlBoardVision {
             }
         }
 
-        // Y-first pairing (handles vertical sidebars/chat panels cleanly)
         for (yc in topY) {
             var bestX = roiLeft
             var bestW = yc.size
             var bestXScore = -1.0
-            val dsRange = max(8, (yc.size * 0.09f).toInt())
-            val dsStep = max(2, dsRange / 4)
+            val dsRange = max(12, (yc.size * 0.14f).toInt())
+            val dsStep = max(2, dsRange / 8)
             var ds = -dsRange
             while (ds <= dsRange) {
-                val bw = (yc.size + ds).coerceIn(minSide, maxSide)
+                val bw = (yc.size + ds).coerceIn(minSide, maxSideX)
                 if (roiLeft + bw <= roiRight + 1) {
                     var x0 = roiLeft
                     while (x0 + bw <= roiRight + 1) {
@@ -961,9 +1114,9 @@ object BrawlBoardVision {
                         val total = parityRatio * 120.0 +
                             eval.adjacentRatio * 55.0 +
                             min(eval.rgbDiff, 160.0) * 0.42 +
-                            min(edge, 80.0) * 0.75 +
+                            min(edge, 80.0) * 0.55 +
                             (ln(size.toDouble()) / ln(2.0)) * 3.0 -
-                            (eval.evenStd + eval.oddStd) * 0.22
+                            (eval.evenStd + eval.oddStd) * 0.16
                         if (best == null || total > best.totalScore) {
                             best = BoardBox(
                                 x = x,
@@ -1190,6 +1343,7 @@ object BrawlBoardVision {
         val sqH = bh / 8f
         val squareBg = Array(8) { Array(8) { DoubleArray(3) } }
         val squareNoise = Array(8) { DoubleArray(8) }
+        val squareRingSpread = Array(8) { DoubleArray(8) }
         val squareValid = Array(8) { BooleanArray(8) { true } }
         val rBuf = IntArray(8)
         val gBuf = IntArray(8)
@@ -1223,12 +1377,16 @@ object BrawlBoardVision {
                 squareBg[r][c][0] = mr
                 squareBg[r][c][1] = mg
                 squareBg[r][c][2] = mb
-                // Compute within-square ring noise std (separates wood grain from flat solid squares)
-                var noiseSum = 0.0
+                val sampleDists = DoubleArray(cnt)
                 for (i in 0 until cnt) {
-                    noiseSum += perceptualRgbDistSq(rBuf[i].toDouble(), gBuf[i].toDouble(), bBuf[i].toDouble(), mr, mg, mb)
+                    sampleDists[i] = perceptualRgbDist(rBuf[i].toDouble(), gBuf[i].toDouble(), bBuf[i].toDouble(), mr, mg, mb)
                 }
-                squareNoise[r][c] = sqrt(noiseSum / cnt)
+                sampleDists.sort()
+                val keepNoise = max(1, cnt - 2)
+                var noiseSqSum = 0.0
+                for (i in 0 until keepNoise) noiseSqSum += sampleDists[i] * sampleDists[i]
+                squareNoise[r][c] = sqrt(noiseSqSum / keepNoise)
+                squareRingSpread[r][c] = sampleDists[max(0, cnt - 2)]
                 if ((r + c) % 2 == 0) evenList.add(doubleArrayOf(mr, mg, mb))
                 else oddList.add(doubleArrayOf(mr, mg, mb))
             }
@@ -1290,6 +1448,7 @@ object BrawlBoardVision {
             adjacentRatio = adjacentRatio,
             squareBg = squareBg,
             squareNoise = squareNoise,
+            squareRingSpread = squareRingSpread,
             squareValid = squareValid,
             evenProto = evenProto,
             oddProto = oddProto,
@@ -1316,7 +1475,8 @@ object BrawlBoardVision {
         localBg: DoubleArray,
         fgDistThreshold: Double,
         contrastNorm: Double,
-        localBgNoise: Double
+        localBgNoise: Double,
+        isTexturedBoard: Boolean
     ): OccupiedSquare? {
         val localBgLum = 0.299 * localBg[0] + 0.587 * localBg[1] + 0.114 * localBg[2]
         val x0 = (bx + (col + 0.11f) * sqW).toInt().coerceIn(1, w - 2)
@@ -1327,26 +1487,23 @@ object BrawlBoardVision {
         val boxH = max(1, y1 - y0)
         val totalCount = boxW * boxH
         val mask = BooleanArray(totalCount)
-        val threshSq = fgDistThreshold * fgDistThreshold
+        val sqThresh = max(fgDistThreshold, min(if (isTexturedBoard) 36.0 else 21.5, localBgNoise * 1.15 + 7.5))
+        val threshSq = sqThresh * sqThresh
 
-        var fgCount = 0
-        var minFgX = boxW; var maxFgX = -1
-        var minFgY = boxH; var maxFgY = -1
         var edgeSum = 0.0
-        var yMassSum = 0.0
-
         val fgLums = FloatArray(totalCount)
         val fgR = FloatArray(totalCount)
         val fgG = FloatArray(totalCount)
         val fgB = FloatArray(totalCount)
+        val intR = FloatArray(totalCount)
+        val intG = FloatArray(totalCount)
+        val intB = FloatArray(totalCount)
         val fgSats = FloatArray(totalCount)
         val interiorLums = FloatArray(totalCount)
         var interiorCount = 0
         var interiorBgCount = 0
         var interiorTotCount = 0
 
-        // Focus interior color sampling on the solid lower-mid piece body (0.50..0.84) so narrow
-        // pawn/bishop heads & necks never pull background pixels into the piece-color estimate.
         val intY0 = (boxH * 0.50f).toInt()
         val intY1 = (boxH * 0.84f).toInt()
 
@@ -1368,17 +1525,6 @@ object BrawlBoardVision {
                 val distSq = perceptualRgbDistSq(rVal, gVal, bVal, localBg[0], localBg[1], localBg[2])
                 if (distSq > threshSq) {
                     mask[maskRow + lx] = true
-                    fgLums[fgCount] = lum[idx]
-                    fgR[fgCount] = rVal.toFloat()
-                    fgG[fgCount] = gVal.toFloat()
-                    fgB[fgCount] = bVal.toFloat()
-                    fgSats[fgCount] = rgbSaturation(rVal, gVal, bVal).toFloat()
-                    fgCount++
-                    yMassSum += ly
-                    if (lx < minFgX) minFgX = lx
-                    if (lx > maxFgX) maxFgX = lx
-                    if (ly < minFgY) minFgY = ly
-                    if (ly > maxFgY) maxFgY = ly
                     if (rowFirst < 0) rowFirst = lx
                     rowLast = lx
                 }
@@ -1394,53 +1540,182 @@ object BrawlBoardVision {
                     interiorTotCount++
                     if (!mask[maskRow + ix]) interiorBgCount++
                     if (interiorCount < interiorLums.size) {
+                        val ip = pixels[rowOff + x0 + ix]
                         interiorLums[interiorCount] = lum[rowOff + x0 + ix]
+                        intR[interiorCount] = ((ip shr 16) and 0xFF).toFloat()
+                        intG[interiorCount] = ((ip shr 8) and 0xFF).toFloat()
+                        intB[interiorCount] = (ip and 0xFF).toFloat()
                         interiorCount++
                     }
                 }
             }
         }
 
+        // 3x3 despeckle pass for noisy/textured squares
+        val doDespeckle = localBgNoise >= 3.0
+        val cleanMask = if (doDespeckle) BooleanArray(totalCount) else mask
+        if (doDespeckle) {
+            for (ly in 0 until boxH) {
+                val maskRow = ly * boxW
+                for (lx in 0 until boxW) {
+                    val mi = maskRow + lx
+                    if (!mask[mi]) continue
+                    var nb = 0
+                    for (dy in -1..1) {
+                        val ny = ly + dy
+                        if (ny < 0 || ny >= boxH) continue
+                        val nrow = ny * boxW
+                        for (dx in -1..1) {
+                            if (dx == 0 && dy == 0) continue
+                            val nx = lx + dx
+                            if (nx >= 0 && nx < boxW && mask[nrow + nx]) nb++
+                        }
+                    }
+                    if (nb >= 2) cleanMask[mi] = true
+                }
+            }
+        }
+
+        // Suppress disconnected corner coordinate glyphs (rank '1'-'8' & file 'a'-'h')
+        val keepComp = BooleanArray(totalCount)
+        val queue = IntArray(totalCount)
+        var qHead = 0
+        var qTail = 0
+        val seedX0 = (boxW * 0.24f).toInt()
+        val seedX1 = ceil(boxW * 0.76f).toInt().coerceAtMost(boxW)
+        val seedY0 = (boxH * 0.14f).toInt()
+        val seedY1 = ceil(boxH * 0.88f).toInt().coerceAtMost(boxH)
+        for (ly in seedY0 until seedY1) {
+            val mr = ly * boxW
+            for (lx in seedX0 until seedX1) {
+                val mi = mr + lx
+                if (cleanMask[mi] && !keepComp[mi]) {
+                    keepComp[mi] = true
+                    queue[qTail++] = mi
+                }
+            }
+        }
+        while (qHead < qTail) {
+            val cur = queue[qHead++]
+            val cx = cur % boxW
+            val cy = (cur - cx) / boxW
+            if (cx > 0 && cleanMask[cur - 1] && !keepComp[cur - 1]) { keepComp[cur - 1] = true; queue[qTail++] = cur - 1 }
+            if (cx + 1 < boxW && cleanMask[cur + 1] && !keepComp[cur + 1]) { keepComp[cur + 1] = true; queue[qTail++] = cur + 1 }
+            if (cy > 0 && cleanMask[cur - boxW] && !keepComp[cur - boxW]) { keepComp[cur - boxW] = true; queue[qTail++] = cur - boxW }
+            if (cy + 1 < boxH && cleanMask[cur + boxW] && !keepComp[cur + boxW]) { keepComp[cur + boxW] = true; queue[qTail++] = cur + boxW }
+        }
+        val mainMask = if (qTail >= 12) keepComp else cleanMask
+
+        // Exterior-border flood-fill hole filler for thick-outlined pieces on matching squares
+        val extBg = BooleanArray(totalCount)
+        qHead = 0
+        qTail = 0
+        for (lx in 0 until boxW) {
+            if (!mainMask[lx] && !extBg[lx]) { extBg[lx] = true; queue[qTail++] = lx }
+            val bot = (boxH - 1) * boxW + lx
+            if (!mainMask[bot] && !extBg[bot]) { extBg[bot] = true; queue[qTail++] = bot }
+        }
+        for (ly in 1 until boxH - 1) {
+            val leftIdx = ly * boxW
+            if (!mainMask[leftIdx] && !extBg[leftIdx]) { extBg[leftIdx] = true; queue[qTail++] = leftIdx }
+            val rightIdx = leftIdx + boxW - 1
+            if (!mainMask[rightIdx] && !extBg[rightIdx]) { extBg[rightIdx] = true; queue[qTail++] = rightIdx }
+        }
+        while (qHead < qTail) {
+            val cur = queue[qHead++]
+            val cx = cur % boxW
+            val cy = (cur - cx) / boxW
+            if (cx > 0 && !mainMask[cur - 1] && !extBg[cur - 1]) { extBg[cur - 1] = true; queue[qTail++] = cur - 1 }
+            if (cx + 1 < boxW && !mainMask[cur + 1] && !extBg[cur + 1]) { extBg[cur + 1] = true; queue[qTail++] = cur + 1 }
+            if (cy > 0 && !mainMask[cur - boxW] && !extBg[cur - boxW]) { extBg[cur - boxW] = true; queue[qTail++] = cur - boxW }
+            if (cy + 1 < boxH && !mainMask[cur + boxW] && !extBg[cur + boxW]) { extBg[cur + boxW] = true; queue[qTail++] = cur + boxW }
+        }
+        var filledHoles = 0
+        for (mi in 0 until totalCount) {
+            if (!mainMask[mi] && !extBg[mi]) {
+                mainMask[mi] = true
+                filledHoles++
+            }
+        }
+
+        var fgCount = 0
+        var minFgX = boxW; var maxFgX = -1
+        var minFgY = boxH; var maxFgY = -1
+        var yMassSum = 0.0
+        var fgDistMax = 0.0
+        for (ly in 0 until boxH) {
+            val maskRow = ly * boxW
+            val rowOff = (y0 + ly) * w
+            for (lx in 0 until boxW) {
+                val mi = maskRow + lx
+                if (!mainMask[mi]) continue
+                val idx = rowOff + x0 + lx
+                val cInt = pixels[idx]
+                val rVal = ((cInt shr 16) and 0xFF).toDouble()
+                val gVal = ((cInt shr 8) and 0xFF).toDouble()
+                val bVal = (cInt and 0xFF).toDouble()
+                val dBg = perceptualRgbDist(rVal, gVal, bVal, localBg[0], localBg[1], localBg[2])
+                if (dBg > fgDistMax) fgDistMax = dBg
+                fgLums[fgCount] = lum[idx]
+                fgR[fgCount] = rVal.toFloat()
+                fgG[fgCount] = gVal.toFloat()
+                fgB[fgCount] = bVal.toFloat()
+                fgSats[fgCount] = rgbSaturation(rVal, gVal, bVal).toFloat()
+                fgCount++
+                yMassSum += ly
+                if (lx < minFgX) minFgX = lx
+                if (lx > maxFgX) maxFgX = lx
+                if (ly < minFgY) minFgY = ly
+                if (ly > maxFgY) maxFgY = ly
+            }
+        }
+
+        if (isTexturedBoard && fgDistMax < 36.0 && filledHoles < 20) return null
+
         val massRatio = fgCount.toDouble() / max(1, totalCount)
         val edgeSharpness = edgeSum / max(1, totalCount)
         val edgeNorm = edgeSharpness / contrastNorm
 
-        // Basic piece presence check (eliminates empty squares, dots, wood grain, and flat last-move tints;
-        // relaxes edge floor ONLY when the square's own ring samples are noise-free flat solid color).
-        val smoothFlatPiece = localBgNoise < 2.2 && massRatio >= 0.14 && edgeSharpness >= 1.15
+        val smoothFlatPiece = localBgNoise < 2.8 && massRatio >= 0.11 && edgeSharpness >= 0.65
         if (fgCount < 10 || massRatio < 0.085 || (!smoothFlatPiece && (edgeSharpness < 3.2 || edgeNorm < 0.065))) {
             return null
         }
 
         val spanW = if (maxFgX >= minFgX) (maxFgX - minFgX + 1).toDouble() / boxW else 0.0
         val spanH = if (maxFgY >= minFgY) (maxFgY - minFgY + 1).toDouble() / boxH else 0.0
-        // Reject tiny legal-move center dots and thin corner coordinate text
         if (spanH < 0.32 || spanW < 0.22) return null
 
         val fgBoxW = max(1, maxFgX - minFgX + 1)
         val fgBoxH = max(1, maxFgY - minFgY + 1)
         val aspect = fgBoxH.toDouble() / fgBoxW.toDouble()
-        // Reject flat horizontal banners/bars
         if (aspect < 0.45) return null
 
-        // Check horizontal symmetry across piece bounding box (key Knight discriminator!)
-        var symInter = 0
-        var symUnion = 0
-        val halfW = fgBoxW / 2
-        for (ly in minFgY..maxFgY) {
-            val maskRow = ly * boxW
-            for (d in 0 until halfW) {
-                val a = mask[maskRow + minFgX + d]
-                val b = mask[maskRow + maxFgX - d]
-                if (a && b) symInter++
-                if (a || b) symUnion++
+        // Exact integer/half-integer horizontal mirror symmetry (lxMirror = cx2 - lx)
+        var symmetry = 0.5
+        val baseCx2 = minFgX + maxFgX
+        for (s in -2..2) {
+            val cx2 = baseCx2 + s
+            var symInter = 0
+            var symUnion = 0
+            for (ly in minFgY..maxFgY) {
+                val maskRow = ly * boxW
+                for (lx in minFgX..maxFgX) {
+                    val a = mainMask[maskRow + lx]
+                    val mx = cx2 - lx
+                    val b = mx in minFgX..maxFgX && mainMask[maskRow + mx]
+                    if (a && b) symInter++
+                    if (a || b) symUnion++
+                }
             }
+            val score = if (symUnion > 0) symInter.toDouble() / symUnion else 0.5
+            if (score > symmetry) symmetry = score
         }
-        val symmetry = if (symUnion > 0) symInter.toDouble() / symUnion else 0.5
 
-        // 5-band vertical width profile relative to piece height [minFgY..maxFgY]
+        // 5-band vertical width profile + top-crown peak run count (separates Queen/Rook/Bishop/King/Pawn)
         val bandCounts = IntArray(5)
         val bandTotals = IntArray(5)
+        var topRunsSum = 0.0
+        var topRunsRows = 0
         var upperFg = 0; var upperTot = 0
         var lowerFg = 0; var lowerTot = 0
         var headFg = 0; var headTot = 0
@@ -1458,7 +1733,7 @@ object BrawlBoardVision {
             }
             val maskRow = ly * boxW
             for (lx in minFgX..maxFgX) {
-                val on = mask[maskRow + lx]
+                val on = mainMask[maskRow + lx]
                 bandTotals[band]++
                 if (on) bandCounts[band]++
                 if (ly < midY) upperTot++ else lowerTot++
@@ -1468,9 +1743,21 @@ object BrawlBoardVision {
                     if (relY < 0.34) headFg++ else if (relY < 0.68) midFg++ else baseFg++
                 }
             }
+            if (relY in 0.02..0.14) {
+                var runs = 0
+                var prev = false
+                for (lx in minFgX..maxFgX) {
+                    val v = mainMask[maskRow + lx]
+                    if (v && !prev) runs++
+                    prev = v
+                }
+                if (runs > 0) {
+                    topRunsSum += runs
+                    topRunsRows++
+                }
+            }
         }
 
-        // Compute normalized row-width bands relative to the square width so piece sets are directly comparable
         fun bandWidth(b: Int): Double {
             val rowsInBand = max(1, bandTotals[b] / max(1, fgBoxW))
             return bandCounts[b].toDouble() / max(1, rowsInBand * boxW)
@@ -1481,11 +1768,10 @@ object BrawlBoardVision {
         val neckW = bandWidth(2)
         val bodyW = bandWidth(3)
         val baseW = bandWidth(4)
+        val crownPeaks = if (topRunsRows > 0) topRunsSum / topRunsRows else 1.0
         val vCentroid = ((yMassSum / fgCount) - minFgY) / max(1, fgBoxH)
         val hollowness = if (interiorTotCount > 0) interiorBgCount.toDouble() / interiorTotCount else 0.0
 
-        // Recover enclosed piece interior luminance so white outlined pieces on light squares
-        // aren't misclassified as black from their dark outer strokes alone.
         val sortedFg = fgLums.copyOf(fgCount).apply { sort() }
         val fgCoreLum = sortedFg[(fgCount * 0.55f).toInt().coerceIn(0, fgCount - 1)].toDouble()
         val interiorMed = if (interiorCount >= 8) {
@@ -1497,11 +1783,8 @@ object BrawlBoardVision {
 
         val coreLum = if (interiorCount >= 8) {
             when {
-                // Dark outline surrounding a bright piece fill matching a light square
                 localBgLum >= 120.0 && interiorMed > 142.0 && interiorMed - fgCoreLum > 30.0 -> interiorMed
-                // Light outline surrounding a dark piece fill matching a dark square
                 localBgLum <= 125.0 && interiorMed < 105.0 && fgCoreLum - interiorMed > 30.0 -> interiorMed
-                // Bright fill clearly distinct from background
                 interiorMed < fgCoreLum && fgCoreLum > 160.0 && localBgLum < 120.0 -> fgCoreLum
                 else -> fgCoreLum * 0.38 + interiorMed * 0.62
             }
@@ -1512,6 +1795,10 @@ object BrawlBoardVision {
         val medR = medianFloat(fgR, fgCount)
         val medG = medianFloat(fgG, fgCount)
         val medB = medianFloat(fgB, fgCount)
+        val hasIntRgb = interiorCount >= 8
+        val medIntR = if (hasIntRgb) medianFloat(intR, interiorCount) else medR
+        val medIntG = if (hasIntRgb) medianFloat(intG, interiorCount) else medG
+        val medIntB = if (hasIntRgb) medianFloat(intB, interiorCount) else medB
         val medSat = medianFloat(fgSats, fgCount)
 
         return OccupiedSquare(
@@ -1522,6 +1809,10 @@ object BrawlBoardVision {
             fgR = medR,
             fgG = medG,
             fgB = medB,
+            intR = medIntR,
+            intG = medIntG,
+            intB = medIntB,
+            hasInteriorRgb = hasIntRgb,
             fgSat = medSat,
             massRatio = massRatio,
             bboxH = spanH,
@@ -1532,6 +1823,7 @@ object BrawlBoardVision {
             neckW = neckW,
             bodyW = bodyW,
             baseW = baseW,
+            crownPeaks = crownPeaks,
             upperFill = if (upperTot > 0) upperFg.toDouble() / upperTot else 0.0,
             lowerFill = if (lowerTot > 0) lowerFg.toDouble() / lowerTot else 0.0,
             headFill = if (headTot > 0) headFg.toDouble() / headTot else 0.0,
@@ -1568,16 +1860,20 @@ object BrawlBoardVision {
             return ColorSepResult(highCnt, lowCnt, lumGap, "otsu-lum", ambiguous = false)
         }
 
-        // Chroma 2-means fallback for equal-luminance stylized/colored piece themes (e.g., gold vs purple)
+        // Chroma 2-means fallback using interior body RGB (excludes outer outlines)
         val feats = Array(occupied.size) { i ->
             val p = occupied[i]
-            doubleArrayOf(p.coreLum, p.fgR * 0.9, p.fgG * 0.9, p.fgB * 0.9)
+            val r = if (p.hasInteriorRgb) p.intR else p.fgR
+            val g = if (p.hasInteriorRgb) p.intG else p.fgG
+            val b = if (p.hasInteriorRgb) p.intB else p.fgB
+            val bodyLum = 0.299 * r + 0.587 * g + 0.114 * b
+            doubleArrayOf(bodyLum, r * 0.9, g * 0.9, b * 0.9)
         }
         val assign = IntArray(occupied.size)
         var minL = 0; var maxL = 0
         for (i in occupied.indices) {
-            if (occupied[i].coreLum < occupied[minL].coreLum) minL = i
-            if (occupied[i].coreLum > occupied[maxL].coreLum) maxL = i
+            if (feats[i][0] < feats[minL][0]) minL = i
+            if (feats[i][0] > feats[maxL][0]) maxL = i
         }
         val c0 = feats[minL].copyOf()
         val c1 = feats[maxL].copyOf()
@@ -1626,41 +1922,62 @@ object BrawlBoardVision {
         cell: OccupiedSquare,
         refMass: Double,
         refHeight: Double,
-        refEdge: Double,
         allowPawn: Boolean
     ): Pair<Char, Double> {
-        val relMass = (cell.massRatio / refMass).coerceIn(0.25, 1.35)
-        val relHeight = (cell.bboxH / refHeight).coerceIn(0.45, 1.25)
-        val relEdge = (cell.edgeNorm / refEdge).coerceIn(0.45, 1.55)
+        val relMass = (cell.massRatio / refMass).coerceIn(0.25, 1.30)
+        val relHeight = (cell.bboxH / refHeight).coerceIn(0.45, 1.20)
+        val headNeckRatio = cell.headW / max(0.08, cell.neckW)
+        val crownHeadRatio = cell.crownW / max(0.08, cell.headW)
 
         var bestType = if (allowPawn) 'p' else 'b'
         var bestScore = Double.NEGATIVE_INFINITY
         var secondScore = Double.NEGATIVE_INFINITY
 
         for (arch in ARCHETYPES) {
-            if (arch.type == 'k') continue // Kings assigned explicitly in Stage 9
+            if (arch.type == 'k') continue
             if (arch.type == 'p' && !allowPawn) continue
 
-            val dMass = abs(relMass - arch.relMass) * 1.35
-            val dHeight = abs(relHeight - arch.relHeight) * 1.45
-            val dCrown = abs(cell.crownW - arch.crownW) * 1.30
-            val dHead = abs(cell.headW - arch.headW) * 1.10
-            val dNeck = abs(cell.neckW - arch.neckW) * 0.65
-            val dBody = abs(cell.bodyW - arch.bodyW) * 0.70
-            val dBase = abs(cell.baseW - arch.baseW) * 0.60
-            val dSym = abs(cell.symmetry - arch.symmetry) * (if (arch.type == 'n') 2.15 else 1.25)
-            val dCent = abs(cell.vCentroid - arch.vCentroid) * 1.15
-            val dEdge = abs(relEdge - arch.relEdge) * 0.75
+            var score = -(
+                abs(relMass - arch.relMass) * 1.45 +
+                abs(relHeight - arch.relHeight) * 1.85 +
+                abs(cell.crownW - arch.crownW) * 1.25 +
+                abs(cell.headW - arch.headW) * 1.35 +
+                abs(cell.neckW - arch.neckW) * 1.15 +
+                abs(cell.bodyW - arch.bodyW) * 0.85 +
+                abs(cell.baseW - arch.baseW) * 0.65 +
+                abs(cell.crownPeaks - arch.crownPeaks) * 0.95 +
+                abs(cell.symmetry - arch.symmetry) * (if (arch.type == 'n') 2.6 else 1.6) +
+                abs(cell.vCentroid - arch.vCentroid) * 0.95
+            )
 
-            // Negative Euclidean-weighted error = similarity score
-            var score = -(dMass + dHeight + dCrown + dHead + dNeck + dBody + dBase + dSym + dCent + dEdge)
-
-            // Universal structural priors that hold across Staunton, minimalist, 2D & 3D sets
-            if (arch.type == 'p' && relHeight < 0.80 && cell.crownW < 0.24) score += 0.35
-            if (arch.type == 'r' && cell.crownW >= 0.45 && cell.symmetry >= 0.76) score += 0.32
-            if (arch.type == 'n' && cell.symmetry < 0.70) score += 0.48
-            if (arch.type == 'q' && relMass >= 0.90 && cell.crownW >= 0.42 && cell.symmetry >= 0.74) score += 0.26
-            if (arch.type == 'b' && relHeight >= 0.82 && cell.crownW < 0.32 && cell.symmetry >= 0.76) score += 0.22
+            // Universal discriminative priors across Staunton, cartoon, fantasy, minimalist & monochrome sets
+            if (arch.type == 'p') {
+                if (relHeight <= 0.84) score += 0.42
+                if (headNeckRatio <= 1.08 && cell.headW <= 0.39) score += 0.28
+                if (cell.crownPeaks <= 1.18) score += 0.14
+                if (relHeight >= 0.89) score -= 0.45
+            }
+            if (arch.type == 'b') {
+                if (relHeight >= 0.86 && headNeckRatio >= 1.14 && cell.symmetry >= 0.90) score += 0.38
+                if (cell.crownPeaks <= 1.20 && crownHeadRatio <= 0.86) score += 0.20
+                if (relHeight <= 0.83) score -= 0.48
+                if (cell.symmetry < 0.86) score -= 0.35
+            }
+            if (arch.type == 'n') {
+                if (cell.symmetry < 0.86) score += 0.56
+                if (cell.symmetry < 0.86 && cell.neckW >= 0.50 && cell.headW >= 0.48) score += 0.22
+                if (cell.symmetry >= 0.92) score -= 0.55
+            }
+            if (arch.type == 'r') {
+                if (cell.crownW >= 0.48 && crownHeadRatio >= 0.90 && cell.symmetry >= 0.86) score += 0.46
+                if (cell.crownPeaks in 1.30..2.25) score += 0.34
+                if (relHeight <= 0.94 && cell.vCentroid <= 0.55) score += 0.18
+            }
+            if (arch.type == 'q') {
+                if (cell.crownPeaks >= 2.10) score += 0.68
+                if (relMass >= 0.92 && relHeight >= 0.94 && cell.symmetry >= 0.86) score += 0.28
+                if (cell.crownPeaks < 1.25) score -= 0.35
+            }
 
             if (score > bestScore) {
                 secondScore = bestScore
@@ -1717,15 +2034,26 @@ object BrawlBoardVision {
         val whiteBackRow = if (orientation == 'w') 7 else 0
         val blackBackRow = if (orientation == 'w') 0 else 7
         fun score(cell: OccupiedSquare, backRow: Int): Double {
+            val crownNarrowBonus = if (cell.crownW <= 0.40 && cell.headW >= 0.52) 0.34 else 0.0
+            val multiPeakPenalty = if (cell.crownPeaks >= 1.55) -0.45 else 0.0
             return (cell.bboxH / refHeight) * 0.48 +
-                (cell.massRatio / refMass) * 0.36 +
-                cell.symmetry * 0.22 +
-                (if (cell.r == backRow) 0.16 else 0.0) +
-                (if (cell.c in 2..6) 0.04 else 0.0)
+                (cell.massRatio / refMass) * 0.22 +
+                cell.symmetry * 0.20 +
+                (if (cell.r == backRow) 0.14 else 0.0) +
+                (if (cell.c in 2..6) 0.04 else 0.0) +
+                crownNarrowBonus +
+                multiPeakPenalty
         }
         val whites = occupied.filter { it.color == 'w' }.sortedByDescending { score(it, whiteBackRow) }.take(4)
         val blacks = occupied.filter { it.color == 'b' }.sortedByDescending { score(it, blackBackRow) }.take(4)
         return Pair(whites, blacks)
+    }
+
+    private fun medianDoubleList(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 0) (sorted[mid - 1] + sorted[mid]) * 0.5 else sorted[mid]
     }
 
     // -------------------------------------------------------------------------

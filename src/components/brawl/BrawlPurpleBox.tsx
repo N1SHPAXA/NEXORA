@@ -66,8 +66,14 @@ export function BrawlPurpleBox({
   // Never show suggestions in live competitive PvP
   if (!isExplicit && boardContext === 'pvp_live') return null;
 
-  // When rendered below a board, show whenever BRAWL is active & scanning OR has a fresh matching suggestion
-  if (!isExplicit && (!settings.active || !settings.scanningEnabled)) {
+  // When rendered below a board, show strictly when BRAWL is active, scanning, permitted, and confident
+  if (
+    !isExplicit &&
+    (!settings.active ||
+      !settings.scanningEnabled ||
+      live.phase === 'locked_pvp' ||
+      live.phase === 'uncertain')
+  ) {
     return null;
   }
 

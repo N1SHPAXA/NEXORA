@@ -12,7 +12,7 @@
 import { detectBoardFromImageData, type ScreenVisionResult } from '../src/engine/universalBoardVision';
 
 type PieceChar = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
-type PieceStyle = 'staunton' | 'flat' | 'outlined' | 'shaded3d' | 'colored';
+type PieceStyle = 'staunton' | 'flat' | 'outlined' | 'shaded3d' | 'colored' | 'chunky' | 'neoclassical';
 
 interface Rgb {
   r: number;
@@ -54,7 +54,7 @@ interface TestCase {
     hintBounds?: { left: number; top: number; width: number; height: number };
     hintOrientation?: 'w' | 'b';
   };
-  negativeKind?: 'blank_dark' | 'gradient_video' | 'calendar_grid' | 'grid_4x4' | 'grid_6x6' | 'keyboard_like';
+  negativeKind?: 'blank_dark' | 'flag_secure_black' | 'gradient_video' | 'calendar_grid' | 'grid_4x4' | 'grid_6x6' | 'keyboard_like';
 }
 
 const THEMES: Record<string, BoardTheme> = {
@@ -71,6 +71,7 @@ const THEMES: Record<string, BoardTheme> = {
 const START_POS = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
 const MIDDLE_POS = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R';
 const ENDGAME_POS = '4k3/4p3/8/8/3KP3/8/8/6R1';
+const PAWN_MAJORITY_POS = '4k3/ppp2ppp/8/3p4/3P4/8/PPP2PPP/4K3';
 
 function hash2d(x: number, y: number): number {
   let n = Math.imul(x, 374761393) + Math.imul(y, 668265263);
@@ -126,6 +127,21 @@ function pieceMaskAt(type: PieceChar, style: PieceStyle, nx: number, ny: number)
   const sx = dx / scale;
 
   if (type === 'p') {
+    if (style === 'chunky') {
+      // Modern chunky rounded pawn (classic pawn-vs-bishop failure mode)
+      if (ny < 0.24 || ny > 0.90) return false;
+      if (ny < 0.48) return Math.hypot(sx, ny - 0.37) < 0.145;
+      if (ny < 0.57) return sx < 0.135;
+      if (ny < 0.78) return sx < 0.135 + (ny - 0.57) * 0.78;
+      return sx < 0.30;
+    }
+    if (style === 'neoclassical') {
+      if (ny < 0.27 || ny > 0.91) return false;
+      if (ny < 0.47) return Math.hypot(sx, ny - 0.37) < 0.11;
+      if (ny < 0.59) return sx < 0.085;
+      if (ny < 0.80) return sx < 0.085 + (ny - 0.59) * 0.72;
+      return sx < 0.25;
+    }
     if (ny < 0.28 || ny > 0.90) return false;
     if (ny < 0.48) return Math.hypot(sx, ny - 0.39) < 0.12;
     if (ny < 0.58) return sx < 0.10;
@@ -244,7 +260,9 @@ function renderTestCase(tc: TestCase): Uint8ClampedArray {
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = (y * w + x) * 4;
-      if (tc.negativeKind === 'gradient_video') {
+      if (tc.negativeKind === 'flag_secure_black') {
+        buf[p] = 0; buf[p + 1] = 0; buf[p + 2] = 0;
+      } else if (tc.negativeKind === 'gradient_video') {
         buf[p] = Math.round((x / w) * 200);
         buf[p + 1] = Math.round((y / h) * 160);
         buf[p + 2] = Math.round(120 + 80 * Math.sin(x * 0.03 + y * 0.02));
@@ -461,7 +479,12 @@ const CASES: TestCase[] = [
   { name: 'Slight Non-Square Aspect (1.08 Responsive)', kind: 'positive', width: 960, height: 540, board: { x: 240, y: 58, w: 464, h: 432, theme: THEMES.green, pieceStyle: 'staunton', orientation: 'w', fenPlacement: START_POS, coords: true } },
   { name: 'Floating Orb Occluding Board Square', kind: 'positive', width: 960, height: 540, board: { x: 260, y: 50, w: 440, h: 440, theme: THEMES.green, pieceStyle: 'staunton', orientation: 'w', fenPlacement: MIDDLE_POS, orb: { x: 488, y: 268, size: 48, passOccluder: true } } },
   { name: 'Tracked-Lock Drift Re-Center (+6px,-4px)', kind: 'positive', width: 960, height: 540, board: { x: 266, y: 46, w: 440, h: 440, theme: THEMES.nexora, pieceStyle: 'staunton', orientation: 'w', fenPlacement: MIDDLE_POS, hintBounds: { left: 260, top: 50, width: 440, height: 440 }, hintOrientation: 'w' } },
+  { name: 'Modern Chunky Pawns vs Tall Bishops', kind: 'positive', width: 960, height: 540, board: { x: 260, y: 50, w: 440, h: 440, theme: THEMES.green, pieceStyle: 'chunky', orientation: 'w', fenPlacement: MIDDLE_POS, coords: true, uiChrome: true } },
+  { name: 'Neo-Classical Slim Pawns (Middlegame)', kind: 'positive', width: 960, height: 540, board: { x: 260, y: 50, w: 440, h: 440, theme: THEMES.blue, pieceStyle: 'neoclassical', orientation: 'w', fenPlacement: MIDDLE_POS, coords: true } },
+  { name: 'Pawn-Majority Endgame (12p + 2K)', kind: 'positive', width: 960, height: 540, board: { x: 260, y: 50, w: 440, h: 440, theme: THEMES.green, pieceStyle: 'staunton', orientation: 'w', fenPlacement: PAWN_MAJORITY_POS, coords: true } },
+  { name: 'High-Res Android Portrait (1080x2400)', kind: 'positive', width: 1080, height: 2400, board: { x: 36, y: 660, w: 1008, h: 1008, theme: THEMES.green, pieceStyle: 'staunton', orientation: 'w', fenPlacement: MIDDLE_POS, coords: true, borderPx: 8, uiChrome: true } },
   // Negative / False-positive cases
+  { name: 'NEG: FLAG_SECURE All-Black Frame', kind: 'negative', width: 540, height: 960, negativeKind: 'flag_secure_black' },
   { name: 'NEG: Blank Dark Screen', kind: 'negative', width: 640, height: 360, negativeKind: 'blank_dark' },
   { name: 'NEG: Smooth Video Gradient', kind: 'negative', width: 640, height: 360, negativeKind: 'gradient_video' },
   { name: 'NEG: Calendar 7x5 Grid', kind: 'negative', width: 640, height: 480, negativeKind: 'calendar_grid' },
@@ -469,6 +492,16 @@ const CASES: TestCase[] = [
   { name: 'NEG: 6x6 Checker Grid', kind: 'negative', width: 640, height: 480, negativeKind: 'grid_6x6' },
   { name: 'NEG: Random 8x8 App-Icon Grid', kind: 'negative', width: 640, height: 480, negativeKind: 'keyboard_like' },
 ];
+
+const PIECE_TYPES: PieceChar[] = ['p', 'n', 'b', 'r', 'q', 'k'];
+const confusion: Record<PieceChar, Record<PieceChar, number>> = {
+  p: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+  n: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+  b: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+  r: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+  q: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+  k: { p: 0, n: 0, b: 0, r: 0, q: 0, k: 0 },
+};
 
 let posFound = 0;
 let posTotal = 0;
@@ -478,6 +511,9 @@ let occOkTotal = 0;
 let occAllTotal = 0;
 let colOkTotal = 0;
 let colAllTotal = 0;
+let typeOkTotal = 0;
+let typeAllTotal = 0;
+let exactBoardFenOk = 0;
 let orientOk = 0;
 let legalFenOk = 0;
 let negRejected = 0;
@@ -520,21 +556,39 @@ for (const tc of CASES) {
     occOkTotal += occOk; occAllTotal += occTot;
     colOkTotal += colOk; colAllTotal += colTot;
 
+    // Score exact piece-type classification & populate confusion matrix
+    const logical = parsePlacement(tc.board.fenPlacement);
+    const detMap = new Map<string, { color: 'w' | 'b'; type: PieceChar }>();
+    for (const p of res.detectedPieces || []) detMap.set(`${p.r},${p.c}`, { color: p.color, type: p.type });
+    let caseTypeOk = 0; let caseTypeTot = 0;
+    const typeMistakes: string[] = [];
+    for (let lr = 0; lr < 8; lr++) for (let lc = 0; lc < 8; lc++) {
+      const vr = tc.board.orientation === 'b' ? 7 - lr : lr;
+      const vc = tc.board.orientation === 'b' ? 7 - lc : lc;
+      const gt = logical[lr][lc]; const dtP = detMap.get(`${vr},${vc}`) || null;
+      if (gt && dtP) {
+        caseTypeTot++;
+        typeAllTotal++;
+        confusion[gt.type][dtP.type]++;
+        if (gt.type === dtP.type) { caseTypeOk++; typeOkTotal++; }
+        else typeMistakes.push(`${gt.type}->${dtP.type}`);
+      }
+    }
+
     const orientMatch = res.found && res.orientation === tc.board.orientation;
     if (orientMatch) orientOk++;
     const hasLegalFen = Boolean(res.found && !res.uncertain && res.fen && res.legalMovesCount > 0);
     if (hasLegalFen) legalFenOk++;
+    const exactPlacement = Boolean(hasLegalFen && res.fen && res.fen.split(/\s+/)[0] === tc.board.fenPlacement);
+    if (exactPlacement) exactBoardFenOk++;
 
-    const status = localized && hasLegalFen && colOk === colTot ? 'PASS' : localized ? 'WARN' : 'FAIL';
+    const status = localized && hasLegalFen && colOk === colTot && caseTypeOk === caseTypeTot ? 'PASS' : localized ? 'WARN' : 'FAIL';
     console.log(
       `[${status}] ${tc.name.padEnd(46)} method=${(res.method || '-').padEnd(15)} IoU=${iou.toFixed(3)} err=${edgeErr.toFixed(1)}px ` +
-      `occ=${occOk}/${occTot} col=${colOk}/${colTot} ori=${res.orientation}/${tc.board.orientation} conf=${res.confidence}% ${dt.toFixed(0)}ms` +
+      `occ=${occOk}/${occTot} col=${colOk}/${colTot} typ=${caseTypeOk}/${caseTypeTot} ori=${res.orientation}/${tc.board.orientation} conf=${res.confidence}% ${dt.toFixed(0)}ms` +
       (res.reason ? ` | ${res.reason}` : '')
     );
-    if (colOk < colTot || occOk < occTot) {
-      const logical = parsePlacement(tc.board.fenPlacement);
-      const detMap = new Map<string, { color: 'w' | 'b'; type: PieceChar }>();
-      for (const p of res.detectedPieces || []) detMap.set(`${p.r},${p.c}`, { color: p.color, type: p.type });
+    if (colOk < colTot || occOk < occTot || typeMistakes.length > 0) {
       const bad: string[] = [];
       for (let lr = 0; lr < 8; lr++) for (let lc = 0; lc < 8; lc++) {
         const vr = tc.board.orientation === 'b' ? 7 - lr : lr;
@@ -544,7 +598,8 @@ for (const tc of CASES) {
         if (!gt && dtP) bad.push(`FP(${vr},${vc}:${dtP.color}${dtP.type})`);
         if (gt && !dtP) bad.push(`FN(${vr},${vc}:${gt.color}${gt.type})`);
       }
-      if (bad.length) console.log(`       details: ${bad.slice(0, 10).join(', ')}${bad.length > 10 ? ` (+${bad.length - 10})` : ''}`);
+      if (typeMistakes.length) bad.push(`TYPES[${typeMistakes.slice(0, 6).join(',')}${typeMistakes.length > 6 ? ` +${typeMistakes.length - 6}` : ''}]`);
+      if (bad.length) console.log(`       details: ${bad.slice(0, 8).join(', ')}${bad.length > 8 ? ` (+${bad.length - 8})` : ''}`);
     }
   } else {
     negTotal++;
@@ -561,6 +616,7 @@ const avgIoU = iouSum / Math.max(1, posTotal);
 const avgErr = edgeErrSum / Math.max(1, posFound || 1);
 const occPct = (occOkTotal / Math.max(1, occAllTotal)) * 100;
 const colPct = (colOkTotal / Math.max(1, colAllTotal)) * 100;
+const typPct = (typeOkTotal / Math.max(1, typeAllTotal)) * 100;
 const avgMs = latencies.reduce((a, b) => a + b, 0) / Math.max(1, latencies.length);
 
 console.log('\n=== SUMMARY ===');
@@ -568,10 +624,19 @@ console.log(`Board localization (IoU >= 0.85):  ${posFound}/${posTotal} (${((pos
 console.log(`Mean IoU / edge error:             ${avgIoU.toFixed(3)} / ${avgErr.toFixed(2)} px`);
 console.log(`Square occupancy accuracy:         ${occOkTotal}/${occAllTotal} (${occPct.toFixed(1)}%)`);
 console.log(`Side-color accuracy:               ${colOkTotal}/${colAllTotal} (${colPct.toFixed(1)}%)`);
+console.log(`Exact piece-type accuracy:         ${typeOkTotal}/${typeAllTotal} (${typPct.toFixed(1)}%)`);
 console.log(`Orientation accuracy:              ${orientOk}/${posTotal} (${((orientOk / posTotal) * 100).toFixed(1)}%)`);
 console.log(`Valid legal FEN produced:          ${legalFenOk}/${posTotal} (${((legalFenOk / posTotal) * 100).toFixed(1)}%)`);
+console.log(`Exact full-position FEN match:     ${exactBoardFenOk}/${posTotal} (${((exactBoardFenOk / posTotal) * 100).toFixed(1)}%)`);
 console.log(`Negative false-positive rejection: ${negRejected}/${negTotal} (${((negRejected / negTotal) * 100).toFixed(1)}%)`);
 console.log(`Mean detection latency (Node CPU): ${avgMs.toFixed(1)} ms`);
+
+console.log('\n=== PIECE CONFUSION MATRIX (row=GT, col=PRED) ===');
+console.log('    ' + PIECE_TYPES.map((t) => t.padStart(5)).join(''));
+for (const gt of PIECE_TYPES) {
+  console.log('  ' + gt + ' ' + PIECE_TYPES.map((pr) => String(confusion[gt][pr]).padStart(5)).join(''));
+}
+console.log(`Key confusions: PAWN->BISHOP=${confusion.p.b}, BISHOP->PAWN=${confusion.b.p}, KNIGHT->BISHOP=${confusion.n.b}, ROOK->QUEEN=${confusion.r.q}, QUEEN->KING=${confusion.q.k}`);
 
 if (posFound < posTotal || negRejected < negTotal) {
   process.exitCode = 1;

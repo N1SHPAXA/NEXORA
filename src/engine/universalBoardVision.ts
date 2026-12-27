@@ -13,6 +13,17 @@ const VALID_CONTEXTS = new Set<BrawlBoardContext>([
   'sandbox',
 ]);
 
+export interface SquareCoordNormalized {
+  r: number;
+  c: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  cx: number;
+  cy: number;
+}
+
 export interface ScreenVisionResult {
   found: boolean;
   uncertain: boolean;
@@ -34,7 +45,9 @@ export interface ScreenVisionResult {
   whitePieces?: number;
   blackPieces?: number;
   orientationConfidence?: number;
-  detectedPieces?: Array<{ r: number; c: number; color: Color; type: PieceType }>;
+  squareCoords?: SquareCoordNormalized[];
+  uncertainSquares?: Array<{ r: number; c: number; color: Color; predicted: PieceType; runnerUp: PieceType; confidence: number }>;
+  detectedPieces?: Array<{ r: number; c: number; color: Color; type: PieceType; confidence?: number }>;
 }
 
 export interface VisionDetectOptions {
@@ -396,6 +409,7 @@ interface VisionParityEval {
   adjacentRatio: number;
   squareBg: number[][][];
   squareNoise: number[][];
+  squareRingSpread: number[][];
   squareValid: boolean[][];
   evenProto: number[];
   oddProto: number[];
@@ -417,6 +431,10 @@ interface VisionOccupiedSquare {
   fgR: number;
   fgG: number;
   fgB: number;
+  intR: number;
+  intG: number;
+  intB: number;
+  hasInteriorRgb: boolean;
   fgSat: number;
   massRatio: number;
   bboxH: number;
@@ -427,6 +445,7 @@ interface VisionOccupiedSquare {
   neckW: number;
   bodyW: number;
   baseW: number;
+  crownPeaks: number;
   symmetry: number;
   vCentroid: number;
   hollowness: number;
@@ -435,6 +454,7 @@ interface VisionOccupiedSquare {
   color: Color;
   type: PieceType;
   scoreMargin: number;
+  secondType: PieceType;
 }
 
 interface VisionArchetype {
@@ -446,18 +466,18 @@ interface VisionArchetype {
   neckW: number;
   bodyW: number;
   baseW: number;
+  crownPeaks: number;
   symmetry: number;
   vCentroid: number;
-  relEdge: number;
 }
 
 const VISION_ARCHETYPES: VisionArchetype[] = [
-  { type: 'p', relMass: 0.56, relHeight: 0.72, crownW: 0.14, headW: 0.34, neckW: 0.28, bodyW: 0.44, baseW: 0.60, symmetry: 0.88, vCentroid: 0.62, relEdge: 0.76 },
-  { type: 'n', relMass: 0.86, relHeight: 0.90, crownW: 0.36, headW: 0.64, neckW: 0.54, bodyW: 0.60, baseW: 0.70, symmetry: 0.58, vCentroid: 0.52, relEdge: 1.18 },
-  { type: 'b', relMass: 0.78, relHeight: 0.92, crownW: 0.20, headW: 0.44, neckW: 0.32, bodyW: 0.50, baseW: 0.70, symmetry: 0.86, vCentroid: 0.54, relEdge: 0.98 },
-  { type: 'r', relMass: 0.94, relHeight: 0.88, crownW: 0.62, headW: 0.58, neckW: 0.46, bodyW: 0.54, baseW: 0.76, symmetry: 0.90, vCentroid: 0.53, relEdge: 0.92 },
-  { type: 'q', relMass: 1.00, relHeight: 0.98, crownW: 0.68, headW: 0.62, neckW: 0.48, bodyW: 0.62, baseW: 0.78, symmetry: 0.86, vCentroid: 0.50, relEdge: 1.16 },
-  { type: 'k', relMass: 1.02, relHeight: 1.02, crownW: 0.38, headW: 0.60, neckW: 0.46, bodyW: 0.60, baseW: 0.80, symmetry: 0.88, vCentroid: 0.50, relEdge: 1.10 },
+  { type: 'p', relMass: 0.52, relHeight: 0.77, crownW: 0.29, headW: 0.28, neckW: 0.30, bodyW: 0.51, baseW: 0.69, crownPeaks: 1.00, symmetry: 0.96, vCentroid: 0.59 },
+  { type: 'n', relMass: 0.85, relHeight: 0.93, crownW: 0.32, headW: 0.61, neckW: 0.63, bodyW: 0.53, baseW: 0.78, crownPeaks: 1.05, symmetry: 0.76, vCentroid: 0.56 },
+  { type: 'b', relMass: 0.72, relHeight: 0.93, crownW: 0.30, headW: 0.46, neckW: 0.35, bodyW: 0.50, baseW: 0.74, crownPeaks: 1.00, symmetry: 0.96, vCentroid: 0.58 },
+  { type: 'r', relMass: 0.92, relHeight: 0.89, crownW: 0.60, headW: 0.55, neckW: 0.56, bodyW: 0.64, baseW: 0.85, crownPeaks: 1.80, symmetry: 0.96, vCentroid: 0.53 },
+  { type: 'q', relMass: 1.02, relHeight: 0.98, crownW: 0.51, headW: 0.61, neckW: 0.56, bodyW: 0.68, baseW: 0.89, crownPeaks: 2.65, symmetry: 0.95, vCentroid: 0.54 },
+  { type: 'k', relMass: 0.98, relHeight: 1.00, crownW: 0.29, headW: 0.67, neckW: 0.48, bodyW: 0.63, baseW: 0.88, crownPeaks: 1.05, symmetry: 0.96, vCentroid: 0.57 },
 ];
 
 // 8 perimeter-ring sample points per square (avoids pieces, corner coords, and legal move dots).
@@ -662,6 +682,7 @@ function vEvaluateGridParity(
     Array.from({ length: 8 }, () => [0, 0, 0])
   );
   const squareNoise: number[][] = Array.from({ length: 8 }, () => Array(8).fill(0));
+  const squareRingSpread: number[][] = Array.from({ length: 8 }, () => Array(8).fill(0));
   const squareValid: boolean[][] = Array.from({ length: 8 }, () => Array(8).fill(true));
   const evenList: number[][] = [];
   const oddList: number[][] = [];
@@ -690,11 +711,18 @@ function vEvaluateGridParity(
       const mg = vTrimmedMedian(gBuf);
       const mb = vTrimmedMedian(bBuf);
       squareBg[r][c] = [mr, mg, mb];
-      let noiseSum = 0;
+      const sampleDists: number[] = [];
       for (let i = 0; i < rBuf.length; i++) {
-        noiseSum += vPerceptualRgbDistSq(rBuf[i], gBuf[i], bBuf[i], mr, mg, mb);
+        sampleDists.push(vPerceptualRgbDist(rBuf[i], gBuf[i], bBuf[i], mr, mg, mb));
       }
-      squareNoise[r][c] = Math.sqrt(noiseSum / rBuf.length);
+      sampleDists.sort((a, b) => a - b);
+      // Trim top 2 perimeter samples so corner coordinates/dots/shadows do not inflate square texture noise.
+      const keepNoise = Math.max(1, sampleDists.length - 2);
+      let noiseSqSum = 0;
+      for (let i = 0; i < keepNoise; i++) noiseSqSum += sampleDists[i] * sampleDists[i];
+      squareNoise[r][c] = Math.sqrt(noiseSqSum / keepNoise);
+      // Un-trimmed max-ish spread (second largest) detects global wave/grain textures cleanly across 64 squares.
+      squareRingSpread[r][c] = sampleDists[Math.max(0, sampleDists.length - 2)];
       if ((r + c) % 2 === 0) evenList.push([mr, mg, mb]);
       else oddList.push([mr, mg, mb]);
     }
@@ -755,6 +783,7 @@ function vEvaluateGridParity(
     adjacentRatio,
     squareBg,
     squareNoise,
+    squareRingSpread,
     squareValid,
     evenProto,
     oddProto,
@@ -915,7 +944,7 @@ function vEvaluateCandidateBox(
 function vFindBoardByBandedComb(
   img: Uint8ClampedArray, lum: Float32Array, w: number, h: number,
   roiLeft: number, roiTop: number, roiRight: number, roiBottom: number,
-  minSide: number, maxSide: number,
+  minSide: number, maxSideX: number, maxSideY: number,
   occluderRect?: { left: number; top: number; width: number; height: number } | null
 ): VisionBoardBox | null {
   const roiW = roiRight - roiLeft + 1;
@@ -963,17 +992,21 @@ function vFindBoardByBandedComb(
 
   const cg = vSmooth1D(colGrad);
   const rg = vSmooth1D(rowGrad);
-  const sizeStep = Math.max(4, Math.floor((maxSide - minSide) / 48));
+  const maxAnySide = Math.max(maxSideX, maxSideY);
+  const sizeStep = Math.max(4, Math.floor((maxAnySide - minSide) / 48));
   const posStep = Math.max(2, Math.floor(minSide / 60));
 
   const topX: VisionRangeCandidate[] = [];
   const topY: VisionRangeCandidate[] = [];
-  for (let size = minSide; size <= maxSide; size += sizeStep) {
+  for (let size = minSide; size <= maxSideX; size += sizeStep) {
     const minSep = Math.max(14, Math.floor(size / 12));
     for (let x0 = roiLeft; x0 + size <= roiRight + 1; x0 += posStep) {
       const sc = vCombScore(cg, x0, size);
       if (sc > 0) vInsertTopDistinct(topX, { pos: x0, size, score: sc }, 5, minSep);
     }
+  }
+  for (let size = minSide; size <= maxSideY; size += sizeStep) {
+    const minSep = Math.max(14, Math.floor(size / 12));
     for (let y0 = roiTop; y0 + size <= roiBottom + 1; y0 += posStep) {
       const sc = vCombScore(rg, y0, size);
       if (sc > 0) vInsertTopDistinct(topY, { pos: y0, size, score: sc }, 5, minSep);
@@ -987,10 +1020,10 @@ function vFindBoardByBandedComb(
 
   for (const xc of topX) {
     let bestY = roiTop; let bestH = xc.size; let bestYScore = -1;
-    const dsRange = Math.max(8, Math.floor(xc.size * 0.09));
-    const dsStep = Math.max(2, Math.floor(dsRange / 4));
+    const dsRange = Math.max(12, Math.floor(xc.size * 0.14));
+    const dsStep = Math.max(2, Math.floor(dsRange / 8));
     for (let ds = -dsRange; ds <= dsRange; ds += dsStep) {
-      const bh = Math.max(minSide, Math.min(maxSide, xc.size + ds));
+      const bh = Math.max(minSide, Math.min(maxSideY, xc.size + ds));
       for (let y0 = roiTop; y0 + bh <= roiBottom + 1; y0 += 2) {
         const sc = vCombScore(rg, y0, bh);
         if (sc > bestYScore) { bestYScore = sc; bestY = y0; bestH = bh; }
@@ -1003,10 +1036,10 @@ function vFindBoardByBandedComb(
 
   for (const yc of topY) {
     let bestX = roiLeft; let bestW = yc.size; let bestXScore = -1;
-    const dsRange = Math.max(8, Math.floor(yc.size * 0.09));
-    const dsStep = Math.max(2, Math.floor(dsRange / 4));
+    const dsRange = Math.max(12, Math.floor(yc.size * 0.14));
+    const dsStep = Math.max(2, Math.floor(dsRange / 8));
     for (let ds = -dsRange; ds <= dsRange; ds += dsStep) {
-      const bw = Math.max(minSide, Math.min(maxSide, yc.size + ds));
+      const bw = Math.max(minSide, Math.min(maxSideX, yc.size + ds));
       for (let x0 = roiLeft; x0 + bw <= roiRight + 1; x0 += 2) {
         const sc = vCombScore(cg, x0, bw);
         if (sc > bestXScore) { bestXScore = sc; bestX = x0; bestW = bw; }
@@ -1053,9 +1086,9 @@ function vFindBoardBy2DAlternation(
             parityRatio * 120 +
             ev.adjacentRatio * 55 +
             Math.min(ev.rgbDiff, 160) * 0.42 +
-            Math.min(edge, 80) * 0.75 +
+            Math.min(edge, 80) * 0.55 +
             Math.log2(size) * 3 -
-            (ev.evenStd + ev.oddStd) * 0.22;
+            (ev.evenStd + ev.oddStd) * 0.16;
           if (!best || totalScore > best.totalScore) {
             best = {
               x, y, w: size, h: size,
@@ -1124,12 +1157,20 @@ function vClassifyPieceSides(occupied: VisionOccupiedSquare[]): {
     return { whiteCount: highCnt, blackCount: lowCnt, margin: lumGap, method: 'otsu-lum', ambiguous: false };
   }
 
-  // Chroma 2-means fallback for equal-luminance stylized/colored piece themes
-  const feats = occupied.map((p) => [p.coreLum, p.fgR * 0.9, p.fgG * 0.9, p.fgB * 0.9]);
+  // Chroma 2-means fallback for equal-luminance stylized/colored piece themes.
+  // Use interior body RGB (excluding outer stroke/outline) so dark colored pieces
+  // with bright outlines do not get clustered with white pieces.
+  const feats = occupied.map((p) => {
+    const r = p.hasInteriorRgb ? p.intR : p.fgR;
+    const g = p.hasInteriorRgb ? p.intG : p.fgG;
+    const b = p.hasInteriorRgb ? p.intB : p.fgB;
+    const bodyLum = 0.299 * r + 0.587 * g + 0.114 * b;
+    return [bodyLum, r * 0.9, g * 0.9, b * 0.9];
+  });
   let minIdx = 0; let maxIdx = 0;
   for (let i = 1; i < occupied.length; i++) {
-    if (occupied[i].coreLum < occupied[minIdx].coreLum) minIdx = i;
-    if (occupied[i].coreLum > occupied[maxIdx].coreLum) maxIdx = i;
+    if (feats[i][0] < feats[minIdx][0]) minIdx = i;
+    if (feats[i][0] > feats[maxIdx][0]) maxIdx = i;
   }
   const c0 = feats[minIdx].slice();
   const c1 = feats[maxIdx].slice();
@@ -1164,14 +1205,15 @@ function vClassifyPieceType(
   cell: VisionOccupiedSquare,
   refMass: number,
   refHeight: number,
-  refEdge: number,
   allowPawn: boolean
-): { type: PieceType; margin: number } {
-  const relMass = Math.max(0.25, Math.min(1.35, cell.massRatio / refMass));
-  const relHeight = Math.max(0.45, Math.min(1.25, cell.bboxH / refHeight));
-  const relEdge = Math.max(0.45, Math.min(1.55, cell.edgeNorm / refEdge));
+): { type: PieceType; margin: number; secondType: PieceType } {
+  const relMass = Math.max(0.25, Math.min(1.30, cell.massRatio / refMass));
+  const relHeight = Math.max(0.45, Math.min(1.20, cell.bboxH / refHeight));
+  const headNeckRatio = cell.headW / Math.max(0.08, cell.neckW);
+  const crownHeadRatio = cell.crownW / Math.max(0.08, cell.headW);
 
   let bestType: PieceType = allowPawn ? 'p' : 'b';
+  let secondType: PieceType = bestType === 'p' ? 'b' : 'r';
   let bestScore = -Infinity;
   let secondScore = -Infinity;
 
@@ -1180,29 +1222,59 @@ function vClassifyPieceType(
     if (arch.type === 'p' && !allowPawn) continue;
 
     let score = -(
-      Math.abs(relMass - arch.relMass) * 1.35 +
-      Math.abs(relHeight - arch.relHeight) * 1.45 +
-      Math.abs(cell.crownW - arch.crownW) * 1.30 +
-      Math.abs(cell.headW - arch.headW) * 1.10 +
-      Math.abs(cell.neckW - arch.neckW) * 0.65 +
-      Math.abs(cell.bodyW - arch.bodyW) * 0.70 +
-      Math.abs(cell.baseW - arch.baseW) * 0.60 +
-      Math.abs(cell.symmetry - arch.symmetry) * (arch.type === 'n' ? 2.15 : 1.25) +
-      Math.abs(cell.vCentroid - arch.vCentroid) * 1.15 +
-      Math.abs(relEdge - arch.relEdge) * 0.75
+      Math.abs(relMass - arch.relMass) * 1.45 +
+      Math.abs(relHeight - arch.relHeight) * 1.85 +
+      Math.abs(cell.crownW - arch.crownW) * 1.25 +
+      Math.abs(cell.headW - arch.headW) * 1.35 +
+      Math.abs(cell.neckW - arch.neckW) * 1.15 +
+      Math.abs(cell.bodyW - arch.bodyW) * 0.85 +
+      Math.abs(cell.baseW - arch.baseW) * 0.65 +
+      Math.abs(cell.crownPeaks - arch.crownPeaks) * 0.95 +
+      Math.abs(cell.symmetry - arch.symmetry) * (arch.type === 'n' ? 2.6 : 1.6) +
+      Math.abs(cell.vCentroid - arch.vCentroid) * 0.95
     );
 
-    if (arch.type === 'p' && relHeight < 0.8 && cell.crownW < 0.24) score += 0.35;
-    if (arch.type === 'r' && cell.crownW >= 0.45 && cell.symmetry >= 0.76) score += 0.32;
-    if (arch.type === 'n' && cell.symmetry < 0.7) score += 0.48;
-    if (arch.type === 'q' && relMass >= 0.9 && cell.crownW >= 0.42 && cell.symmetry >= 0.74) score += 0.26;
-    if (arch.type === 'b' && relHeight >= 0.82 && cell.crownW < 0.32 && cell.symmetry >= 0.76) score += 0.22;
+    // Discriminative structural priors preventing pawn<->bishop, knight<->bishop, and rook<->queen confusions
+    if (arch.type === 'p') {
+      if (relHeight <= 0.84) score += 0.42;
+      if (headNeckRatio <= 1.08 && cell.headW <= 0.39) score += 0.28;
+      if (cell.crownPeaks <= 1.18) score += 0.14;
+      if (relHeight >= 0.89) score -= 0.45;
+    }
+    if (arch.type === 'b') {
+      if (relHeight >= 0.86 && headNeckRatio >= 1.14 && cell.symmetry >= 0.9) score += 0.38;
+      if (cell.crownPeaks <= 1.2 && crownHeadRatio <= 0.86) score += 0.20;
+      if (relHeight <= 0.83) score -= 0.48;
+      if (cell.symmetry < 0.86) score -= 0.35;
+    }
+    if (arch.type === 'n') {
+      if (cell.symmetry < 0.86) score += 0.56;
+      if (cell.symmetry < 0.86 && cell.neckW >= 0.50 && cell.headW >= 0.48) score += 0.22;
+      if (cell.symmetry >= 0.92) score -= 0.55;
+    }
+    if (arch.type === 'r') {
+      if (cell.crownW >= 0.48 && crownHeadRatio >= 0.90 && cell.symmetry >= 0.86) score += 0.46;
+      if (cell.crownPeaks >= 1.3 && cell.crownPeaks <= 2.25) score += 0.34;
+      if (relHeight <= 0.94 && cell.vCentroid <= 0.55) score += 0.18;
+    }
+    if (arch.type === 'q') {
+      if (cell.crownPeaks >= 2.1) score += 0.68;
+      if (relMass >= 0.92 && relHeight >= 0.94 && cell.symmetry >= 0.86) score += 0.28;
+      if (cell.crownPeaks < 1.25) score -= 0.35;
+    }
 
-    if (score > bestScore) { secondScore = bestScore; bestScore = score; bestType = arch.type; }
-    else if (score > secondScore) secondScore = score;
+    if (score > bestScore) {
+      secondScore = bestScore;
+      secondType = bestType;
+      bestScore = score;
+      bestType = arch.type;
+    } else if (score > secondScore) {
+      secondScore = score;
+      secondType = arch.type;
+    }
   }
   const margin = Number.isFinite(secondScore) ? Math.max(0, bestScore - secondScore) : 0.35;
-  return { type: bestType, margin };
+  return { type: bestType, margin, secondType };
 }
 
 /**
@@ -1235,6 +1307,57 @@ export function detectBoardFromImageData(
   const lum = new Float32Array(w * h);
   for (let i = 0, p = 0; i < lum.length; i++, p += 4) {
     lum[i] = 0.299 * img[p] + 0.587 * img[p + 1] + 0.114 * img[p + 2];
+  }
+
+  // Stage -1: Fast FLAG_SECURE / all-black & smooth-gradient early exits
+  const sampleStepX = Math.max(1, Math.floor(w / 40));
+  const sampleStepY = Math.max(1, Math.floor(h / 40));
+  let blackHits = 0;
+  let totalProbed = 0;
+  let maxLumProbe = 0;
+  let maxEdgeProbe = 0;
+  for (let y = sampleStepY; y < h - sampleStepY; y += sampleStepY) {
+    const off = y * w;
+    for (let x = sampleStepX; x < w - sampleStepX; x += sampleStepX) {
+      const idx = off + x;
+      const l = lum[idx];
+      totalProbed++;
+      if (l < 6) blackHits++;
+      if (l > maxLumProbe) maxLumProbe = l;
+      const g = Math.max(
+        Math.abs(l - lum[idx - sampleStepX]),
+        Math.abs(l - lum[idx - sampleStepY * w])
+      );
+      if (g > maxEdgeProbe) maxEdgeProbe = g;
+    }
+  }
+  if (totalProbed > 0 && blackHits / totalProbed >= 0.98 && maxLumProbe < 12) {
+    return {
+      found: false,
+      uncertain: false,
+      confidence: 0,
+      rect: null,
+      fen: null,
+      orientation: 'w',
+      turn: 'w',
+      legalMovesCount: 0,
+      reason: 'Captured frame is completely black (screen protection / FLAG_SECURE may be active). Switch to an unprotected board view.',
+      method: 'flag-secure-black',
+    };
+  }
+  if (maxEdgeProbe < 10.5 && !options.hintBounds) {
+    return {
+      found: false,
+      uncertain: false,
+      confidence: 0,
+      rect: null,
+      fen: null,
+      orientation: 'w',
+      turn: 'w',
+      legalMovesCount: 0,
+      reason: 'No clear 8x8 chessboard geometry detected in the captured frame.',
+      method: 'low-edge-energy',
+    };
   }
 
   const occluder = options.occluderRect || null;
@@ -1274,7 +1397,7 @@ export function detectBoardFromImageData(
     }
   }
 
-  // Full multi-strategy localization
+  // Full multi-strategy localization with adaptive pyramid downsampling for high-res frames
   let roiTop = 0; let roiBottom = h - 1; let roiLeft = 0; let roiRight = w - 1;
   if (!refined || !parityEval) {
     while (roiTop < h / 4 && vIsSolidBarRow(img, lum, w, roiTop)) roiTop++;
@@ -1293,19 +1416,77 @@ export function detectBoardFromImageData(
       };
     }
 
-    const minDim = Math.min(roiW, roiH);
-    const minSide = Math.max(112, Math.floor(minDim * 0.2));
-    const maxSide = Math.floor(minDim * 0.995);
+    const fullMinDim = Math.min(roiW, roiH);
+    const fullMinSide = Math.max(112, Math.floor(fullMinDim * 0.2));
+    const fullMaxSide = Math.min(Math.max(roiW, roiH), Math.floor(fullMinDim * 1.16));
 
-    const combWinner = vFindBoardByBandedComb(img, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide, occluder);
+    let locImg = img;
+    let locLum = lum;
+    let locW = w;
+    let locH = h;
+    let lLeft = roiLeft; let lTop = roiTop; let lRight = roiRight; let lBottom = roiBottom;
+    let locOcc = occluder;
+    let pyrScale = 1;
+    const maxDim = Math.max(w, h);
+    if (maxDim > 1200) {
+      pyrScale = maxDim / 1024;
+      locW = Math.max(200, Math.round(w / pyrScale));
+      locH = Math.max(200, Math.round(h / pyrScale));
+      locImg = new Uint8ClampedArray(locW * locH * 4);
+      locLum = new Float32Array(locW * locH);
+      // 2x2 box-averaged downsampling prevents aliasing thin board borders & square lines
+      for (let dy = 0; dy < locH; dy++) {
+        const sy0 = Math.min(h - 1, Math.floor((dy * h) / locH));
+        const sy1 = Math.min(h - 1, sy0 + Math.max(1, Math.floor(pyrScale * 0.5)));
+        for (let dx = 0; dx < locW; dx++) {
+          const sx0 = Math.min(w - 1, Math.floor((dx * w) / locW));
+          const sx1 = Math.min(w - 1, sx0 + Math.max(1, Math.floor(pyrScale * 0.5)));
+          const p00 = (sy0 * w + sx0) * 4;
+          const p10 = (sy0 * w + sx1) * 4;
+          const p01 = (sy1 * w + sx0) * 4;
+          const p11 = (sy1 * w + sx1) * 4;
+          const rv = (img[p00] + img[p10] + img[p01] + img[p11]) >> 2;
+          const gv = (img[p00 + 1] + img[p10 + 1] + img[p01 + 1] + img[p11 + 1]) >> 2;
+          const bv = (img[p00 + 2] + img[p10 + 2] + img[p01 + 2] + img[p11 + 2]) >> 2;
+          const dp = (dy * locW + dx) * 4;
+          locImg[dp] = rv;
+          locImg[dp + 1] = gv;
+          locImg[dp + 2] = bv;
+          locImg[dp + 3] = 255;
+          locLum[dy * locW + dx] = 0.299 * rv + 0.587 * gv + 0.114 * bv;
+        }
+      }
+      lLeft = Math.max(0, Math.floor(roiLeft / pyrScale));
+      lTop = Math.max(0, Math.floor(roiTop / pyrScale));
+      lRight = Math.min(locW - 1, Math.ceil(roiRight / pyrScale));
+      lBottom = Math.min(locH - 1, Math.ceil(roiBottom / pyrScale));
+      if (occluder) {
+        locOcc = {
+          left: occluder.left / pyrScale,
+          top: occluder.top / pyrScale,
+          width: occluder.width / pyrScale,
+          height: occluder.height / pyrScale,
+        };
+      }
+    }
+
+    const lRoiW = lRight - lLeft + 1;
+    const lRoiH = lBottom - lTop + 1;
+    const lMinDim = Math.min(lRoiW, lRoiH);
+    const minSide = Math.max(Math.round(112 / pyrScale), Math.floor(lMinDim * 0.2));
+    const maxSideSq = Math.floor(lMinDim * 0.995);
+    const maxSideX = Math.min(lRoiW, Math.floor(lMinDim * 1.16));
+    const maxSideY = Math.min(lRoiH, Math.floor(lMinDim * 1.16));
+
+    const combWinner = vFindBoardByBandedComb(locImg, locLum, locW, locH, lLeft, lTop, lRight, lBottom, minSide, maxSideX, maxSideY, locOcc);
     const parityWinner =
       !combWinner || combWinner.adjacentRatio < 0.78 || combWinner.parityHits < 52
-        ? vFindBoardBy2DAlternation(img, lum, w, h, roiLeft, roiTop, roiRight, roiBottom, minSide, maxSide, occluder)
+        ? vFindBoardBy2DAlternation(locImg, locLum, locW, locH, lLeft, lTop, lRight, lBottom, minSide, maxSideSq, locOcc)
         : null;
 
-    const winner =
+    let winner =
       combWinner && parityWinner
-        ? combWinner.parityHits >= 54 && combWinner.adjacentRatio >= 0.8
+        ? combWinner.parityHits >= 52 && combWinner.adjacentRatio >= 0.78
           ? combWinner
           : parityWinner.totalScore > combWinner.totalScore + 8
             ? parityWinner
@@ -1321,8 +1502,18 @@ export function detectBoardFromImageData(
       };
     }
 
-    const refineRange = winner.method.startsWith('2D') ? Math.max(8, Math.floor(Math.min(winner.w, winner.h) / 14)) : 7;
-    const candRef = vRefineBoundsIndependently(img, lum, w, h, winner, minSide, maxSide, refineRange);
+    if (pyrScale > 1) {
+      const sx = Math.max(0, Math.min(w - 1, Math.round(winner.x * (w / locW))));
+      const sy = Math.max(0, Math.min(h - 1, Math.round(winner.y * (h / locH))));
+      const sw = Math.max(fullMinSide, Math.min(w - sx, Math.round(winner.w * (w / locW))));
+      const sh = Math.max(fullMinSide, Math.min(h - sy, Math.round(winner.h * (h / locH))));
+      winner = { ...winner, x: sx, y: sy, w: sw, h: sh };
+    }
+
+    const refineRange = winner.method.startsWith('2D')
+      ? Math.max(10, Math.floor(Math.min(winner.w, winner.h) / 14))
+      : pyrScale > 1 ? Math.max(10, Math.round(7 * pyrScale)) : 10;
+    const candRef = vRefineBoundsIndependently(img, lum, w, h, winner, fullMinSide, fullMaxSide, refineRange);
     const candPar = vEvaluateGridParity(img, w, h, candRef.x, candRef.y, candRef.w, candRef.h, occluder);
     if (candPar.parityHits >= winner.parityHits - 2 && candPar.adjacentRatio >= winner.adjacentRatio - 0.04) {
       refined = { ...candRef, rgbDiff: candPar.rgbDiff, parityHits: candPar.parityHits, validSquares: candPar.validSquares, adjacentRatio: candPar.adjacentRatio };
@@ -1373,11 +1564,74 @@ export function detectBoardFromImageData(
   const sqH = refined.h / 8;
   const themeSpread = Math.max(parityEval.evenStd, parityEval.oddStd);
   // Noise-gate by theme texture spread (NOT rgbDiff) so flat white-on-light and dark-on-dark pieces stay visible.
-  const fgDistThreshold = Math.max(10.5, Math.min(20, 10.5 + themeSpread * 0.45));
-  const threshSq = fgDistThreshold * fgDistThreshold;
+  const allSqNoises: number[] = [];
+  const allRingSpreads: number[] = [];
+  for (let nr = 0; nr < 8; nr++) {
+    for (let nc = 0; nc < 8; nc++) {
+      if (parityEval.squareValid[nr][nc]) {
+        allSqNoises.push(parityEval.squareNoise[nr][nc]);
+        allRingSpreads.push(parityEval.squareRingSpread[nr][nc]);
+      }
+    }
+  }
+  const boardMedianNoise = vTrimmedMedian(allSqNoises);
+  const boardMedianRingSpread = vTrimmedMedian(allRingSpreads);
+  // Textured themes (wood grain, stone/canvas noise, cyan/blue patterned squares) raise the floor
+  // uniformly across all 64 squares while leaving flat/clean themes untouched.
+  const isTexturedBoard = boardMedianNoise >= 3.5 || boardMedianRingSpread >= 6.0;
+  const texturedFloor = isTexturedBoard
+    ? Math.max(16, Math.min(34, Math.max(boardMedianNoise * 2.1 + 8.0, boardMedianRingSpread * 1.15 + 6.5)))
+    : 10.5;
+  const fgDistThreshold = Math.max(texturedFloor, Math.min(isTexturedBoard ? 34 : 21, 10.5 + themeSpread * 0.45));
   const contrastNorm = Math.max(10, parityEval.rgbDiff);
   const occupied: VisionOccupiedSquare[] = [];
   let occludedSquares = 0;
+
+  // Board-wide inner-corner parity background (0.14 / 0.86 inside square bevel frames)
+  // prevents beveled borders (e.g. textured green/marble themes) from corrupting localBg.
+  const icLR: number[] = []; const icLG: number[] = []; const icLB: number[] = [];
+  const icDR: number[] = []; const icDG: number[] = []; const icDB: number[] = [];
+  const innerCorners: Array<[number, number]> = [[0.14, 0.14], [0.86, 0.14], [0.14, 0.86], [0.86, 0.86]];
+  for (let nr = 0; nr < 8; nr++) {
+    for (let nc = 0; nc < 8; nc++) {
+      for (const [ox, oy] of innerCorners) {
+        const px = Math.max(0, Math.min(w - 1, Math.floor(refined.x + (nc + ox) * sqW)));
+        const py = Math.max(0, Math.min(h - 1, Math.floor(refined.y + (nr + oy) * sqH)));
+        const p = (py * w + px) * 4;
+        if ((nr + nc) % 2 === 0) { icLR.push(img[p]); icLG.push(img[p + 1]); icLB.push(img[p + 2]); }
+        else { icDR.push(img[p]); icDG.push(img[p + 1]); icDB.push(img[p + 2]); }
+      }
+    }
+  }
+  const parityInnerBg: [number, number, number][] = [
+    [vTrimmedMedian(icLR), vTrimmedMedian(icLG), vTrimmedMedian(icLB)],
+    [vTrimmedMedian(icDR), vTrimmedMedian(icDG), vTrimmedMedian(icDB)],
+  ];
+  const innerParityDiff = vPerceptualRgbDist(
+    parityInnerBg[0][0], parityInnerBg[0][1], parityInnerBg[0][2],
+    parityInnerBg[1][0], parityInnerBg[1][1], parityInnerBg[1][2]
+  );
+
+  // Build normalized 0..1 coordinates for all 64 squares (Stage A output)
+  const squareCoords: SquareCoordNormalized[] = [];
+  for (let sr = 0; sr < 8; sr++) {
+    for (let sc = 0; sc < 8; sc++) {
+      const x0n = (refined.x + sc * sqW) / w;
+      const y0n = (refined.y + sr * sqH) / h;
+      const x1n = (refined.x + (sc + 1) * sqW) / w;
+      const y1n = (refined.y + (sr + 1) * sqH) / h;
+      squareCoords.push({
+        r: sr,
+        c: sc,
+        x0: Number(x0n.toFixed(4)),
+        y0: Number(y0n.toFixed(4)),
+        x1: Number(x1n.toFixed(4)),
+        y1: Number(y1n.toFixed(4)),
+        cx: Number(((x0n + x1n) * 0.5).toFixed(4)),
+        cy: Number(((y0n + y1n) * 0.5).toFixed(4)),
+      });
+    }
+  }
 
   for (let row = 0; row < 8; row++) {
     for (let col = 0; col < 8; col++) {
@@ -1385,7 +1639,13 @@ export function detectBoardFromImageData(
         occludedSquares++;
         continue;
       }
-      const localBg = parityEval.squareBg[row][col];
+      const ringBg = parityEval.squareBg[row][col];
+      const pInner = parityInnerBg[(row + col) % 2];
+      // Use inner-corner parity bg when the outer edge ring sits on a contrasting square bevel/border.
+      const ringVsInner = innerParityDiff >= 12
+        ? vPerceptualRgbDist(ringBg[0], ringBg[1], ringBg[2], pInner[0], pInner[1], pInner[2])
+        : 0;
+      const localBg: [number, number, number] = ringVsInner > 9 ? pInner : ringBg;
       const localBgLum = 0.299 * localBg[0] + 0.587 * localBg[1] + 0.114 * localBg[2];
       const x0 = Math.max(1, Math.min(w - 2, Math.floor(refined.x + (col + 0.11) * sqW)));
       const x1 = Math.max(x0 + 2, Math.min(w - 1, Math.floor(refined.x + (col + 0.89) * sqW)));
@@ -1396,15 +1656,19 @@ export function detectBoardFromImageData(
       const totalCount = boxW * boxH;
       const mask = new Uint8Array(totalCount);
 
+      const sqNoise = parityEval.squareNoise[row][col];
+      const sqThresh = Math.max(fgDistThreshold, Math.min(isTexturedBoard ? 36 : 21.5, sqNoise * 1.15 + 7.5));
+      const sqThreshSq = sqThresh * sqThresh;
+
       let fgCount = 0;
-      let minFgX = boxW; let maxFgX = -1;
-      let minFgY = boxH; let maxFgY = -1;
       let edgeSum = 0;
-      let yMassSum = 0;
       const fgLums: number[] = [];
       const fgR: number[] = [];
       const fgG: number[] = [];
       const fgB: number[] = [];
+      const intR: number[] = [];
+      const intG: number[] = [];
+      const intB: number[] = [];
       const fgSats: number[] = [];
       const interiorLums: number[] = [];
       let interiorBgCount = 0;
@@ -1422,19 +1686,8 @@ export function detectBoardFromImageData(
           const idx = rowOff + px;
           const p = idx * 4;
           const rv = img[p]; const gv = img[p + 1]; const bv = img[p + 2];
-          if (vPerceptualRgbDistSq(rv, gv, bv, localBg[0], localBg[1], localBg[2]) > threshSq) {
+          if (vPerceptualRgbDistSq(rv, gv, bv, localBg[0], localBg[1], localBg[2]) > sqThreshSq) {
             mask[maskRow + lx] = 1;
-            fgLums.push(lum[idx]);
-            fgR.push(rv); fgG.push(gv); fgB.push(bv);
-            const mx = Math.max(rv, gv, bv);
-            const mn = Math.min(rv, gv, bv);
-            fgSats.push(mx <= 1 ? 0 : (mx - mn) / mx);
-            fgCount++;
-            yMassSum += ly;
-            if (lx < minFgX) minFgX = lx;
-            if (lx > maxFgX) maxFgX = lx;
-            if (ly < minFgY) minFgY = ly;
-            if (ly > maxFgY) maxFgY = ly;
             if (rowFirst < 0) rowFirst = lx;
             rowLast = lx;
           }
@@ -1447,75 +1700,291 @@ export function detectBoardFromImageData(
           for (let ix = coreStart; ix < coreEnd; ix++) {
             interiorTotCount++;
             if (!mask[maskRow + ix]) interiorBgCount++;
+            const ip = (rowOff + x0 + ix) * 4;
             interiorLums.push(lum[rowOff + x0 + ix]);
+            intR.push(img[ip]);
+            intG.push(img[ip + 1]);
+            intB.push(img[ip + 2]);
           }
         }
       }
 
+      // 3x3 despeckle pass removes isolated wood-grain/noise pixels before bounding box & crown extraction
+      const doDespeckle = sqNoise >= 3.0;
+      const cleanMask = doDespeckle ? new Uint8Array(totalCount) : mask;
+      if (doDespeckle) {
+        for (let ly = 0; ly < boxH; ly++) {
+          const maskRow = ly * boxW;
+          for (let lx = 0; lx < boxW; lx++) {
+            const mi = maskRow + lx;
+            if (!mask[mi]) continue;
+            let nb = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = ly + dy;
+              if (ny < 0 || ny >= boxH) continue;
+              const nrow = ny * boxW;
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = lx + dx;
+                if (nx >= 0 && nx < boxW && mask[nrow + nx]) nb++;
+              }
+            }
+            if (nb >= 2) cleanMask[mi] = 1;
+          }
+        }
+      }
+
+      // Suppress disconnected corner coordinate glyphs (e.g. rank '1'-'8' top-left, file 'a'-'h' bottom-right)
+      // so rooks/pawns on edge files and ranks keep exact symmetric silhouettes.
+      const keepComp = new Uint8Array(totalCount);
+      const queue = new Int32Array(totalCount);
+      let qHead = 0; let qTail = 0;
+      const seedX0 = Math.floor(boxW * 0.24);
+      const seedX1 = Math.ceil(boxW * 0.76);
+      const seedY0 = Math.floor(boxH * 0.14);
+      const seedY1 = Math.ceil(boxH * 0.88);
+      for (let ly = seedY0; ly < seedY1; ly++) {
+        const mr = ly * boxW;
+        for (let lx = seedX0; lx < seedX1; lx++) {
+          const mi = mr + lx;
+          if (cleanMask[mi] && !keepComp[mi]) {
+            keepComp[mi] = 1;
+            queue[qTail++] = mi;
+          }
+        }
+      }
+      while (qHead < qTail) {
+        const cur = queue[qHead++];
+        const cx = cur % boxW;
+        const cy = (cur - cx) / boxW;
+        if (cx > 0 && cleanMask[cur - 1] && !keepComp[cur - 1]) { keepComp[cur - 1] = 1; queue[qTail++] = cur - 1; }
+        if (cx + 1 < boxW && cleanMask[cur + 1] && !keepComp[cur + 1]) { keepComp[cur + 1] = 1; queue[qTail++] = cur + 1; }
+        if (cy > 0 && cleanMask[cur - boxW] && !keepComp[cur - boxW]) { keepComp[cur - boxW] = 1; queue[qTail++] = cur - boxW; }
+        if (cy + 1 < boxH && cleanMask[cur + boxW] && !keepComp[cur + boxW]) { keepComp[cur + boxW] = 1; queue[qTail++] = cur + boxW; }
+      }
+      const mainMask = qTail >= 12 ? keepComp : cleanMask;
+
+      // Exterior-border flood-fill hole filler: restores solid silhouettes for hollow thick-outlined
+      // pieces on matching squares. Guarded against closed beveled square frames filling an entire empty square.
+      let rawMainCount = 0;
+      for (let mi = 0; mi < totalCount; mi++) if (mainMask[mi]) rawMainCount++;
+      let borderFg = 0;
+      const borderTotal = Math.max(1, 2 * boxW + 2 * Math.max(0, boxH - 2));
+      for (let lx = 0; lx < boxW; lx++) {
+        borderFg += mainMask[lx] + mainMask[(boxH - 1) * boxW + lx];
+      }
+      for (let ly = 1; ly < boxH - 1; ly++) {
+        const li = ly * boxW;
+        borderFg += mainMask[li] + mainMask[li + boxW - 1];
+      }
+      const borderTouchRatio = borderFg / borderTotal;
+
+      const extBg = new Uint8Array(totalCount);
+      qHead = 0; qTail = 0;
+      for (let lx = 0; lx < boxW; lx++) {
+        if (!mainMask[lx] && !extBg[lx]) { extBg[lx] = 1; queue[qTail++] = lx; }
+        const bot = (boxH - 1) * boxW + lx;
+        if (!mainMask[bot] && !extBg[bot]) { extBg[bot] = 1; queue[qTail++] = bot; }
+      }
+      for (let ly = 1; ly < boxH - 1; ly++) {
+        const leftIdx = ly * boxW;
+        if (!mainMask[leftIdx] && !extBg[leftIdx]) { extBg[leftIdx] = 1; queue[qTail++] = leftIdx; }
+        const rightIdx = leftIdx + boxW - 1;
+        if (!mainMask[rightIdx] && !extBg[rightIdx]) { extBg[rightIdx] = 1; queue[qTail++] = rightIdx; }
+      }
+      while (qHead < qTail) {
+        const cur = queue[qHead++];
+        const cx = cur % boxW;
+        const cy = (cur - cx) / boxW;
+        if (cx > 0 && !mainMask[cur - 1] && !extBg[cur - 1]) { extBg[cur - 1] = 1; queue[qTail++] = cur - 1; }
+        if (cx + 1 < boxW && !mainMask[cur + 1] && !extBg[cur + 1]) { extBg[cur + 1] = 1; queue[qTail++] = cur + 1; }
+        if (cy > 0 && !mainMask[cur - boxW] && !extBg[cur - boxW]) { extBg[cur - boxW] = 1; queue[qTail++] = cur - boxW; }
+        if (cy + 1 < boxH && !mainMask[cur + boxW] && !extBg[cur + boxW]) { extBg[cur + boxW] = 1; queue[qTail++] = cur + boxW; }
+      }
+      let holeCount = 0;
+      for (let mi = 0; mi < totalCount; mi++) {
+        if (!mainMask[mi] && !extBg[mi]) holeCount++;
+      }
+      let filledHoles = 0;
+      // Never fill a closed square-border frame masquerading as a giant hollow piece.
+      if (borderTouchRatio < 0.58 && holeCount <= totalCount * 0.55 && (rawMainCount + holeCount) <= totalCount * 0.84) {
+        for (let mi = 0; mi < totalCount; mi++) {
+          if (!mainMask[mi] && !extBg[mi]) {
+            mainMask[mi] = 1;
+            filledHoles++;
+          }
+        }
+      }
+
+      let minFgX = boxW; let maxFgX = -1;
+      let minFgY = boxH; let maxFgY = -1;
+      let yMassSum = 0;
+      let fgDistMax = 0;
+      for (let ly = 0; ly < boxH; ly++) {
+        const maskRow = ly * boxW;
+        const py = y0 + ly;
+        const rowOff = py * w;
+        for (let lx = 0; lx < boxW; lx++) {
+          const mi = maskRow + lx;
+          if (!mainMask[mi]) continue;
+          const idx = rowOff + x0 + lx;
+          const p = idx * 4;
+          const rv = img[p]; const gv = img[p + 1]; const bv = img[p + 2];
+          const dBg = vPerceptualRgbDist(rv, gv, bv, localBg[0], localBg[1], localBg[2]);
+          if (dBg > fgDistMax) fgDistMax = dBg;
+          fgLums.push(lum[idx]);
+          fgR.push(rv); fgG.push(gv); fgB.push(bv);
+          const mx = Math.max(rv, gv, bv);
+          const mn = Math.min(rv, gv, bv);
+          fgSats.push(mx <= 1 ? 0 : (mx - mn) / mx);
+          fgCount++;
+          yMassSum += ly;
+          if (lx < minFgX) minFgX = lx;
+          if (lx > maxFgX) maxFgX = lx;
+          if (ly < minFgY) minFgY = ly;
+          if (ly > maxFgY) maxFgY = ly;
+        }
+      }
+
+      // Reject pure texture/grain wave false positives on empty squares: real pieces either sit on clean
+      // flat squares or exhibit clear peak contrast against the local square background.
+      if (isTexturedBoard && fgDistMax < 36 && filledHoles < 20) continue;
+
       const massRatio = fgCount / Math.max(1, totalCount);
+      if (massRatio > 0.84) continue;
       const edgeSharpness = edgeSum / Math.max(1, totalCount);
       const edgeNorm = edgeSharpness / contrastNorm;
-      const smoothFlatPiece = parityEval.squareNoise[row][col] < 2.2 && massRatio >= 0.14 && edgeSharpness >= 1.15;
-      if (fgCount < 10 || massRatio < 0.085 || (!smoothFlatPiece && (edgeSharpness < 3.2 || edgeNorm < 0.065))) continue;
+      const smoothFlatPiece = sqNoise < 2.8 && massRatio >= 0.11 && edgeSharpness >= 0.65;
+      if (fgCount < 10 || massRatio < (isTexturedBoard ? 0.135 : 0.085) || (!smoothFlatPiece && (edgeSharpness < 3.2 || edgeNorm < 0.065))) continue;
 
       const spanW = maxFgX >= minFgX ? (maxFgX - minFgX + 1) / boxW : 0;
       const spanH = maxFgY >= minFgY ? (maxFgY - minFgY + 1) / boxH : 0;
-      if (spanH < 0.32 || spanW < 0.22) continue;
+      if (spanH < 0.32 || spanW < 0.24) continue;
+      // Reject thin UI edge handles / scrollbars hugging the far left or right border of a square (e.g. a5/a6)
+      const cxNorm = ((minFgX + maxFgX) * 0.5) / Math.max(1, boxW);
+      if (cxNorm < 0.25 || cxNorm > 0.75) continue;
 
       const fgBoxW = Math.max(1, maxFgX - minFgX + 1);
       const fgBoxH = Math.max(1, maxFgY - minFgY + 1);
       const pcAspect = fgBoxH / fgBoxW;
       if (pcAspect < 0.45) continue;
 
-      let symInter = 0; let symUnion = 0;
-      const halfW = Math.floor(fgBoxW / 2);
-      for (let ly = minFgY; ly <= maxFgY; ly++) {
-        const maskRow = ly * boxW;
-        for (let d = 0; d < halfW; d++) {
-          const a = mask[maskRow + minFgX + d] === 1;
-          const b = mask[maskRow + maxFgX - d] === 1;
-          if (a && b) symInter++;
-          if (a || b) symUnion++;
+      // Exact integer/half-integer horizontal mirror symmetry (lxMirror = cx2 - lx)
+      // Eliminates Math.round(.5) bias that shifted even-width symmetric bishops/rooks by 1px.
+      let symmetry = 0.5;
+      const baseCx2 = minFgX + maxFgX;
+      for (let s = -2; s <= 2; s++) {
+        const cx2 = baseCx2 + s;
+        let symInter = 0; let symUnion = 0;
+        for (let ly = minFgY; ly <= maxFgY; ly++) {
+          const maskRow = ly * boxW;
+          for (let lx = minFgX; lx <= maxFgX; lx++) {
+            const a = mainMask[maskRow + lx] === 1;
+            const mx = cx2 - lx;
+            const b = mx >= minFgX && mx <= maxFgX && mainMask[maskRow + mx] === 1;
+            if (a && b) symInter++;
+            if (a || b) symUnion++;
+          }
         }
+        const score = symUnion > 0 ? symInter / symUnion : 0.5;
+        if (score > symmetry) symmetry = score;
       }
-      const symmetry = symUnion > 0 ? symInter / symUnion : 0.5;
+      // Reject asymmetric scattered marble/crack blobs on empty squares (real pieces including knights >= 0.60)
+      if (isTexturedBoard && symmetry < 0.55 && massRatio < 0.28) continue;
 
       const bandCounts = [0, 0, 0, 0, 0];
       const bandTotals = [0, 0, 0, 0, 0];
+      let topRunsSum = 0;
+      let topRunsRows = 0;
       for (let ly = minFgY; ly <= maxFgY; ly++) {
         const relY = (ly - minFgY) / Math.max(1, fgBoxH);
         const band = relY < 0.2 ? 0 : relY < 0.4 ? 1 : relY < 0.55 ? 2 : relY < 0.78 ? 3 : 4;
         const maskRow = ly * boxW;
         for (let lx = minFgX; lx <= maxFgX; lx++) {
           bandTotals[band]++;
-          if (mask[maskRow + lx]) bandCounts[band]++;
+          if (mainMask[maskRow + lx]) bandCounts[band]++;
+        }
+        if (relY >= 0.02 && relY <= 0.14) {
+          let runs = 0; let prev = 0;
+          for (let lx = minFgX; lx <= maxFgX; lx++) {
+            const v = mainMask[maskRow + lx];
+            if (v && !prev) runs++;
+            prev = v;
+          }
+          if (runs > 0) { topRunsSum += runs; topRunsRows++; }
         }
       }
       const bandW = (b: number) => {
         const rows = Math.max(1, bandTotals[b] / Math.max(1, fgBoxW));
         return bandCounts[b] / Math.max(1, rows * boxW);
       };
+      const crownPeaks = topRunsRows > 0 ? topRunsSum / topRunsRows : 1.0;
+
+      // Eroded interior core luminance & RGB (2-3px inside filled silhouette, excluding outer strokes/halos)
+      const erodeR = boxW >= 44 ? 3 : boxW >= 24 ? 2 : 1;
+      const eLums: number[] = [];
+      const eR: number[] = [];
+      const eG: number[] = [];
+      const eB: number[] = [];
+      const ey0 = Math.max(erodeR, Math.floor(minFgY + fgBoxH * 0.20));
+      const ey1 = Math.min(boxH - erodeR, Math.ceil(minFgY + fgBoxH * 0.88));
+      const ex0 = Math.max(erodeR, minFgX + erodeR);
+      const ex1 = Math.min(boxW - erodeR, maxFgX - erodeR + 1);
+      for (let ly = ey0; ly < ey1; ly++) {
+        const mr = ly * boxW;
+        const rowOff = (y0 + ly) * w;
+        for (let lx = ex0; lx < ex1; lx++) {
+          if (
+            mainMask[mr + lx] &&
+            mainMask[mr - erodeR * boxW + lx] &&
+            mainMask[mr + erodeR * boxW + lx] &&
+            mainMask[mr + lx - erodeR] &&
+            mainMask[mr + lx + erodeR]
+          ) {
+            const idx = rowOff + x0 + lx;
+            const ip = idx * 4;
+            eLums.push(lum[idx]);
+            eR.push(img[ip]);
+            eG.push(img[ip + 1]);
+            eB.push(img[ip + 2]);
+          }
+        }
+      }
+      // On textured boards, a true chess piece always has a solid eroded interior
+      if (isTexturedBoard && boxW >= 44 && eLums.length < 18 && massRatio < 0.22) continue;
 
       fgLums.sort((a, b) => a - b);
       const fgCoreLum = fgLums[Math.min(fgLums.length - 1, Math.floor(fgLums.length * 0.55))];
       let coreLum = fgCoreLum;
       let interiorMed = fgCoreLum;
-      if (interiorLums.length >= 8) {
+      const hasErodedCore = eLums.length >= 16;
+      const hasInteriorRgb = hasErodedCore || intR.length >= 8;
+      if (hasErodedCore) {
+        eLums.sort((a, b) => a - b);
+        eR.sort((a, b) => a - b);
+        eG.sort((a, b) => a - b);
+        eB.sort((a, b) => a - b);
+        interiorMed = eLums[Math.floor(eLums.length * 0.5)];
+        coreLum = interiorMed;
+      } else if (interiorLums.length >= 8) {
         interiorLums.sort((a, b) => a - b);
-        interiorMed = interiorLums[Math.min(interiorLums.length - 1, Math.floor(interiorLums.length * 0.58))];
+        interiorMed = interiorLums[Math.min(interiorLums.length - 1, Math.floor(interiorLums.length * 0.55))];
         if (localBgLum >= 120 && interiorMed > 142 && interiorMed - fgCoreLum > 30) {
           coreLum = interiorMed;
         } else if (localBgLum <= 125 && interiorMed < 105 && fgCoreLum - interiorMed > 30) {
           coreLum = interiorMed;
-        } else if (interiorMed < fgCoreLum && fgCoreLum > 160 && localBgLum < 120) {
-          coreLum = fgCoreLum;
         } else {
-          coreLum = fgCoreLum * 0.38 + interiorMed * 0.62;
+          coreLum = interiorMed;
         }
       }
       fgR.sort((a, b) => a - b);
       fgG.sort((a, b) => a - b);
       fgB.sort((a, b) => a - b);
+      if (!hasErodedCore) {
+        intR.sort((a, b) => a - b);
+        intG.sort((a, b) => a - b);
+        intB.sort((a, b) => a - b);
+      }
       fgSats.sort((a, b) => a - b);
 
       occupied.push({
@@ -1526,6 +1995,10 @@ export function detectBoardFromImageData(
         fgR: fgR[Math.floor(fgR.length / 2)],
         fgG: fgG[Math.floor(fgG.length / 2)],
         fgB: fgB[Math.floor(fgB.length / 2)],
+        intR: hasErodedCore ? eR[Math.floor(eR.length / 2)] : hasInteriorRgb ? intR[Math.floor(intR.length / 2)] : fgR[Math.floor(fgR.length / 2)],
+        intG: hasErodedCore ? eG[Math.floor(eG.length / 2)] : hasInteriorRgb ? intG[Math.floor(intG.length / 2)] : fgG[Math.floor(fgG.length / 2)],
+        intB: hasErodedCore ? eB[Math.floor(eB.length / 2)] : hasInteriorRgb ? intB[Math.floor(intB.length / 2)] : fgB[Math.floor(fgB.length / 2)],
+        hasInteriorRgb,
         fgSat: fgSats[Math.floor(fgSats.length / 2)],
         massRatio,
         bboxH: spanH,
@@ -1536,6 +2009,7 @@ export function detectBoardFromImageData(
         neckW: bandW(2),
         bodyW: bandW(3),
         baseW: bandW(4),
+        crownPeaks,
         symmetry,
         vCentroid: (yMassSum / fgCount - minFgY) / Math.max(1, fgBoxH),
         hollowness: interiorTotCount > 0 ? interiorBgCount / interiorTotCount : 0,
@@ -1544,6 +2018,7 @@ export function detectBoardFromImageData(
         color: 'w',
         type: 'p',
         scoreMargin: 0,
+        secondType: 'p',
       });
     }
   }
@@ -1566,6 +2041,7 @@ export function detectBoardFromImageData(
       rgbDiff: parityEval.rgbDiff,
       aspectRatio: aspect,
       occupiedCount: occupied.length,
+      squareCoords,
     };
   }
 
@@ -1623,22 +2099,36 @@ export function detectBoardFromImageData(
       : inferredOrient;
   const turn: Color = options.sideHint === 'w' || options.sideHint === 'b' ? options.sideHint : orientation;
 
-  // Stage 7 & 9: Board-relative normalization + king-constrained legal FEN search
-  const sortedMass = occupied.map((c) => c.massRatio).sort((a, b) => a - b);
-  const sortedHeight = occupied.map((c) => c.bboxH).sort((a, b) => a - b);
-  const sortedEdge = occupied.map((c) => c.edgeNorm).sort((a, b) => a - b);
-  const refMass = Math.max(0.18, sortedMass[Math.min(sortedMass.length - 1, Math.floor(sortedMass.length * 0.78))]);
-  const refHeight = Math.max(0.45, sortedHeight[Math.min(sortedHeight.length - 1, Math.floor(sortedHeight.length * 0.8))]);
-  const refEdge = Math.max(0.18, sortedEdge[Math.min(sortedEdge.length - 1, Math.floor(sortedEdge.length * 0.55))]);
+  // Stage 7 & 9: Top-cluster reference normalization + king-constrained legal FEN search
+  // Anchor refHeight & refMass to the tallest piece cluster (NOT p80) so pawn-majority
+  // positions never compress pawn relHeight into Bishop/Queen territory.
+  const descMass = occupied.map((c) => c.massRatio).sort((a, b) => b - a);
+  const descHeight = occupied.map((c) => c.bboxH).sort((a, b) => b - a);
+  const topK = Math.min(4, Math.max(1, Math.round(occupied.length * 0.12)));
+  const topMean = (arr: number[], k: number) => {
+    const cnt = Math.min(arr.length, k);
+    let s = 0;
+    for (let i = 0; i < cnt; i++) s += arr[i];
+    return cnt > 0 ? s / cnt : 0.5;
+  };
+  const refMass = Math.max(0.24, topMean(descMass, Math.min(topK, 3)));
+  const refHeight = Math.max(0.58, topMean(descHeight, topK));
 
   const whiteBackRow = orientation === 'w' ? 7 : 0;
   const blackBackRow = orientation === 'w' ? 0 : 7;
-  const scoreKing = (cell: VisionOccupiedSquare, backRow: number) =>
-    (cell.bboxH / refHeight) * 0.48 +
-    (cell.massRatio / refMass) * 0.36 +
-    cell.symmetry * 0.22 +
-    (cell.r === backRow ? 0.16 : 0) +
-    (cell.c >= 2 && cell.c <= 6 ? 0.04 : 0);
+  const scoreKing = (cell: VisionOccupiedSquare, backRow: number) => {
+    const crownNarrowBonus = cell.crownW <= 0.40 && cell.headW >= 0.52 ? 0.34 : 0;
+    const multiPeakPenalty = cell.crownPeaks >= 1.55 ? -0.45 : 0;
+    return (
+      (cell.bboxH / refHeight) * 0.48 +
+      (cell.massRatio / refMass) * 0.22 +
+      cell.symmetry * 0.20 +
+      (cell.r === backRow ? 0.14 : 0) +
+      (cell.c >= 2 && cell.c <= 6 ? 0.04 : 0) +
+      crownNarrowBonus +
+      multiPeakPenalty
+    );
+  };
 
   const wKings = occupied.filter((c) => c.color === 'w').sort((a, b) => scoreKing(b, whiteBackRow) - scoreKing(a, whiteBackRow)).slice(0, 4);
   const bKings = occupied.filter((c) => c.color === 'b').sort((a, b) => scoreKing(b, blackBackRow) - scoreKing(a, blackBackRow)).slice(0, 4);
@@ -1647,27 +2137,46 @@ export function detectBoardFromImageData(
 
   let bestFen: string | null = null;
   let bestValidated: ReturnType<typeof validateChessPosition> | null = null;
-  let bestPieces: Array<{ r: number; c: number; color: Color; type: PieceType }> = [];
+  let bestPieces: Array<{ r: number; c: number; color: Color; type: PieceType; confidence?: number }> = [];
+  let bestUncertainSquares: Array<{ r: number; c: number; color: Color; predicted: PieceType; runnerUp: PieceType; confidence: number }> = [];
   let bestShapeConf = 0;
 
   outer: for (const wk of wList) {
     for (const bk of bList) {
       if (wk && bk && Math.abs(wk.r - bk.r) <= 1 && Math.abs(wk.c - bk.c) <= 1) continue;
       const trialGrid: (Piece | null)[][] = Array.from({ length: 8 }, () => Array(8).fill(null));
-      const trialPieces: Array<{ r: number; c: number; color: Color; type: PieceType }> = [];
+      const trialPieces: Array<{ r: number; c: number; color: Color; type: PieceType; confidence?: number }> = [];
+      const trialUncertain: Array<{ r: number; c: number; color: Color; predicted: PieceType; runnerUp: PieceType; confidence: number }> = [];
       let marginSum = 0;
       for (const cell of occupied) {
         let type: PieceType;
+        let pcConf = 96;
         if (cell === wk || cell === bk) {
           type = 'k';
+          cell.scoreMargin = 0.5;
+          cell.secondType = 'q';
+          pcConf = 95;
         } else {
           const onBackRank = cell.r === 0 || cell.r === 7;
-          const res = vClassifyPieceType(cell, refMass, refHeight, refEdge, !onBackRank);
+          const res = vClassifyPieceType(cell, refMass, refHeight, !onBackRank);
           type = res.type;
+          cell.scoreMargin = res.margin;
+          cell.secondType = res.secondType;
           marginSum += res.margin;
+          pcConf = Math.max(35, Math.min(99, Math.round(52 + res.margin * 68)));
+          if (res.margin < 0.14) {
+            trialUncertain.push({
+              r: cell.r,
+              c: cell.c,
+              color: cell.color,
+              predicted: type,
+              runnerUp: res.secondType,
+              confidence: pcConf,
+            });
+          }
         }
         trialGrid[cell.r][cell.c] = { color: cell.color, type };
-        trialPieces.push({ r: cell.r, c: cell.c, color: cell.color, type });
+        trialPieces.push({ r: cell.r, c: cell.c, color: cell.color, type, confidence: pcConf });
       }
       const trialFen = visualGridToFen(trialGrid, orientation, turn);
       if (!trialFen) continue;
@@ -1677,12 +2186,14 @@ export function detectBoardFromImageData(
         bestFen = trialFen;
         bestValidated = val;
         bestPieces = trialPieces;
+        bestUncertainSquares = trialUncertain;
         bestShapeConf = meanMargin;
       }
       if (val.valid && val.state && val.legalMovesCount > 0) {
         bestFen = trialFen;
         bestValidated = val;
         bestPieces = trialPieces;
+        bestUncertainSquares = trialUncertain;
         bestShapeConf = meanMargin;
         break outer;
       }
@@ -1725,6 +2236,8 @@ export function detectBoardFromImageData(
     whitePieces: colorSep.whiteCount,
     blackPieces: colorSep.blackCount,
     orientationConfidence: orientConf,
+    squareCoords,
+    uncertainSquares: bestUncertainSquares,
     detectedPieces: bestPieces,
   };
 

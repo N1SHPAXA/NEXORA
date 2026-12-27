@@ -304,7 +304,7 @@ export function NexusBoardPurpleHighlight({
 
   if (boardContext === 'pvp_live') return null;
   if (!settings.active || !settings.scanningEnabled || !settings.overlay.enabled) return null;
-  if (!live.suggestion || live.phase === 'locked_pvp') return null;
+  if (!live.suggestion || live.phase !== 'ready') return null;
   if (!doesSuggestionMatchBoardFen(live.suggestion.fen, boardFen, boardTurn)) return null;
 
   return (

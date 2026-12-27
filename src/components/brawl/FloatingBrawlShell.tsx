@@ -205,6 +205,9 @@ export function FloatingBrawlShell() {
   const runAnalysisIfNeeded = useCallback(
     async (board: DetectedBoardInfo | null, force = false) => {
       const cfg = settingsRef.current;
+      if (!cfg.scanningEnabled || board?.isLivePvpLocked || board?.context === 'pvp_live') {
+        return;
+      }
       const effectiveFen = resolveEffectiveFen(board, cfg.whichPlay);
       if (!effectiveFen || (board && board.confidence < MIN_BOARD_CONFIDENCE)) {
         analysisTokenRef.current += 1;
@@ -232,18 +235,20 @@ export function FloatingBrawlShell() {
         const res = await brawlAnalysisEngine.suggestMove({
           fen: effectiveFen,
           botId: bot.id,
+          brawlActive: true,
+          boardContext: board?.context || 'analysis',
           personality: mapBotStyleToPersonality(bot.style),
           timeControlClass: cfg.timeControlClass,
           requestedBudgetMs: budgetMs,
           remainingClockSec: board?.clockRemainingSec ?? null,
           onProvisional: (prov) => {
-            if (analysisTokenRef.current === myToken) {
+            if (analysisTokenRef.current === myToken && settingsRef.current.scanningEnabled) {
               setSuggestion(prov);
               notifyNativeSuggestion(prov);
             }
           },
         });
-        if (analysisTokenRef.current === myToken) {
+        if (analysisTokenRef.current === myToken && settingsRef.current.scanningEnabled) {
           if (res) {
             setSuggestion(res);
             setEngineUnavailable(false);
@@ -258,7 +263,7 @@ export function FloatingBrawlShell() {
           }
         }
       } catch {
-        if (analysisTokenRef.current === myToken) {
+        if (analysisTokenRef.current === myToken && settingsRef.current.scanningEnabled) {
           setSuggestion(null);
           setEngineUnavailable(true);
           setUnavailableReason('Chess engine unavailable. Retry when ready.');
@@ -432,6 +437,7 @@ export function FloatingBrawlShell() {
 
   const handleStop = useCallback(() => {
     clearCurrentAnalysis();
+    brawlAnalysisEngine.clearCache();
     setStatusMessage(null);
     setPhase('idle');
     updateBrawlSettings({ scanningEnabled: false }, { fromNative: true });

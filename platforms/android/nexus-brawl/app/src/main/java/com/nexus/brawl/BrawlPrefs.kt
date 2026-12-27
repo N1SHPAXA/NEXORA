@@ -119,7 +119,7 @@ class BrawlPrefs(context: Context) {
             serverUrl = resolvedUrl,
             serverFallbackEnabled = prefs.getBoolean("serverFallbackEnabled", false),
             active = prefs.getBoolean("active", false),
-            scanning = prefs.getBoolean("scanning", false),
+            scanning = false,
             whichPlay = side,
             botId = prefs.getString("botId", "bot_strategist_1800") ?: "bot_strategist_1800",
             personality = prefs.getString("personality", "balanced") ?: "balanced",

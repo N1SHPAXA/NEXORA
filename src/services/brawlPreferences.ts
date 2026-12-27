@@ -17,6 +17,10 @@ import {
   clampResponseTimeMs,
   getNexusFloatingBridge,
 } from './brawlLogic';
+import {
+  clearBrawlSuggestion,
+  resetBrawlLiveSnapshot,
+} from './brawlLiveStore';
 
 interface NativeBrawlSyncBridge {
   getBrawlSyncState?: () => string;
@@ -517,7 +521,21 @@ export function getBrawlSettings(): BrawlSettings {
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    cachedSettings = raw ? sanitizeBrawlSettings(JSON.parse(raw)) : sanitizeBrawlSettings(DEFAULT_BRAWL_SETTINGS);
+    if (!raw) {
+      cachedSettings = sanitizeBrawlSettings(DEFAULT_BRAWL_SETTINGS);
+    } else {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      // Preserve user preferences (bot, side, response delay, overlay style),
+      // but NEVER auto-activate BRAWL or scanning on cold launch / page reload.
+      cachedSettings = sanitizeBrawlSettings({
+        ...parsed,
+        active: false,
+        panelOpen: false,
+        scanningEnabled: false,
+        sideSelection: null,
+        autoPlayStatus: 'idle',
+      });
+    }
   } catch {
     cachedSettings = sanitizeBrawlSettings(DEFAULT_BRAWL_SETTINGS);
   }
@@ -606,6 +624,11 @@ export function updateBrawlSettings(
         }
       }
     }
+  }
+  if (!next.active) {
+    resetBrawlLiveSnapshot();
+  } else if (!next.scanningEnabled) {
+    clearBrawlSuggestion();
   }
   listeners.forEach((fn) => fn(next, meta));
   return next;
