@@ -2,6 +2,7 @@ package com.nexus.brawl
 
 import android.graphics.Bitmap
 import android.graphics.RectF
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
@@ -233,7 +234,7 @@ object BrawlBoardVision {
         )
 
         if (parityEval.rgbDiff < 14.0 || parityEval.parityHits < 44) {
-            val msg = "Grid candidate failed checkerboard check (contrast=${"%.1f".format(parityEval.rgbDiff)}, parity=${parityEval.parityHits}/64)."
+            val msg = "Grid candidate failed checkerboard check (contrast=${String.format(Locale.US, "%.1f", parityEval.rgbDiff)}, parity=${parityEval.parityHits}/64)."
             return VisionResult(
                 found = false,
                 board = null,
@@ -428,7 +429,7 @@ object BrawlBoardVision {
         }
 
         if (wCnt == 0 || bCnt == 0) {
-            val msg = "Could not separate White vs Black pieces (W:$wCnt, B:$bCnt, threshold=${"%.0f".format(lumThreshold)})."
+            val msg = "Could not separate White vs Black pieces (W:$wCnt, B:$bCnt, threshold=${String.format(Locale.US, "%.0f", lumThreshold)})."
             return VisionResult(
                 found = true,
                 board = null,

@@ -53,14 +53,19 @@ class BrawlApiClient {
     fun fetchBots(baseUrl: String): List<BrawlBotInfo> {
         val clean = baseUrl.trim().trimEnd('/')
         if (!clean.startsWith("https://")) return BrawlChessCore.DEFAULT_BOTS
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL("$clean/api/chess/brawl/bots").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$clean/api/chess/brawl/bots").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 3000
                 readTimeout = 3000
+                setRequestProperty("Accept", "application/json")
             }
             val code = conn.responseCode
-            if (code !in 200..299) return BrawlChessCore.DEFAULT_BOTS
+            if (code !in 200..299) {
+                runCatching { conn.errorStream?.close() }
+                return BrawlChessCore.DEFAULT_BOTS
+            }
             val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
             val json = JSONObject(body)
             val arr: JSONArray = json.optJSONArray("bots") ?: return BrawlChessCore.DEFAULT_BOTS
@@ -81,6 +86,8 @@ class BrawlApiClient {
             if (out.isEmpty()) BrawlChessCore.DEFAULT_BOTS else out
         } catch (_: Exception) {
             BrawlChessCore.DEFAULT_BOTS
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -94,13 +101,15 @@ class BrawlApiClient {
     ): BrawlSuggestion? {
         val clean = baseUrl.trim().trimEnd('/')
         if (!clean.startsWith("https://")) return null
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = (URL("$clean/api/chess/brawl/suggest").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$clean/api/chess/brawl/suggest").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 3500
                 readTimeout = 4500
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
             }
             val payload = JSONObject().apply {
                 put("fen", fen)
@@ -115,19 +124,55 @@ class BrawlApiClient {
                 it.flush()
             }
             val code = conn.responseCode
-            if (code !in 200..299) return null
+            if (code !in 200..299) {
+                runCatching { conn.errorStream?.close() }
+                return null
+            }
             val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
             val json = JSONObject(body)
             val s = json.optJSONObject("suggestion") ?: json
             val uci = s.optString("bestMoveUci", s.optString("uci", ""))
-            val from = s.optString("from", if (uci.length >= 2) uci.substring(0, 2) else "")
-            val to = s.optString("to", if (uci.length >= 4) uci.substring(2, 4) else "")
+            val from = s.optString("fromSquare", s.optString("from", if (uci.length >= 2) uci.substring(0, 2) else ""))
+            val to = s.optString("toSquare", s.optString("to", if (uci.length >= 4) uci.substring(2, 4) else ""))
             if (from.length != 2 || to.length != 2) return null
 
             val pvList = mutableListOf<String>()
             val pvArr = s.optJSONArray("pvSan")
             if (pvArr != null) {
                 for (i in 0 until pvArr.length()) pvList.add(pvArr.optString(i))
+            }
+
+            val topMovesList = mutableListOf<CandidateMove>()
+            val topArr = s.optJSONArray("topMoves")
+            if (topArr != null) {
+                for (i in 0 until topArr.length()) {
+                    val m = topArr.optJSONObject(i) ?: continue
+                    val mUci = m.optString("uci", m.optString("bestMoveUci", ""))
+                    val mFrom = m.optString("fromSquare", m.optString("from", if (mUci.length >= 2) mUci.substring(0, 2) else ""))
+                    val mTo = m.optString("toSquare", m.optString("to", if (mUci.length >= 4) mUci.substring(2, 4) else ""))
+                    if (mFrom.length != 2 || mTo.length != 2) continue
+                    val mPv = mutableListOf<String>()
+                    val mPvArr = m.optJSONArray("pvSan")
+                    if (mPvArr != null) {
+                        for (j in 0 until mPvArr.length()) mPv.add(mPvArr.optString(j))
+                    }
+                    topMovesList.add(
+                        CandidateMove(
+                            uci = mUci.ifEmpty { "$mFrom$mTo" },
+                            san = m.optString("san", m.optString("bestMoveSan", mUci)),
+                            from = mFrom,
+                            to = mTo,
+                            evalLabel = m.optString("evalLabel", ""),
+                            pvSan = mPv
+                        )
+                    )
+                }
+            }
+
+            val wdlTriple = s.optJSONArray("wdl")?.let { arr ->
+                if (arr.length() >= 3) Triple(arr.optInt(0), arr.optInt(1), arr.optInt(2)) else null
+            } ?: s.optJSONObject("wdl")?.let { obj ->
+                Triple(obj.optInt("win"), obj.optInt("draw"), obj.optInt("loss"))
             }
 
             BrawlSuggestion(
@@ -140,10 +185,15 @@ class BrawlApiClient {
                 computeMs = s.optInt("computeMs", 0),
                 engineSource = "nexus-server",
                 explanation = s.optString("explanation", ""),
-                pvSan = pvList
+                pvSan = pvList,
+                topMoves = topMovesList,
+                wdl = wdlTriple,
+                legalMovesCount = s.optInt("legalMovesCount", 0)
             )
         } catch (_: Exception) {
             null
+        } finally {
+            conn?.disconnect()
         }
     }
 }

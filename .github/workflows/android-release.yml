@@ -3,9 +3,12 @@ name: Build & Publish NEXORA Android Release APK
 on:
   push:
     branches: [main]
+    tags:
+      - "nexora-android-v*"
     paths:
       - "src/**"
       - "shared/**"
+      - "scripts/**"
       - "public/**"
       - "index.html"
       - "package.json"
@@ -58,10 +61,17 @@ jobs:
           echo "version_code=$APP_VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "apk_name=NEXORA-${APP_VERSION}.apk" >> "$GITHUB_OUTPUT"
           echo "tag_name=nexora-android-v${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref }}" == refs/tags/nexora-android-v* ]]; then
+            EXPECTED_TAG="nexora-android-v${APP_VERSION}"
+            if [ "${{ github.ref_name }}" != "$EXPECTED_TAG" ]; then
+              echo "::error::Git tag '${{ github.ref_name }}' does not match Gradle versionName '${APP_VERSION}' (expected '$EXPECTED_TAG')."
+              exit 1
+            fi
+          fi
           echo "Prepared release build for NEXORA v${APP_VERSION} (build ${APP_VERSION_CODE})"
 
       - name: Set up Temurin JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -124,16 +134,46 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build real NEXORA web app for Android bundle
+      - name: Build real NEXORA web app and BRAWL core for Android bundle
+        id: web_build
         run: |
-          if [ -f package-lock.json ]; then
-            echo "Installing dependencies via npm ci..."
-            npm ci --legacy-peer-deps --no-audit --no-fund || { echo "::error::npm ci failed while installing web dependencies."; exit 1; }
-          else
-            echo "No package-lock.json found; installing dependencies via npm install..."
-            npm install --legacy-peer-deps --no-audit --no-fund || { echo "::error::npm install failed while installing web dependencies."; exit 1; }
+          WEB_LOG="$RUNNER_TEMP/web-build.log"
+          set +e
+          {
+            if [ -f package-lock.json ]; then
+              echo "Installing dependencies via npm ci..."
+              npm ci --legacy-peer-deps --no-audit --no-fund
+            else
+              echo "No package-lock.json found; installing dependencies via npm install..."
+              npm install --legacy-peer-deps --no-audit --no-fund
+            fi
+          } 2>&1 | tee "$WEB_LOG"
+          INSTALL_EXIT="${PIPESTATUS[0]}"
+          set -e
+          if [ "$INSTALL_EXIT" -ne 0 ]; then
+            echo "::error::Web dependency installation failed with exit code $INSTALL_EXIT."
+            exit "$INSTALL_EXIT"
           fi
-          npm run build || { echo "::error::Web production build (npm run build / vite build) failed."; exit 1; }
+
+          set +e
+          npm run build:brawl-core 2>&1 | tee -a "$WEB_LOG"
+          CORE_EXIT="${PIPESTATUS[0]}"
+          set -e
+          if [ "$CORE_EXIT" -ne 0 ]; then
+            echo "::error::Failed to generate shared BRAWL core and bot catalog (npm run build:brawl-core)."
+            exit "$CORE_EXIT"
+          fi
+
+          set +e
+          npm run build 2>&1 | tee -a "$WEB_LOG"
+          BUILD_EXIT="${PIPESTATUS[0]}"
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            echo "::error::Web production build (npm run build / vite build) failed."
+            tail -n 60 "$WEB_LOG" || true
+            exit "$BUILD_EXIT"
+          fi
+
           if [ ! -f dist/index.html ]; then
             echo "::error::Expected dist/index.html after npm run build, but it was not generated."
             exit 1
@@ -151,16 +191,21 @@ jobs:
           du -sh "$WEB_DEST"
           ls -la "$WEB_DEST"
 
-      - name: Sync offline Stockfish 17.1 WASM assets
+      - name: Sync & verify BRAWL assets and offline Stockfish 17.1 WASM
+        id: brawl_assets
         run: |
           DEST="$ANDROID_PROJECT_DIR/app/src/main/assets/brawl"
           JS_SRC="public/stockfish/stockfish-17.1-lite-single-03e3232.js"
           WASM_SRC="public/stockfish/stockfish-17.1-lite-single-03e3232.wasm"
           test -s "$JS_SRC" || { echo "::error::Missing or empty Stockfish JS asset: $JS_SRC"; exit 1; }
           test -s "$WASM_SRC" || { echo "::error::Missing or empty Stockfish WASM asset: $WASM_SRC"; exit 1; }
+          test -s "$DEST/sharedCore.js" || { echo "::error::Missing or empty sharedCore.js in $DEST"; exit 1; }
+          test -s "$DEST/bots.json" || { echo "::error::Missing or empty bots.json in $DEST"; exit 1; }
+          test -s "$DEST/engine.html" || { echo "::error::Missing or empty engine.html in $DEST"; exit 1; }
           mkdir -p "$DEST"
           cp -f "$JS_SRC" "$DEST/"
           cp -f "$WASM_SRC" "$DEST/"
+          test -s "$DEST/stockfish-17.1-lite-single-03e3232.js" || { echo "::error::Stockfish JS failed to copy into $DEST"; exit 1; }
           test -s "$DEST/stockfish-17.1-lite-single-03e3232.wasm" || { echo "::error::Stockfish WASM failed to copy into $DEST"; exit 1; }
           ls -lh "$DEST"
 
@@ -323,9 +368,27 @@ jobs:
           grep -q "name='$APP_ID'" <<< "$BADGING" || { echo "::error::Package ID mismatch (expected $APP_ID)"; exit 1; }
           grep -q "versionName='$APP_VERSION'" <<< "$BADGING" || { echo "::error::versionName mismatch (expected $APP_VERSION)"; exit 1; }
           grep -q "versionCode='$APP_VERSION_CODE'" <<< "$BADGING" || { echo "::error::versionCode mismatch (expected $APP_VERSION_CODE)"; exit 1; }
+          grep -q "sdkVersion:'26'" <<< "$BADGING" || { echo "::error::minSdkVersion mismatch (expected 26)"; exit 1; }
+          grep -q "targetSdkVersion:'34'" <<< "$BADGING" || { echo "::error::targetSdkVersion mismatch (expected 34)"; exit 1; }
+
+          echo "=== Verifying Packaged Web & BRAWL Assets Inside APK ==="
+          APK_CONTENTS="$(unzip -Z1 "$OUT_APK")" || { echo "::error::Failed to list APK contents."; exit 1; }
+          for required_entry in \
+            "assets/www/index.html" \
+            "assets/brawl/sharedCore.js" \
+            "assets/brawl/bots.json" \
+            "assets/brawl/engine.html" \
+            "assets/brawl/stockfish-17.1-lite-single-03e3232.js" \
+            "assets/brawl/stockfish-17.1-lite-single-03e3232.wasm"; do
+            grep -qx "$required_entry" <<< "$APK_CONTENTS" || { echo "::error::Required asset missing from APK: $required_entry"; exit 1; }
+          done
 
           SHA256="$(sha256sum "$OUT_APK" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$OUT_APK")"
+          if [ "$SIZE_BYTES" -lt 5242880 ]; then
+            echo "::error::Signed APK size (${SIZE_BYTES} bytes) is suspiciously small (< 5 MB)."
+            exit 1
+          fi
           CERT_SHA256="$(awk -F': ' '/certificate SHA-256 digest:/ {print $2; exit}' <<< "$CERT_OUT")"
           if [ -z "$CERT_SHA256" ]; then
             echo "::error::Could not extract signing certificate SHA-256 digest from apksigner output."
@@ -397,9 +460,18 @@ jobs:
             echo "| Step | Outcome |"
             echo "|---|---|"
             echo "| Version metadata | \`${{ steps.version.outcome }}\` |"
+            echo "| Web build & BRAWL core | \`${{ steps.web_build.outcome }}\` |"
+            echo "| BRAWL & Stockfish assets | \`${{ steps.brawl_assets.outcome }}\` |"
             echo "| Signing secrets & keystore | \`${{ steps.signing.outcome }}\` |"
             echo "| Signed release APK compile | \`${{ steps.compile_release.outcome }}\` |"
             echo "| APK signature & metadata verify | \`${{ steps.verify.outcome }}\` |"
+            if [ -f "$RUNNER_TEMP/web-build.log" ] && [ "${{ steps.web_build.outcome }}" = "failure" ]; then
+              echo ""
+              echo "#### Web / BRAWL Core Build Failure Extract"
+              echo '```text'
+              tail -n 60 "$RUNNER_TEMP/web-build.log"
+              echo '```'
+            fi
             if [ -f "$RUNNER_TEMP/gradle-release.log" ]; then
               echo ""
               echo "#### Gradle Failure Extract"
@@ -416,4 +488,5 @@ jobs:
             "$RUNNER_TEMP/VerifyNexusKey.java" \
             "$RUNNER_TEMP/keytool.err" \
             "$RUNNER_TEMP/verify-key.err" \
+            "$RUNNER_TEMP/web-build.log" \
             "$RUNNER_TEMP/gradle-release.log"

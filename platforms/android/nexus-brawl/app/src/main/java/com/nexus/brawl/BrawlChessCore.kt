@@ -2,6 +2,7 @@ package com.nexus.brawl
 
 import android.content.Context
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -157,9 +158,13 @@ object BrawlChessCore {
         BrawlBotInfo("bot_infinit", "∞ INFINIT", 0, "ULTIMATE", isInfinit = true)
     )
 
+    @Volatile
+    private var cachedAssetBots: List<BrawlBotInfo>? = null
+
     fun loadBotsFromAssets(context: Context): List<BrawlBotInfo> {
-        return try {
-            val raw = context.assets.open("brawl/bots.json").bufferedReader().use { it.readText() }
+        cachedAssetBots?.let { return it }
+        val loaded = try {
+            val raw = context.applicationContext.assets.open("brawl/bots.json").bufferedReader().use { it.readText() }
             val json = JSONObject(raw)
             val arr = json.optJSONArray("bots") ?: return DEFAULT_BOTS
             val out = mutableListOf<BrawlBotInfo>()
@@ -180,6 +185,10 @@ object BrawlChessCore {
         } catch (_: Exception) {
             DEFAULT_BOTS
         }
+        if (loaded !== DEFAULT_BOTS) {
+            cachedAssetBots = loaded
+        }
+        return loaded
     }
 
     fun visualGridToFen(
@@ -469,6 +478,7 @@ object BrawlChessCore {
     fun applyMove(state: ChessGameState, m: ChessMove): ChessGameState {
         val nextBoard = Array(8) { r -> Array(8) { c -> state.board[r][c] } }
         val moving = nextBoard[m.fr][m.fc] ?: return state
+        val isCapture = m.enPassant || nextBoard[m.tr][m.tc] != null
         nextBoard[m.fr][m.fc] = null
         nextBoard[m.tr][m.tc] = if (m.promo != null) ChessPiece(moving.color, m.promo) else moving
 
@@ -512,7 +522,7 @@ object BrawlChessCore {
             castlingq = cq,
             epRow = epR,
             epCol = epC,
-            halfMove = state.halfMove + 1,
+            halfMove = if (moving.type == 'p' || isCapture) 0 else state.halfMove + 1,
             fullMove = state.fullMove + if (state.turn == 'b') 1 else 0
         )
     }
@@ -816,7 +826,7 @@ object BrawlChessCore {
             return if (cpWhite > 0) "+M1" else "-M1"
         }
         val pawns = cpWhite / 100.0
-        return String.format(if (pawns >= 0) "+%.2f" else "%.2f", pawns)
+        return String.format(Locale.US, if (pawns >= 0) "+%.2f" else "%.2f", pawns)
     }
 
     fun pieceDisplayName(type: Char): String = when (type.lowercaseChar()) {
@@ -873,7 +883,7 @@ object BrawlChessCore {
             var foundThreat = false
             val nextLegal = generateLegalMoves(next.copy(turn = piece.color))
             for (nm in nextLegal) {
-                if (nm.fr == matched.tr && nm.tc == matched.tc) {
+                if (nm.fr == matched.tr && nm.fc == matched.tc) {
                     val victim = next.board[nm.tr][nm.tc]
                     if (victim != null && victim.color == opp && (PIECE_VALUES[victim.type] ?: 0) >= myValue) {
                         foundThreat = true

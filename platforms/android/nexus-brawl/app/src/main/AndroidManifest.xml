@@ -65,6 +65,9 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
+                    android:host="ais-pre-aay66yuan5rhhiun4bamc5-847575034983.asia-east1.run.app" />
+                <data
+                    android:scheme="https"
                     android:host="ais-pre-uhcuy4db6toy6okh2cjpac-251945026274.asia-southeast1.run.app" />
                 <data
                     android:scheme="https"

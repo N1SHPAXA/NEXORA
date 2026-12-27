@@ -2778,8 +2778,8 @@ app.post('/api/chess/brawl/suggest', rateLimit('brawl_suggest', 90, 60_000), asy
 });
 
 const ANDROID_APP_ID = 'com.nexus.brawl';
-const ANDROID_DEFAULT_VERSION = '1.404.01';
-const ANDROID_DEFAULT_VERSION_CODE = 277;
+const ANDROID_DEFAULT_VERSION = '1.404.02';
+const ANDROID_DEFAULT_VERSION_CODE = 278;
 const ANDROID_DEFAULT_GITHUB_REPO = 'N1SHPAXA/NEXORA';
 const ANDROID_APK_CACHE_TTL_MS = 2 * 60 * 1000;
 
@@ -2984,11 +2984,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
           apkAsset.name!.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1] ||
           rel.tag_name?.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1] ||
           ANDROID_DEFAULT_VERSION;
-        const verParts = version.split('.').map((n) => Number(n) || 0);
-        let versionCode =
-          verParts.length >= 3
-            ? (verParts[0] || 0) * 100 + (verParts[1] || 0) * 10 + (verParts[2] || 0)
-            : 0;
+        let versionCode = 0;
 
         const metaAsset = rel.assets.find(
           (a) => a.name === 'release-metadata.json' && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://')
@@ -3002,7 +2998,7 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
             if (mr.ok) {
               const md = (await mr.json()) as Partial<{ version: string; versionCode: number; sha256: string; certSha256: string }>;
               if (md.version) version = md.version;
-              if (md.versionCode) versionCode = Number(md.versionCode);
+              if (md.versionCode && Number(md.versionCode) > 0) versionCode = Number(md.versionCode);
               if (md.sha256) sha256 = md.sha256;
               if (md.certSha256) certSha256 = md.certSha256;
             }
@@ -3033,7 +3029,23 @@ async function resolveAndroidApkRelease(forceRefresh = false): Promise<AndroidAp
           localFilePath: null,
           reason: null,
         };
-        if (!bestCandidate || candidate.versionCode > bestCandidate.versionCode) {
+        const isCandidateBetter = (() => {
+          if (!bestCandidate) return true;
+          if (candidate.versionCode > 0 && bestCandidate.versionCode > 0 && candidate.versionCode !== bestCandidate.versionCode) {
+            return candidate.versionCode > bestCandidate.versionCode;
+          }
+          const ca = candidate.version.split('.').map((n) => Number(n) || 0);
+          const cb = bestCandidate.version.split('.').map((n) => Number(n) || 0);
+          for (let i = 0; i < Math.max(ca.length, cb.length); i++) {
+            const diff = (ca[i] || 0) - (cb[i] || 0);
+            if (diff !== 0) return diff > 0;
+          }
+          const ta = candidate.publishedAt ? Date.parse(candidate.publishedAt) || 0 : 0;
+          const tb = bestCandidate.publishedAt ? Date.parse(bestCandidate.publishedAt) || 0 : 0;
+          if (ta !== tb) return ta > tb;
+          return /^NEXORA-/i.test(candidate.filename) && !/^NEXORA-/i.test(bestCandidate.filename);
+        })();
+        if (isCandidateBetter) {
           bestCandidate = candidate;
         }
       }

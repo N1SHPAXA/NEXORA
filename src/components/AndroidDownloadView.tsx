@@ -41,14 +41,14 @@ function parseVersionFromTagOrName(raw: string): string {
   return m?.[1] || '';
 }
 
-function parseSemverCode(version: string): number {
-  const parts = version.split('.');
-  if (parts.length < 3) return 0;
-  const maj = Number(parts[0]);
-  const min = Number(parts[1]);
-  const pat = Number(parts[2]);
-  if (!Number.isFinite(maj) || !Number.isFinite(min) || !Number.isFinite(pat)) return 0;
-  return maj * 100 + min * 10 + pat;
+function compareSemver(a: string, b: string): number {
+  const pa = parseVersionFromTagOrName(a).split('.').map((n) => Number(n) || 0);
+  const pb = parseVersionFromTagOrName(b).split('.').map((n) => Number(n) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
 }
 
 async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
@@ -82,8 +82,8 @@ async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
     );
     if (!apk || !apk.browser_download_url || !apk.name) continue;
 
-    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404.01';
-    let versionCode = parseSemverCode(version);
+    let version = parseVersionFromTagOrName(apk.name) || parseVersionFromTagOrName(rel.tag_name || '') || '1.404.02';
+    let versionCode = 0;
     let sha256 =
       typeof apk.digest === 'string' && apk.digest.startsWith('sha256:') ? apk.digest.slice(7) : null;
     let certSha256: string | null = null;
@@ -111,13 +111,16 @@ async function fetchReleaseFromGitHub(): Promise<AndroidReleasePayload | null> {
       reason: null,
     };
 
-    const bestTime = best?.publishedAt ? Date.parse(best.publishedAt) : 0;
-    const curTime = candidate.publishedAt ? Date.parse(candidate.publishedAt) : 0;
-    if (
-      !best ||
-      (candidate.versionCode > 0 && best.versionCode > 0 && candidate.versionCode > best.versionCode) ||
-      (candidate.versionCode === 0 || best.versionCode === 0 ? curTime > bestTime : false)
-    ) {
+    const bestTime = best?.publishedAt ? Date.parse(best.publishedAt) || 0 : 0;
+    const curTime = candidate.publishedAt ? Date.parse(candidate.publishedAt) || 0 : 0;
+    const isBetter = (() => {
+      if (!best) return true;
+      const cmp = compareSemver(candidate.version, best.version);
+      if (cmp !== 0) return cmp > 0;
+      if (curTime !== bestTime) return curTime > bestTime;
+      return /^NEXORA-/i.test(candidate.filename) && !/^NEXORA-/i.test(best.filename);
+    })();
+    if (isBetter) {
       best = candidate;
     }
   }
@@ -275,7 +278,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
           const blobUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = blobUrl;
-          a.download = activeRelease.filename || 'NEXORA-1.404.01.apk';
+          a.download = activeRelease.filename || 'NEXORA-1.404.02.apk';
           document.body.appendChild(a);
           a.click();
           a.remove();
@@ -318,7 +321,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = activeRelease.filename || 'NEXORA-1.404.01.apk';
+        a.download = activeRelease.filename || 'NEXORA-1.404.02.apk';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -336,7 +339,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
 
       const anchor = document.createElement('a');
       anchor.href = directUrl;
-      anchor.download = activeRelease.filename || 'NEXORA-1.404.01.apk';
+      anchor.download = activeRelease.filename || 'NEXORA-1.404.02.apk';
       anchor.rel = 'noopener';
       document.body.appendChild(anchor);
       anchor.click();
@@ -368,7 +371,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
     ? release.versionCode > 0
       ? `v${release.version} (build ${release.versionCode})`
       : `v${release.version}`
-    : 'v1.404.01 (build 277)';
+    : 'v1.404.02 (build 278)';
   const sizeLabel = release && release.sizeBytes > 0 ? formatBytes(release.sizeBytes) : isAvailable ? 'Verified APK' : '—';
   const minAndroid = release?.minAndroid || 'Android 8.0+';
   const packageId = release?.packageId || 'com.nexus.brawl';
@@ -633,7 +636,7 @@ export function AndroidDownloadView({ onBackHome, onEnterChessWorld }: Props) {
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">02</span>
-              <span>Wait for the <code className="font-mono text-xs text-white">NEXORA-{release?.version || '1.404.01'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
+              <span>Wait for the <code className="font-mono text-xs text-white">NEXORA-{release?.version || '1.404.02'}.apk</code> file to finish downloading, then tap it in your notification bar or <strong>Downloads</strong> app.</span>
             </li>
             <li className="flex gap-3">
               <span className="font-mono text-xs font-bold text-cyan-300 mt-0.5 shrink-0">03</span>

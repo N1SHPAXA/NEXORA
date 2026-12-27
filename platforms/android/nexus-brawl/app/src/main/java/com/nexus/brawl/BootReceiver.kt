@@ -41,6 +41,12 @@ class BootReceiver : BroadcastReceiver() {
             }
         }
 
+        // Android 15+ restricts launching dataSync foreground services directly from BOOT_COMPLETED.
+        if (action == Intent.ACTION_BOOT_COMPLETED && Build.VERSION.SDK_INT >= 35) {
+            postRestoreNotification(context)
+            return
+        }
+
         try {
             ContextCompat.startForegroundService(context, serviceIntent)
         } catch (_: Exception) {

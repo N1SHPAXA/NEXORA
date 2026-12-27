@@ -122,27 +122,38 @@ export function FloatingBrawlShell() {
     const bridge = getNexusFloatingBridge();
     if (!el || !bridge || typeof bridge.onPanelHeightChanged !== 'function') return;
 
+    let lastSentHeight = 0;
+    let rafId = 0;
     const sendHeight = () => {
       const h = Math.ceil(el.getBoundingClientRect().height);
-      if (h > 40) {
+      if (h > 40 && h !== lastSentHeight) {
+        lastSentHeight = h;
         bridge.onPanelHeightChanged?.(h);
       }
+    };
+    const scheduleSendHeight = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        sendHeight();
+      });
     };
     sendHeight();
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(sendHeight);
+      ro = new ResizeObserver(scheduleSendHeight);
       ro.observe(el);
     }
     const mo =
-      typeof MutationObserver !== 'undefined' ? new MutationObserver(() => window.requestAnimationFrame(sendHeight)) : null;
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleSendHeight) : null;
     mo?.observe(el, { childList: true, subtree: true, attributes: true });
-    const id = window.setInterval(sendHeight, 350);
+    const fallbackId = ro ? 0 : window.setInterval(sendHeight, 500);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       mo?.disconnect();
-      window.clearInterval(id);
+      if (fallbackId) window.clearInterval(fallbackId);
     };
   }, []);
 

@@ -32,6 +32,7 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,7 +57,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         private const val MAX_RESUME_ATTEMPTS = 3
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
-        private const val USER_AGENT = "NEXORA-Android-Updater/1.404.01"
+        private const val USER_AGENT = "NEXORA-Android-Updater/1.404.02"
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -100,6 +101,21 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 info.versionCode.toLong()
             }
         }.getOrDefault(0L)
+    }
+
+    fun getInstalledVersionName(): String {
+        return runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                activity.packageManager.getPackageInfo(
+                    activity.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                activity.packageManager.getPackageInfo(activity.packageName, 0)
+            }
+            info.versionName.orEmpty()
+        }.getOrDefault("")
     }
 
     private fun getInstalledCertSha256(): String {
@@ -165,6 +181,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         lastCheckMs = now
         val cleanBase = serverUrl.trim().trimEnd('/')
         val installedCode = getInstalledVersionCode()
+        val installedVersion = getInstalledVersionName()
         if (manual) onStatus?.invoke("Checking for latest NEXORA release...")
 
         executor.execute {
@@ -175,16 +192,21 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                     if (manual) onStatus?.invoke("Could not reach update server right now.")
                     return@post
                 }
-                if (release.available && release.versionCode > installedCode) {
+                val isNewer = release.available && if (release.versionCode > 0 && installedCode > 0L) {
+                    release.versionCode.toLong() > installedCode
+                } else {
+                    compareSemver(release.version, installedVersion) > 0
+                }
+                if (isNewer) {
                     val sizeMb = if (release.sizeBytes > 0L) {
-                        String.format("%.1f MB", release.sizeBytes / (1024.0 * 1024.0))
+                        String.format(Locale.US, "%.1f MB", release.sizeBytes / (1024.0 * 1024.0))
                     } else {
                         "latest APK"
                     }
                     onStatus?.invoke("Update ready: v${release.version} ($sizeMb)")
                     showUpdateDialog(release, sizeMb)
                 } else if (manual) {
-                    onStatus?.invoke("You're up to date (v${release.version.ifBlank { "latest" }}).")
+                    onStatus?.invoke("You're up to date (v${release.version.ifBlank { installedVersion.ifBlank { "latest" } }}).")
                 }
             }
         }
@@ -344,7 +366,7 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 var version = parseVersionFromString(tagName).ifBlank {
                     parseVersionFromString(apkName)
                 }
-                var versionCode = parseVersionCodeFromSemver(version)
+                var versionCode = 0
                 var certSha256 = ""
 
                 if (metaUrl.isNotBlank()) {
@@ -373,7 +395,17 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 )
                 val isNewer = when {
                     best == null -> true
-                    candidate.versionCode > 0 && best.versionCode > 0 -> candidate.versionCode > best.versionCode
+                    candidate.versionCode > 0 && best.versionCode > 0 && candidate.versionCode != best.versionCode ->
+                        candidate.versionCode > best.versionCode
+                    candidate.version.isNotBlank() && best.version.isNotBlank() -> {
+                        val cmp = compareSemver(candidate.version, best.version)
+                        when {
+                            cmp != 0 -> cmp > 0
+                            publishedAt != bestPublishedAt -> publishedAt > bestPublishedAt
+                            else -> candidate.filename.startsWith("NEXORA-", ignoreCase = true) &&
+                                !best.filename.startsWith("NEXORA-", ignoreCase = true)
+                        }
+                    }
                     else -> publishedAt > bestPublishedAt
                 }
                 if (isNewer) {
@@ -458,13 +490,17 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
         return match?.groupValues?.get(1) ?: ""
     }
 
-    private fun parseVersionCodeFromSemver(version: String): Int {
-        val parts = version.split(".")
-        if (parts.size < 3) return 0
-        val maj = parts[0].toIntOrNull() ?: return 0
-        val min = parts[1].toIntOrNull() ?: return 0
-        val pat = parts[2].toIntOrNull() ?: return 0
-        return maj * 100 + min * 10 + pat
+    private fun compareSemver(a: String, b: String): Int {
+        val pa = parseVersionFromString(a).split(".").mapNotNull { it.toIntOrNull() }
+        val pb = parseVersionFromString(b).split(".").mapNotNull { it.toIntOrNull() }
+        if (pa.isEmpty() || pb.isEmpty()) return 0
+        val maxLen = maxOf(pa.size, pb.size)
+        for (i in 0 until maxLen) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
     }
 
     private fun showUpdateDialog(release: NexusRemoteRelease, sizeLabel: String) {
@@ -526,11 +562,11 @@ class BrawlUpdateChecker(private val activity: AppCompatActivity) {
                 bar.progress = pct
                 val dlMb = downloadedBytes / (1024.0 * 1024.0)
                 val totMb = totalBytes / (1024.0 * 1024.0)
-                label.text = String.format("Downloading APK... %d%% (%.1f / %.1f MB)", pct, dlMb, totMb)
+                label.text = String.format(Locale.US, "Downloading APK... %d%% (%.1f / %.1f MB)", pct, dlMb, totMb)
             } else {
                 bar.isIndeterminate = true
                 val dlMb = downloadedBytes / (1024.0 * 1024.0)
-                label.text = String.format("Downloading APK... %.1f MB", dlMb)
+                label.text = String.format(Locale.US, "Downloading APK... %.1f MB", dlMb)
             }
         }
     }

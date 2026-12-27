@@ -82,7 +82,7 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallbackRegistered = false
-    private var appVersionLabel: String = "1.404.01"
+    private var appVersionLabel: String = "1.404.02"
 
     companion object {
         const val EXTRA_RESTORE_FLOATING_LOGO = "com.nexus.brawl.RESTORE_FLOATING_LOGO"
@@ -95,6 +95,7 @@ class MainActivity : AppCompatActivity() {
         private const val VOID_BG_BLUE = 16
         private val ALLOWED_START_ROUTES = setOf(
             "/",
+            "/chess",
             "/chess-void",
             "/bots",
             "/play",
@@ -103,7 +104,14 @@ class MainActivity : AppCompatActivity() {
             "/wallet",
             "/profile",
             "/download",
+            "/android",
             "/analysis",
+            "/infinit-analysis",
+            "/engine-brawl",
+            "/history",
+            "/leaderboard",
+            "/customize",
+            "/settings",
             "/openings",
             "/custom-board",
             "/brawl-boom"
@@ -512,6 +520,7 @@ class MainActivity : AppCompatActivity() {
         notifyWebNativeStatus()
         if (pendingScreenCaptureAfterNotif) {
             pendingScreenCaptureAfterNotif = false
+            if (!Settings.canDrawOverlays(this)) return@registerForActivityResult
             val req = Intent(this, ScreenCaptureRequestActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
@@ -532,8 +541,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            pkgInfo.versionName ?: "1.404.01"
-        }.getOrDefault("1.404.01")
+            pkgInfo.versionName ?: "1.404.02"
+        }.getOrDefault("1.404.02")
     }
 
     private fun isActiveMatchRoute(url: String?): Boolean {
@@ -965,6 +974,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                    popupWebView.postDelayed({ runCatching { popupWebView.destroy() } }, 15_000L)
                     transport.webView = popupWebView
                     resultMsg.sendToTarget()
                     return true
@@ -1074,6 +1084,7 @@ class MainActivity : AppCompatActivity() {
                         val parent = view.parent as? ViewGroup
                         val index = parent?.indexOfChild(view) ?: 0
                         parent?.removeView(view)
+                        runCatching { view.removeJavascriptInterface("NexusAndroid") }
                         view.destroy()
                         val recreated = WebView(this@MainActivity).apply {
                             layoutParams = FrameLayout.LayoutParams(
